@@ -1,0 +1,85 @@
+# src/api/routes.js
+
+## 职责
+把全部 `/api/v1` 路由注册到 `Router`：系统（health、settings、formats、tasks、SSE events、demo）、书库（导入/列表/详情/修改/删除/章节/档案/报告/分析）、插件与市场、模型测试/列表、口味（global、supplement、rebuild、examples、types、search、embed）。只做 HTTP 参数解析/校验与调用服务、映射响应；业务逻辑在各服务模块。
+
+## 导出与签名
+- `export function registerRoutes(router, services)` — 依次调用内部 `registerSystemRoutes / registerBookRoutes / registerPluginRoutes / registerModelRoutes / registerTasteRoutes`。`services` 为 `app.services`（含 settings、tasks、hub、demo、formats、plugins、market、bookStore、importService、llm、embedding、image、examplesStore、exampleSearch、globalTaste、analyzer、settings、lock、config 等）。
+- 处理器签名：`async ({ req, res, params, query, url, services, app }) => void`；成功用 `sendOk(res, data, status?)`，失败抛 `AppError`（由 `app.handle` 统一发送）。
+- 内部辅助：`appInfo(services)`（`{name:'DeepFin', nameZh:'知鱼', version}`）、`needString(value, field, {max, allowEmpty})`（校验字符串并抛 `VALIDATION_ERROR`）、`queryStr(query,key)`、`queryInt(query,key,fallback,{min,max})`、`parseChapterIndex(raw)`（非负整数，否则 `VALIDATION_ERROR`）、`readImportPayload(req, query, services)`、常量 `JSON_LIMIT=256KB`、`SMALL_JSON_LIMIT=64KB`；`kind` 由模型路由处理器直接从 query/body 读取。
+- `readImportPayload(req, query, services) -> {buffer, filename, format?, title?, author?}`：
+  - `multipart/form-data`：`readRawBody(limit = maxImportBytes + 1MB)` → `parseMultipart` → 文件取 `field==='file'` 或第一个文件（无 → `VALIDATION_ERROR` 400）；`filename` = 上传文件名 || fields.filename || query.filename || '未命名'；`format/title/author` 取 fields 优先、query 其次。
+  - `application/json`：`UNSUPPORTED_MEDIA_TYPE` 415（提示用 multipart 或原始字节）。
+  - 其它：原始字节 `readRawBody(limit = maxImportBytes)`；`filename = query.filename || 'book.'+(format||'bin')`；title/author/format 取 query。
+
+### 路由清单（详细语义/字段/示例见 `docs/API.md`）
+| 方法 | 路径 | 处理器要点 |
+|---|---|---|
+| GET | `/api/v1/health` | 返回状态/版本/uptime/apiTokenRequired（Token 校验豁免） |
+| GET | `/api/v1/settings` | `{settings: getPublic(), app}` |
+| PUT | `/api/v1/settings` | `readJsonBody`(256KB) → `settings.update(body)`（校验/密钥语义在 `SettingsStore`） |
+| GET | `/api/v1/formats` | `formats.list()` + `PLUGIN_REQUIRED_FORMATS`（映射 extension/name/pluginId/message）+ `maxImportBytes/maxJsonBytes` |
+| GET | `/api/v1/tasks` | `tasks.list({type,status,bookId,limit≤200,offset})` |
+| GET | `/api/v1/tasks/:id` | `tasks.get` 或 `TASK_NOT_FOUND` 404 |
+| GET | `/api/v1/tasks/:id/events` | 校验任务存在（404）→ `hub.subscribe(req,res,'task:'+id)` → 直接写 `event: snapshot`（完整任务） |
+| GET | `/api/v1/events` | `channel` 默认 `global`，校验 `global|book:<id>|task:<id>`（否则 400）→ `hub.subscribe` → 写 `event: ready` |
+| POST | `/api/v1/demo/seed` | `demo.seed()` → 201 |
+| POST | `/api/v1/books/import` | `readImportPayload` → `importService.importBook(payload)` → 201 `{book}` |
+| GET | `/api/v1/books` | `bookStore.list({status,q})` → 分页切片 `{total, items}`（limit≤500 默认 100） |
+| GET | `/api/v1/books/:id` | `getMeta` + `getProfile` → `{book, hasProfile, profileSummary}` |
+| PATCH | `/api/v1/books/:id` | 白名单 `title/author/tags/analysis.supplement`；校验类型/长度（title 1–200、author ≤120、tags ≤30×30、supplement ≤4000）→ `updateMeta` → `{book}` |
+| DELETE | `/api/v1/books/:id` | `getMeta`（404）→ `tasks.activeForBook` 有活动任务 → 409 → `bookStore.delete` → `examplesStore.removeForBook` → `{deleted:true,id}` |
+| GET | `/api/v1/books/:id/chapters` | `listChapters(id,{limit≤500 默认 100, offset})` |
+| GET | `/api/v1/books/:id/chapters/:index` | `parseChapterIndex` → `getChapter` → `{chapter}` |
+| PATCH | `/api/v1/books/:id/chapters/:index` | `{title}` 1–120 字 → `renameChapter` → `{chapter}` |
+| GET | `/api/v1/books/:id/profile` | 书存在检查 → 无档案 `PROFILE_NOT_FOUND` 404 → `{profile, summary}` |
+| GET | `/api/v1/books/:id/report` | 书存在检查 → 无报告 `PROFILE_NOT_FOUND` 404；`?raw=1` 或 `Accept: text/markdown` 直接返回 `text/markdown`；否则 `{report, format:'markdown', analyzedAt}` |
+| POST | `/api/v1/books/:id/analyze` | body `{supplement?, updateGlobal?}`（其它键 400）→ `analyzer.startAnalysis` → 202 `{taskId, status, task}` |
+| GET | `/api/v1/books/:id/analysis` | `{bookId, status, running, latestTask, lastAnalyzedAt, profileAvailable, lastError, degraded}` |
+| GET | `/api/v1/plugins` | `plugins.list()` → `{plugins}` |
+| POST | `/api/v1/plugins/install` | body `{id}` → `market.install(id)` → 201 `{plugin}` |
+| POST | `/api/v1/plugins/upload` | multipart 字段 `file` 或原始 zip 字节（限 20MB / 21MB）→ `plugins.installZip(buffer,{source:'upload'})` → 201 `{plugin}` |
+| POST | `/api/v1/plugins/:id/enable` | `plugins.enable(id)` → `{plugin}` |
+| POST | `/api/v1/plugins/:id/disable` | `plugins.disable(id)` → `{plugin}` |
+| DELETE | `/api/v1/plugins/:id` | `plugins.uninstall(id)` → `{id, deleted:true}` |
+| GET | `/api/v1/market` | `market.list()` |
+| POST | `/api/v1/market/install` | body `{id}` → `market.install(id)` → 201 `{plugin}` |
+| POST | `/api/v1/models/test` | body `{kind='text', model?}`：text→`llm.testConnection`；embedding→`embedding.testConnection`；image→`image.testConnection`（只列模型）；其它 400；data 附 `kind` |
+| GET | `/api/v1/models?kind=` | `text`→`llm.listModels`；`image`→`image.listModels`；`embedding`/其他 → 400 `VALIDATION_ERROR` |
+| GET | `/api/v1/taste/global` | `{global: hasGenerated? view : null, userSupplement, supplementUpdatedAt, analyzedBooks, hasRealGlobal, sample}` |
+| PUT | `/api/v1/taste/supplement` | body `{supplement}`（≤4000，可空）→ `globalTaste.setSupplement` |
+| POST | `/api/v1/taste/rebuild` | body `{supplement?}`（其它键 400）；`llm.ensureConfigured()`；要求存在非 sample 且有 `lastAnalyzedAt` 的书（否则 `NO_ANALYZED_BOOKS` 400）；`lock.run('taste:rebuild')` 内查活动 `taste_rebuild` 任务（409）→ 可选保存 supplement → `tasks.startTask('taste_rebuild',{broadcastProgress:false}, runner)`（runner 调 `globalTaste.update`，进度映射 2–95%）→ 202 `{taskId,status,task}` |
+| GET | `/api/v1/taste/examples/types` | `examplesStore.stats()` |
+| GET | `/api/v1/taste/examples/search` | 解析 q/type/kind/mode/limit(默认 10)/bookId/includeSample → `exampleSearch.search(...)` |
+| GET | `/api/v1/taste/examples` | 解析 bookId/type/kind/includeSample/limit(1–200 默认 50)/offset → `examplesStore.list(...)` |
+| POST | `/api/v1/taste/embed` | body `{bookId?, batchSize?}`（其它键 400；bookId 必须存在；batchSize 1–128）；`embedding.ensureConfigured()`；`missingVectors({bookId, model, includeSample:false})`；无缺失 → `{embedded:0, …, message, stats}`；否则 `embedding.embed` → `attachVectors` → 逐书刷新 `vectors.json` 清单 → `{embedded, processed, model, dimensions, batches, books, stats}` |
+
+## 调用方式 / 参数 / 返回
+```js
+// app.js 内：
+const router = new Router();
+registerRoutes(router, services);
+// 请求由 app.handle 路由到各 handler；失败经 sendError 统一输出
+```
+所有响应为 `{ok:true,data}` / `{ok:false,error}`；字段与示例见 `docs/API.md` 对应端点；错误码来自各服务（见错误码表）。
+
+## 依赖
+`../core/errors.js`、`../core/http.js`（`readJsonBody/readRawBody/parseBool/parseIntParam/sendOk`）、`../core/multipart.js`、`../books/formatRegistry.js`（`PLUGIN_REQUIRED_FORMATS`）、`../taste/analyzer.js`（`summarizeProfile`）；`services` 注入。由 `app.js` 调用；`tests/api.test.mjs` 端到端覆盖所有端点（除 `taste/rebuild` 的 409 并发场景外）。
+
+## 数据流
+HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → handler：读 query/body（带上限）→ 校验 → 调服务（settings/books/plugins/market/llm/embedding/tasks/analyzer/globalTaste/examplesStore/exampleSearch/demo）→ `sendOk` 或抛 `AppError`。SSE handler 订阅 `EventHub` 并直接写 `ready`/`snapshot` 帧，不结束响应。
+
+## 示例
+```js
+// POST /api/v1/books/import?filename=雾港来信.txt  (Content-Type: text/plain)
+// → 201 { ok:true, data:{ book:{ id:'b_…', title:'雾港来信', chapterCount:3, … } } }
+// POST /api/v1/books/b_…/analyze  { "updateGlobal": false }
+// → 202 { ok:true, data:{ taskId:'t_…', status:'queued'|'running', task:{…} } }
+```
+
+## 限制 / 备注
+- JSON 请求体上限：settings 256KB、其它 64KB（`readJsonBody` 在各处显式传 limit）；导入/上传另算。
+- 路由顺序：`/taste/examples/types` 在 `/taste/examples/search` 与 `/taste/examples` 之前注册（静态路径与无参数通配不冲突）；`/tasks/:id/events` 是 SSE（需避免被 `tasks/:id` 抢先匹配——按具体路径顺序注册）。
+- `POST /taste/rebuild` 的 `taste_rebuild` 任务 `meta.broadcastProgress=false`，因此 progress 不进入 `global` 频道（避免干扰），`task:<id>` 频道仍会收到；完成/失败仍在 `global` 广播。
+- `taste/rebuild` 的 `NO_ANALYZED_BOOKS` 检查在任务创建前（按 `meta.analysis.lastAnalyzedAt` 且非 sample）；若书籍存在但档案文件丢失，任务内 `globalTaste.update` 会按无有效报告处理并抛 `NO_ANALYZED_BOOKS`（任务 failed）。
+- `GET /api/v1/health` 的 `apiTokenRequired` 暴露 token 是否启用（非敏感）；其余接口均受保护。

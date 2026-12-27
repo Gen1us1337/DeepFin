@@ -1,0 +1,47 @@
+# src/config/settings.js
+
+## 职责
+设置的持久化、校验、三层合并与密钥保护：`DEFAULT_SETTINGS` ← `.env.local` 映射（env 层）← `data/settings.json`（保存层，优先）。对外只输出“是否已配置 + 掩码”的公开视图；密钥语义为“省略/`__KEEP__` 保留、空串清空（覆盖 env）、非空设置新值”。
+
+## 导出与签名
+- `export const SECRET_FIELDS` — `[['textModel','apiKey'],['imageModel','apiKey'],['embedding','apiKey'],['apiToken','token']]`。
+- `export function buildEnvLayer(env = {}) -> object` — 映射：`LLM_BASE_URL || DEEPSEEK_BASE_URL`、`LLM_API_KEY || DEEPSEEK_API_KEY`、`LLM_MODEL`、`LLM_MODEL_PRO` → `textModel{baseUrl,apiKey,model,proModel}`；`IMAGE_BASE_URL/API_KEY/MODEL/MODEL_FALLBACK` → `imageModel`；`EMBEDDING_BASE_URL/API_KEY/MODEL/PROVIDER` → `embedding`；`PORT`（1–65535 整数）→ `server.port`；`MARKET_REGISTRY_URL` → `market.registryUrl`。空字符串不进入层。
+- `export function sanitizeSettingsPatch(patch) -> object` — 校验并返回清洗后的补丁（只保留已知节/字段；非法抛 `VALIDATION_ERROR`，`details.field` 为具体字段）：
+  - 允许节：`server, textModel, imageModel, embedding, retrieval, apiToken, market, analysis, security`，标量 `autoUpdateCheck, theme`；未知项报错。
+  - 校验规则摘要：url 必须 http(s) 或空；字符串上限（provider 40 / model 200 / apiKey 500 / registryUrl 2000 等）；`retrieval` 数值区间；`apiToken.token` 非空时 ≥8 位且无空白；`analysis.temperature 0–1.5`、`maxMapRetries 0–3`；`security` 范围；`theme`/`mode`/`provider` 枚举。
+- `export class SettingsStore`
+  - `constructor({ filePath, env = {}, defaults = DEFAULT_SETTINGS, logger })` — 计算 env 层；异步加载 `filePath`（损坏时备份为 `filePath.corrupt-<ts>` 并 warn，重置 saved `{}`）；`_ready` Promise。
+  - `ready() -> Promise<void>` / `async ready()` — 等待初始化完成。
+  - `getEffective() -> object` — 完整生效设置（**含明文密钥，禁止直接返回客户端/打日志**）。
+  - `getSecrets() -> string[]` — 生效密钥中长度 ≥6 的值（用于注册日志脱敏）。
+  - `getPublic() -> object` — 公开视图：`cloneSettings(effective)` 后把密钥字段替换为 `''` 并附 `apiKeyConfigured/apiKeyMasked`（`apiToken` 为 `tokenConfigured/tokenMasked`）。
+  - `update(patch) -> Promise<object>` — 串行锁内：`sanitizeSettingsPatch` → 合并进 saved（密钥：`__KEEP__` 跳过；`''` 写空串覆盖 env；非空写新值；非密钥直接写）→ 计算 effective 并做跨字段校验（`chunkMaxChars ≥ chunkTargetChars`、`chunkOverlapChars < chunkTargetChars`、启用 apiToken 时 token 必须 ≥8 位）→ 原子写 `filePath`（保存层，不含 env 层键）→ 更新内存 → 重新注册密钥脱敏 → 返回公开视图。失败不落盘。
+  - `isTextModelConfigured() -> boolean` — `effective.textModel` 的 baseUrl+apiKey+model 均非空。
+  - 内部：`_registerSecrets()`（调用 `logger.addSecret`）、`_crossValidate(effective)`。
+
+## 调用方式 / 参数 / 返回
+```js
+const settings = new SettingsStore({ filePath: 'data/settings.json', env: process.env, logger });
+await settings.ready();
+const pub = settings.getPublic();        // 可安全响应/记录
+const eff = settings.getEffective();     // 仅服务端内部（适配器）使用
+await settings.update({ theme: 'dark', textModel: { apiKey: '…' } }); // 返回新的公开视图
+```
+密钥字段：`textModel.apiKey`、`imageModel.apiKey`、`embedding.apiKey`、`apiToken.token`。
+
+## 依赖
+`./defaults.js`、`../core/atomic.js`（`readJson/atomicWriteFile/ensureDir`）、`../core/errors.js`、`../core/logger.js`（`maskSecret`）；Node `fs/promises`、`path`。被 `app.js`（单例）与模型适配器、`market.js`、`analyzer.js`、`globalTaste.js`、路由使用；测试 `tests/settings.test.mjs`。
+
+## 数据流
+启动：读 `data/settings.json` → `saved`；写入：`PUT /settings` → 路由 `readJsonBody` → `SettingsStore.update` → 清洗/跨字段校验 → 原子写 saved 层 → 适配器下次 `getEffective()` 读到新值（即时生效；`server.port` 需重启）。env 层的密钥不会写入 `settings.json`（除非通过 update 显式设置新值/空串）。
+
+## 示例
+```js
+await settings.update({ textModel: { apiKey: '__KEEP__' } }); // 保持原值
+await settings.update({ textModel: { apiKey: '' } });         // 清空（覆盖 env）
+settings.getPublic().textModel.apiKey;                        // 恒为 ''
+settings.getPublic().textModel.apiKeyMasked;                  // 如 'sk-****3456'
+```
+
+## 限制 / 备注
+`getPublic()` 的 `apiKeyMasked` 对长度 ≤8 的密钥返回 `****`。`update` 只保存补丁涉及的节到 `data/settings.json`（其余仍来自 env/默认值）。`getEffective()` 的明文密钥在内存中；任何调试打印请使用 `getPublic()`。文件被外部手工改坏时，启动会备份并重置（会丢设置，需重新填写密钥）。

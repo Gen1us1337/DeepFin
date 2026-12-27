@@ -1,0 +1,100 @@
+# 开发规范（docs/DEVELOPMENT.md）
+
+本文件约束知鱼 DeepFin 仓库内的所有代码、测试、示例与文档改动。里程碑 1 的基线资料为：已确认方案确认单、`design/ui-prototype.html`（E 亮色 / F 暗色双主题）、`research/prompts/01~09*.md` 提示词草案。`design/` 与 `research/` 是只读资料，除资料作者外不要修改其内容。
+
+## 1. 五条硬性规则
+
+1. **改代码就同步改 structure 文档**：每个新建或修改的代码/配置/测试/脚本/示例文件，都要在 `structure/` 下所属类别目录新建或更新同名 `.md` 说明（见 [STRUCTURE_GUIDE.md](STRUCTURE_GUIDE.md)）；收尾时维护根目录 `structures.md` 总索引。文档要写清：职责、导出/类/函数/方法签名、调用方式、参数与返回、依赖、数据流、示例。
+2. **密钥与用户数据不入库**：`.env.local`、`data/`、`tests/.tmp/`、`tests/smoke/last-smoke-result.json` 已被 `.gitignore` 忽略，**绝不** `git add -f`。密钥原文不得出现在任何代码、测试、日志、文档、提交信息、接口响应里；接口只回显“已配置/掩码”。用户数据只存本地 `data/`。
+3. **模型通道固定**：文本推理只走官方 DeepSeek（OpenAI 兼容 `/chat/completions`，读取 `.env.local` 的 `LLM_*`，默认 `deepseek-flash`，增强模型 `deepseek-v4-pro` 仅预留）；画图只走硅基流动（`IMAGE_*`，`/images/generations`，`image_size`、`X-Enable-Watermark: 0`）；embedding 可配置（`EMBEDDING_*`，默认硅基流动 `BAAI/bge-m3`，用户可选 `custom` 或 `local` 本地关键词）。不要擅自增加或切换供应商；新增供应商属于产品决策，需先向 Chief / 用户确认。
+4. **只在本机**：服务只监听 `127.0.0.1`；静态页与 API 做 Host/Origin 校验；不做遥测、外部分发、自动上传。
+5. **交付前实际运行并自测**：自动化测试（`npm test`）+ 真实接口冒烟（`npm run smoke:real`，小成本）+ 启动冒烟；回报写清已验证项、未完成项、已知限制，不夸大。
+
+## 2. 基线与产品决策
+
+- 产品取舍、与已确认确认单冲突、需要用户决策的事项，先向 Chief 提问（`ask_back`），不要自行改需求。
+- 口味分析提示词直接采用 `research/prompts/01`（分块抽取）、`02`（单书汇总）、`03`（全局画像），文本逐字保留在 `src/taste/prompts.js`；改动提示词需同步说明原因并更新测试。
+- `design/README.md` 的 E 清透冷白（亮色）与 F 现代深色（暗色）设计 token 是前端基线；本里程碑占位页 `public/styles.css` 已按该 token 实现亮/暗与“跟随系统”。
+
+## 3. 技术栈与代码约定
+
+- **纯 Node.js 标准库后端 + 原生前端（无构建步骤）**。不引入 npm 依赖；`package.json` 不增加 `dependencies`。ESM（`"type": "module"`），Node ≥ 20（开发环境 v26.15.1）。
+- 目录职责：`src/core`（通用基础）、`src/config`、`src/books`、`src/storage`、`src/plugins`、`src/models`、`src/retrieval`、`src/taste`、`src/api`、`src/app.js`；入口 `server.js`。
+- 命名：文件名小驼峰或语义短名；类 `PascalCase`；函数/变量 `camelCase`；常量 `UPPER_SNAKE`。注释与面向用户的错误消息用简体中文，注释解释“为什么”而不是复述代码。
+- 每个模块顶部有文件级 JSDoc；公开函数/方法写 `@param`/`@returns`（便于生成 structure 文档）。
+- **统一错误**：业务代码只抛 `AppError(code, message, { status, details?, cause? })`（`src/core/errors.js`）；HTTP 层用 `sendError` 归一化为 `{ok:false,error:{code,message,details?}}`。新增/改名错误码必须同步 `ErrorCodes`、`docs/API.md` 错误码表与相关测试。
+- **响应格式**：成功 `{ ok:true, data }`；失败 `{ ok:false, error }`。SSE 使用 `event:` + `data:`（JSON，含 `type/channel/ts` 与任务字段）。
+- 外部输入一律校验（类型、长度、范围、枚举、路径）；不信任文件名与 ZIP 条目路径；不把上游错误原文直接透传（脱敏、截断后放 `details`）。
+- 不要用 shell 的 `cat/head/tail/grep` 读项目文件，用编辑器的 read/grep/glob 工具；不要打印 `.env.local`。
+
+## 4. 配置与密钥
+
+- 三层合并：`src/config/defaults.js` ← `src/config/env.js` 的 `buildEnvLayer(env)` ← `data/settings.json`（API `PUT /api/v1/settings` 保存优先）。
+- `SettingsStore.getPublic()` 是唯一面向客户端的视图：密钥字段置 `''`，附 `apiKeyConfigured/apiKeyMasked`（`apiToken` 为 `tokenConfigured/tokenMasked`）。**禁止**把 `getEffective()` 直接返回给客户端或写入日志。
+- 更新密钥语义：省略字段或传 `"__KEEP__"` → 保留原值；`""` → 清空并在 saved 层显式覆盖 env；非空字符串 → 设置新值。
+- `SettingsStore` 会调用 `logger.addSecret(...)` 把生效密钥登记到日志脱敏表；`createLogger` 输出前替换成 `***`。新模块打印上游信息时不要拼接请求头/密钥；复用 `sanitizeUpstreamText(text, { apiKey })`。
+- `server.js` 用 `loadEnvFile()` 加载 `.env.local` 到 `process.env`（不覆盖已存在变量）；测试通过 `createApp({ env })` 注入假环境，不读真实 `.env.local`。
+
+## 5. 模型通道细节
+
+| 通道 | 适配器 | 默认配置 | 说明 |
+|---|---|---|---|
+| 文本 | `src/models/llm.js` `LLMAdapter` | `LLM_*` → `https://api.deepseek.com/v1`、`deepseek-flash`、`deepseek-v4-pro` | 非流式 `chat`、JSON `chatJson/json`、SSE 流式 `chatStream`、`testConnection`、`listModels`；`response_format=json_object`；对端不支持时自动去参数重试一次 |
+| Embedding | `src/models/embedding.js` `EmbeddingAdapter` | `EMBEDDING_*` → 硅基流动 `BAAI/bge-m3` | `/embeddings` 批量（默认每批 32、单条最多 2000 字）、超时重试；`provider='local'` 时 `embed()` 抛 `EMBEDDING_NOT_CONFIGURED`（上层回退 BM25） |
+| 画图 | `src/models/image.js` `ImageAdapter` | `IMAGE_*` → 硅基流动 `Tongyi-MAI/Z-Image-Turbo`，备用 `Kwai-Kolors/Kolors` | `/images/generations`，body `image_size`，请求头 `X-Enable-Watermark: 0`；url 下载或 b64_json 解码后保存 `data/images/`；主模型失败按条件用备用模型重试一次；`testConnection` 只列模型不发图（零成本） |
+
+- 超时/重试/错误归一化集中在 `src/models/upstream.js`：`fetchText`、`withRetry`、`classifyHttpStatus`、`sanitizeUpstreamText`。可重试错误：`MODEL_RATE_LIMITED / MODEL_TIMEOUT / MODEL_NETWORK_ERROR / MODEL_UPSTREAM_ERROR`。
+- 访问外网一律用 Node 全局 `fetch`（可注入 `fetchImpl` 供测试 mock）。**不要**用 `curl` / `Invoke-RestMethod` 访问外网（本机可能因 TLS/schannel 失败）；本地 API 调试可在 PowerShell 用 Node 脚本或浏览器。
+- 真实 API 冒烟只通过 `npm run smoke:real`（小成本：约 3 次文本 + 3 次 embedding）；不要在单元测试里连真实外网。
+
+## 6. 数据与持久化
+
+- 所有用户数据在 `data/`（或 `DEEPFIN_DATA_DIR`）；布局见 [ARCHITECTURE.md](ARCHITECTURE.md) §5。`data/projects/` 当前只建目录。
+- 写 JSON/文本一律用 `atomicWriteFile` / `writeJson`（同目录临时文件 → fsync → rename；Windows rename 重试）。测试环境可在加载 helpers 后关闭 fsync（`setFsyncEnabled(false)`），生产默认开启。
+- 并发保护用 `KeyedLock`：`book:<id>`（书元数据/章节写）、`analyze:<bookId>`（发起分析）、`taste:rebuild`（全局重建任务创建）、`taste:examples`（例句库写）、`taste:global`（全局画像写）。新增写路径时先想清楚用哪个 key，避免嵌套死锁。
+- ID：`newId(prefix)`（如 `b_…`、`t_…`、`ex_…`）；`BookStore._dir()` 校验 `^[a-zA-Z0-9_-]{3,80}$`，防路径注入。
+- 损坏数据：`readJson` 抛 `DATA_CORRUPT`（HTTP 500）；设置文件、例句库、全局画像遇到损坏会备份为 `*.corrupt-<时间戳>` 后按空数据重建并打 warn；书籍目录损坏则跳过或报错。
+- `sample:true` 是重要的隔离标记：示例书/示例档案/示例例句/示例全局画像不参与真实分析注入、03 聚合与默认例句检索；修改相关逻辑时保持该隔离。
+- 任务状态在 `data/tasks/<taskId>.json`；服务重启时运行中的任务会被标记 `interrupted`。
+
+## 7. 测试规范
+
+- 使用 `node:test` + `node:assert/strict`；文件 `tests/*.test.mjs`；`npm test` 等价于 `node --test --test-concurrency=1`。
+- 测试必须隔离：用 `tests/helpers.mjs` 的 `startTestApp()` 在 `tests/.tmp/` 下建临时数据目录，端口 `0`；结束 `await ctx.close()` 删除临时目录并关闭 mock 上游；不留僵尸进程。
+- 上游调用全部用 `startMockUpstream(handler)`（本机 `127.0.0.1` 随机端口，OpenAI 兼容）；`createTasteMockHandler` 按提示词类型返回带真实引文的 01/02/03 JSON；`mockEmbeddingVector` 生成确定性向量。
+- 新增/修改行为必须补测试，至少覆盖成功、边界与错误路径；安全相关（路径穿越、Host/Origin、Token、大小上限、ZIP 路径穿越）改动必须保留测试。
+- 测试夹具（`makeEpubBuffer`、`SAMPLE_TXT`、`buildMultipart` 等）放在 helpers 或测试文件内；不要用真实密钥、真实用户数据或外网。
+- 真实冒烟：`npm run smoke:real` 会写 `tests/smoke/last-smoke-result.json`（已忽略）；失败时退出码非 0，并在输出中给出脱敏后的错误码与信息。不要把它并入 `npm test`。
+- 性能：测试磁盘较慢时不要依赖睡眠竞态；用轮询/`waitForTask`/`waitUntil`；EventSource 用 `readSse` 并在断言后关闭连接。
+
+## 8. structure 文档同步流程
+
+1. 新建文件 → 立即在 `structure/<类别>/<源文件名>.md` 写说明（dotfile 去掉前导点，如 `.gitignore` → `structure/root/gitignore.md`；代码文件保留扩展名，如 `src/core/http.js` → `structure/core/http.js.md`）。
+2. 修改文件的导出、签名、行为、依赖、数据流 → 同步更新对应 md；删除/重命名/迁移文件 → 更新 md 与 `structures.md` 索引（不要留失效链接）。
+3. 收尾：更新根目录 `structures.md`（类别、文件数、入口、本轮变更摘要、维护规则）。
+4. 文档禁止写入：密钥、真实用户数据、个人绝对路径（如 `C:\Users\...`）、本机用户名；用仓库相对路径与 `data/…` 描述。
+5. 三类文档分工：`README.md`（入门）、`docs/`（规范/架构/API/插件）、`structure/`（逐文件实现说明）。不要互相复制大段内容，用链接关联。
+
+## 9. 安全清单
+
+- 仅监听 `127.0.0.1`；`Host` 头只允许 `127.0.0.1 / localhost / [::1]`（可带端口），写请求 `Origin` 必须与 `Host` 同源。
+- 可选 API Token：`apiToken.enabled` 后，除 `GET /api/v1/health` 外均需 `Authorization: Bearer <token>`；仅 GET 的 SSE 路径（`/events`、`/tasks/:id/events`）允许 `?token=`；比较用 `crypto.timingSafeEqual`。
+- 静态文件：`resolveStaticPath` 拒绝 `..`、编码穿越、盘符、NUL；CSP 禁止内联脚本与样式（`script-src 'self'; style-src 'self'`），HTML 页面只能外链 JS/CSS，不要加内联 `onclick`/`style`。
+- 请求体上限：JSON 由各路由显式传 `limit`；导入/上传按 `security.maxImportBytes` 与插件包上限限制；multipart 为内存解析（有总量上限）。
+- 插件：`manifest.entry` 与 ZIP 条目路径必须相对、不得含 `..`/盘符/冒号；v1 插件为同进程 ESM 加载，**不是沙箱**，只安装可信插件；`permissions` 仅声明展示。
+- 日志：不记录请求头、完整 prompt 或原文；上游错误经 `sanitizeUpstreamText` 截断并替换密钥。
+
+## 10. Git 与许可证
+
+- 只做本地仓库；**不要**添加远端、不要推送到 GitHub（除非用户或 Chief 明确指令）。最终开源仓库为 `github.com/Gen1us1337/DeepFin`。
+- 提交前检查：`git status` 不含 `.env.local`、`data/`、`tests/.tmp/`、`tests/smoke/last-smoke-result.json`；`git diff --cached` 不含密钥样式字符串（如 `sk-…` 真实值）。
+- `design/` 与 `research/` 为已有资料：只作为基线提交，不修改内容。
+- 许可证：PolyForm Noncommercial 1.0.0（`LICENSE` 全文）；新文件头部无需重复许可证声明，但不得引入与许可证冲突的第三方代码/依赖。
+
+## 11. 提交前检查清单
+
+- [ ] `npm test` 全绿（55 个测试），无跳过/挂起。
+- [ ] 需要时更新 `tests/` 与 `structure/`、`structures.md`、`docs/API.md`。
+- [ ] 实际启动 `node server.js`（或 `npm start`），访问 `/` 与 `/api/v1/health`，确认监听地址为 `127.0.0.1` 并已关闭进程。
+- [ ] 不打印、不提交任何密钥；`git status --ignored` 确认敏感路径被忽略。
+- [ ] 回报中如实写明：已验证项与证据、真实 API 冒烟结果、未完成项、已知限制、需决策问题（如有）。

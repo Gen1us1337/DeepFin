@@ -1,0 +1,42 @@
+# src/config/defaults.js
+
+## 职责
+定义 DeepFin 的默认设置（三层合并中的最低优先级）与枚举白名单、深合并/深拷贝工具。所有默认值集中于此，避免散落魔法值。
+
+## 导出与签名
+- `export const DEFAULT_SETTINGS`（冻结对象）：
+  - `server:{ port: 8787 }`
+  - `textModel:{ provider:'deepseek', baseUrl:'https://api.deepseek.com/v1', model:'deepseek-flash', proModel:'deepseek-v4-pro', apiKey:'' }`
+  - `imageModel:{ provider:'siliconflow', baseUrl:'https://api.siliconflow.cn/v1', model:'Tongyi-MAI/Z-Image-Turbo', fallbackModel:'Kwai-Kolors/Kolors', apiKey:'' }`
+  - `embedding:{ provider:'siliconflow', baseUrl:'https://api.siliconflow.cn/v1', model:'BAAI/bge-m3', apiKey:'' }`
+  - `retrieval:{ mode:'auto', chunkTargetChars:7000, chunkMaxChars:10000, chunkOverlapChars:350, exampleLimit:8 }`
+  - `apiToken:{ enabled:false, token:'' }`、`autoUpdateCheck:true`、`theme:'light'`
+  - `market:{ registryUrl:'examples/market/registry.json' }`
+  - `analysis:{ temperature:0.2, maxMapRetries:1, updateGlobalByDefault:true }`
+  - `security:{ maxImportBytes: 50*1024*1024, maxJsonBytes: 2*1024*1024 }`
+- `export const ENUMS`（冻结）：`theme:['light','dark','system']`、`'retrieval.mode':['auto','local','vector']`、`'embedding.provider':['siliconflow','custom','local']`。
+- `export function cloneSettings(value) -> any` — JSON 深拷贝（仅用于纯 JSON 数据）。
+- `export function deepMerge(base, override) -> any` — 普通对象递归合并；数组/标量/`null` 直接替换（拷贝）；`override===undefined` 返回 base 拷贝。
+- 注意：默认 `DEFAULT_SETTINGS` 是冻结对象，`deepMerge` 不会修改入参。
+
+## 调用方式 / 参数 / 返回
+```js
+import { DEFAULT_SETTINGS, deepMerge } from './defaults.js';
+const merged = deepMerge(DEFAULT_SETTINGS, { textModel: { model: 'x' } }); // 深合并，不改 DEFAULT_SETTINGS
+```
+`SettingsStore.getEffective()` = `deepMerge(deepMerge(DEFAULT_SETTINGS, envLayer), saved)`。
+
+## 依赖
+无内部/外部依赖。被 `config/settings.js` 与 `tests/settings.test.mjs` 使用；新增设置项时必须同时更新 `sanitizeSettingsPatch`、`docs/API.md` 与 `docs/ARCHITECTURE.md`、可能还有 `docs/DEVELOPMENT.md`。
+
+## 数据流
+纯数据定义；无 I/O。
+
+## 示例
+```js
+deepMerge({ a: { b: 1, c: [1] } }, { a: { c: [2] } }) // { a: { b: 1, c: [2] } }
+cloneSettings(DEFAULT_SETTINGS).theme // 'light'
+```
+
+## 限制 / 备注
+`autoUpdateCheck` 只有默认值与设置校验，不触发任何网络行为（刻意为之，避免遥测/意外外联）。默认模型名来自 `.env.local` 的既有配置约定；改动默认值属于产品决策。

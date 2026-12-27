@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>知鱼 DeepFin · 本地 AI 小说创作工作台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand" aria-label="知鱼 DeepFin">
+        <svg class="brand-mark" viewBox="0 0 40 28" width="40" height="28" aria-hidden="true">
+          <path d="M3 14c5-7 12-10 19-10 5 0 9 2 12 5l3-4v18l-3-4c-3 3-7 5-12 5-7 0-14-3-19-10Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <circle cx="12" cy="12.5" r="1.6" fill="currentColor"/>
+        </svg>
+        <span class="brand-name">知鱼 <span class="brand-en">DeepFin</span></span>
+      </div>
+      <div class="theme-switch" role="group" aria-label="主题切换">
+        <button type="button" class="theme-btn" data-theme-choice="light">亮色</button>
+        <button type="button" class="theme-btn" data-theme-choice="dark">暗色</button>
+        <button type="button" class="theme-btn" data-theme-choice="system">跟随系统</button>
+      </div>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">本地优先 · AI 小说创作工作台</p>
+      <h1>把喜欢的口味，写进下一本书。</h1>
+      <p class="lead">知鱼 DeepFin 的后端基础已就绪：书库解析、插件框架、模型适配、口味分析与本地 API。正式工作台界面将在下一里程碑接入；现在可以用本页或 API 确认服务状态。</p>
+      <div class="hero-actions">
+        <button type="button" class="btn primary" id="refresh">刷新状态</button>
+        <a class="btn ghost" href="/api/v1/health" target="_blank" rel="noopener">健康检查 JSON</a>
+      </div>
+    </section>
+
+    <section class="grid" aria-label="运行状态">
+      <article class="card">
+        <span class="card-label">服务</span>
+        <strong id="status-service">检测中…</strong>
+        <span class="muted" id="status-version">—</span>
+      </article>
+      <article class="card">
+        <span class="card-label">文本模型 · DeepSeek</span>
+        <strong id="status-text">检测中…</strong>
+        <span class="muted" id="status-text-model">—</span>
+      </article>
+      <article class="card">
+        <span class="card-label">向量检索 · Embedding</span>
+        <strong id="status-embedding">检测中…</strong>
+        <span class="muted" id="status-embedding-model">—</span>
+      </article>
+      <article class="card">
+        <span class="card-label">本地访问保护</span>
+        <strong id="status-token">检测中…</strong>
+        <span class="muted">只监听 127.0.0.1 · 无遥测</span>
+      </article>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>里程碑 1 已交付</h2>
+        <span class="badge">后端 v0.1.0</span>
+      </div>
+      <ul class="capabilities">
+        <li><b>书库</b>：原生导入 TXT（自动识别编码与章节）与 EPUB（ZIP + OPF + 目录解析）；PDF / DOCX 提示需安装插件。</li>
+        <li><b>口味分析</b>：01 分块抽取 → 02 汇总 → 03「我的口味」全局画像，逐字引文校验、降级标注、例句库与混合检索。</li>
+        <li><b>插件与市场</b>：清单规范、启用 / 禁用 / 卸载、ZIP 安装、市场注册表；内置 Markdown 示例插件与 PDF / DOCX 占位条目。</li>
+        <li><b>模型适配</b>：文本（DeepSeek OpenAI 兼容，支持流式与 JSON）、画图（硅基流动）、Embedding（可本地关键词回退）。</li>
+        <li><b>本地 API</b>：REST + SSE 任务进度、可选 API Token、统一错误格式；其他本机应用可直接对接。</li>
+      </ul>
+      <div class="links" aria-label="常用接口">
+        <a href="/api/v1/health" target="_blank" rel="noopener">/health</a>
+        <a href="/api/v1/books" target="_blank" rel="noopener">/books</a>
+        <a href="/api/v1/formats" target="_blank" rel="noopener">/formats</a>
+        <a href="/api/v1/plugins" target="_blank" rel="noopener">/plugins</a>
+        <a href="/api/v1/market" target="_blank" rel="noopener">/market</a>
+        <a href="/api/v1/taste/global" target="_blank" rel="noopener">/taste/global</a>
+      </div>
+      <p class="hint">接口文档见项目 <code>docs/API.md</code>；演示数据可用 <code>POST /api/v1/demo/seed</code> 生成（标注“示例”，不调用模型）。</p>
+    </section>
+
+    <footer class="footer">
+      <span>数据只存在本机 <code>data/</code></span>
+      <span>PolyForm Noncommercial 1.0.0</span>
+    </footer>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

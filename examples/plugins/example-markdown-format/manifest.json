@@ -1,0 +1,20 @@
+{
+  "id": "example-markdown-format",
+  "name": "Markdown 书籍格式（示例插件）",
+  "version": "1.0.0",
+  "description": "DeepFin 官方示例插件：注册 .md / .markdown 书籍格式，按一级标题识别书名、按二级标题切分章节。用于演示插件接口与验证市场安装流程，不依赖任何第三方库。",
+  "author": "DeepFin",
+  "homepage": "https://github.com/Gen1us1337/DeepFin",
+  "apiVersion": "1",
+  "entry": "index.mjs",
+  "permissions": ["bookFormat"],
+  "contributes": {
+    "bookFormats": [
+      {
+        "id": "markdown",
+        "name": "Markdown 文本",
+        "extensions": ["md", "markdown"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,70 @@
+/**
+ * DeepFin 默认设置（最低优先级）。合并顺序：
+ *   defaults.js ← .env.local 映射 ← data/settings.json（UI 保存优先）
+ */
+export const DEFAULT_SETTINGS = Object.freeze({
+  server: { port: 8787 },
+  textModel: {
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-flash',
+    proModel: 'deepseek-v4-pro',
+    apiKey: '',
+  },
+  imageModel: {
+    provider: 'siliconflow',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'Tongyi-MAI/Z-Image-Turbo',
+    fallbackModel: 'Kwai-Kolors/Kolors',
+    apiKey: '',
+  },
+  embedding: {
+    provider: 'siliconflow', // siliconflow | custom | local
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'BAAI/bge-m3',
+    apiKey: '',
+  },
+  retrieval: {
+    mode: 'auto', // auto | local | vector
+    chunkTargetChars: 7000,
+    chunkMaxChars: 10000,
+    chunkOverlapChars: 350,
+    exampleLimit: 8,
+  },
+  apiToken: { enabled: false, token: '' },
+  autoUpdateCheck: true,
+  theme: 'light',
+  market: { registryUrl: 'examples/market/registry.json' },
+  analysis: {
+    temperature: 0.2,
+    maxMapRetries: 1,
+    updateGlobalByDefault: true,
+  },
+  security: {
+    maxImportBytes: 50 * 1024 * 1024,
+    maxJsonBytes: 2 * 1024 * 1024,
+  },
+});
+
+export const ENUMS = Object.freeze({
+  theme: ['light', 'dark', 'system'],
+  'retrieval.mode': ['auto', 'local', 'vector'],
+  'embedding.provider': ['siliconflow', 'custom', 'local'],
+});
+
+/** 深拷贝（设置对象仅含 JSON 数据）。 */
+export function cloneSettings(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+/** 递归合并普通对象；数组与标量直接替换。 */
+export function deepMerge(base, override) {
+  if (override === undefined) return cloneSettings(base);
+  if (override === null || typeof override !== 'object' || Array.isArray(override)) return cloneSettings(override);
+  if (base === null || typeof base !== 'object' || Array.isArray(base)) return cloneSettings(override);
+  const out = cloneSettings(base);
+  for (const [key, value] of Object.entries(override)) {
+    out[key] = key in out ? deepMerge(out[key], value) : cloneSettings(value);
+  }
+  return out;
+}

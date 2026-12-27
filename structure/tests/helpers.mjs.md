@@ -1,0 +1,54 @@
+# tests/helpers.mjs
+
+## 职责
+测试公共设施：临时数据目录启动完整 app（端口 0）、HTTP 调用辅助、任务轮询、SSE 读取、书籍夹具（TXT/EPUB 构造）、本地 mock 上游（OpenAI 兼容 LLM/Embedding/Image、SSE 流式）与口味分析 mock 处理器、确定性 embedding 向量。模块加载时调用 `setFsyncEnabled(false)`（仅测试环境，关闭 fsync 保留原子 rename）以适配慢磁盘。
+
+## 导出与签名
+- 常量：`ROOT`（项目根）、`TMP_ROOT = tests/.tmp`、`silentLogger`（无输出 logger，接口与 `createLogger` 一致）、`SAMPLE_TXT`（约 1100 字 3 章中文示例文本，供管线/API 测试导入）。
+- `sleep(ms) -> Promise<void>`；`makeTempDir(prefix='case') -> Promise<string>`（在 `tests/.tmp/` 下 `mkdtemp`）。
+- `async startTestApp({ env = {}, dataDir, fetchImpl, rootDir = ROOT, publicDir } = {}) -> { app, base, api, dataDir, close, info }`
+  - `createApp({rootDir, dataDir, publicDir, env, fetchImpl, logger: silentLogger})` + `app.start({port:0})`。
+  - `api(pathname, { method='GET', body, headers={}, token, raw=false } = {}) -> Promise<{res, status, body, text}>` — 自动 JSON 序列化（非 raw 且非 Buffer/string），`token` 加 `Authorization: Bearer`；解析 JSON 响应（`body`）与原始文本（`text`）。
+  - `close({rm=true})` — `app.close()` 并在 `rm` 时删除临时目录。
+- `async waitForTask(api, taskId, { timeoutMs=20000, intervalMs=20 }) -> task` — 轮询 `GET /tasks/:id` 直到 `completed|failed|interrupted`；超时抛错（带最后状态/阶段）。
+- `async waitUntil(fn, { timeoutMs=5000, intervalMs=15, label='condition' })` — 轮询条件。
+- `async readSse(url, { token, timeoutMs=8000, until, headers={} } = {}) -> { status, events, contentType, text?, aborted? }` — 用 fetch 读 SSE 流（AbortController 超时），解析 `event:`/`data:` 帧为 `{event, data}` 数组；`until(events)` 为真即停止；`token` 放 `?token=`；非 2xx/无 body 返回 `{status, events, text, contentType}`。
+- `makeEpubBuffer({ title='测试之书', author='某作者', chapters=[{title, paragraphs|content}], useNcx=false, withNav=true, nestedNcx=false }) -> Buffer` — 构造最小合法 EPUB ZIP：`mimetype`、`META-INF/container.xml`、`OEBPS/content.opf`（metadata/manifest/spine）、可选 `nav.xhtml`、`toc.ncx`（可嵌套 navPoint）、`ch1.xhtml…`（XHTML 章节，h1 + p 段落）。
+- `escapeXml(s) -> string`。
+- `async startMockUpstream(handler, { state = {} } = {}) -> { port, origin, baseUrl, requests, setHandler(fn), close() }` — 本地 `127.0.0.1:0` HTTP 服务；读取请求体（JSON 解析到 `body`，原始 `raw`），记录 `{method, path:req.url, url, headers, body, raw}`；`handler(rec, {requests, res, state})` 返回 `{status?, headers?, body?|raw?|contentType?|sse?: string[], delayMs?}` 或 `undefined`（自行写 `res`）；`sse` 自动按 SSE 帧输出并以 `data: [DONE]` 结束；异常返回 500 JSON。`setHandler` 可切换 handler（用于多阶段测试）；`close()` 关闭连接与服务。
+- `chatBody(content, { model='mock-model', finish='stop', usage } = {}) -> object` — chat.completion 响应信封。
+- `mockEmbeddingVector(text) -> number[]` — 12 维确定性向量（词表 `['修罗场','船票','雾','克制','对白','等待','悬疑','打斗','甜宠','回信','灯塔','海鸟']` 出现次数 + 0.05，L2 归一化）。
+- `modelEnv(upstream) -> object` — 生成测试 env：`LLM_BASE_URL/API_KEY('test-llm-key-123456')/MODEL('deepseek-flash')/MODEL_PRO`、`IMAGE_*`（`image-main`/`image-fallback`）、`EMBEDDING_*`（`bge-m3-mock`），均指向 `upstream.baseUrl`。
+- `createTasteMockHandler({ state = {} } = {}) -> { handler, state }` — 按提示词类型（`SYSTEM_WORD_ANALYST` / `SYSTEM_REDUCER` / `SYSTEM_GLOBAL` 等特征串）返回含真实引文的 01/02/03 JSON；embedding 用 `mockEmbeddingVector`；`state` 计数 `mapCalls/reduceCalls/globalCalls/embedCalls`、`lastMapPrompts`、开关 `invalidFirstMap`（首次 map 返回不存在引文）、`invalidAlwaysMap`、`failEmbedding`。
+
+## 调用方式 / 参数 / 返回
+```js
+import { startMockUpstream, createTasteMockHandler, startTestApp, modelEnv, waitForTask } from './helpers.mjs';
+const state = {};
+const upstream = await startMockUpstream(createTasteMockHandler({ state }).handler);
+const ctx = await startTestApp({ env: modelEnv(upstream) });
+const r = await ctx.api('/api/v1/books/import?filename=a.txt', { method:'POST', body: Buffer.from(SAMPLE_TXT,'utf8'), raw:true, headers:{'Content-Type':'text/plain'} });
+const started = await ctx.api(`/api/v1/books/${r.body.data.book.id}/analyze`, { method:'POST', body:{} });
+const task = await waitForTask(ctx.api, started.body.data.taskId);
+await ctx.close(); await upstream.close();
+```
+各测试文件均从此模块导入；不参与 `node --test` 发现（非 `*.test.mjs`）。
+
+## 依赖
+`../src/app.js`（`createApp`）、`../src/core/zip.js`（`createZip`）、`../src/core/atomic.js`（`setFsyncEnabled`）；Node 内置 `http`、`fs/promises`、`path`、`url`。被 `tests/core.test.mjs`、`books.test.mjs`、`settings.test.mjs`、`plugins.test.mjs`、`models.test.mjs`、`retrieval.test.mjs`、`pipeline.test.mjs`、`api.test.mjs` 使用（`real-api.mjs` 不使用本模块，避免关闭真实运行的 fsync）。
+
+## 数据流
+测试准备 → `makeTempDir` 建立 `tests/.tmp/<case>-xxx` → `createApp` 在该目录写入/读取数据 → `startMockUpstream` 截获适配器 HTTP 调用并返回脚本化响应 → 断言 → `close()` 关闭服务/连接/删除临时目录。`createTasteMockHandler` 的 01 响应引文从提示词里的块原文动态截取（`firstSentences`），因此可通过真实校验；02 从 01 抽取 JSON 中取引文；03 返回固定结构（含 books 计数、用户补充标记）。
+
+## 示例
+```js
+const { handler, state } = createTasteMockHandler({ state: { invalidFirstMap: true } });
+const up = await startMockUpstream(handler);
+// 首次 map 故意返回无效引文 → 校验丢弃 → analyzer 重试 → 第二次合法 → state.mapCalls === 2
+```
+
+## 限制 / 备注
+- mock 处理器用系统提示词的独特中文句子识别 01/02/03；若改动 `src/taste/prompts.js` 的 base 常量开头，需要同步 mock 的识别串（schema 提示追加不影响）。
+- `startMockUpstream` 的 handler 异常返回 500 JSON（`{error:{message}}`）便于测重试/降级；`slow` 响应可用 `await sleep()` 在 handler 内实现。
+- 测试 helpers 关闭全局 fsync：只影响测试进程；`tests/smoke/real-api.mjs` 直接使用 `createApp`，不加载本模块。
+- `readSse` 的 `until` 回调若抛错，异常会从 `readSse` 抛出（实际使用中 `until` 只做判断）；超时返回 `{status:200, events, aborted:true}` 不抛错。

@@ -1,0 +1,34 @@
+# src/core/errors.js
+
+## 职责
+统一业务错误类型、错误码常量与对外错误响应转换。业务代码只抛 `AppError`；HTTP 层把任意异常归一化为 `{ok:false,error:{code,message,details?}}`，未知异常不泄露堆栈。
+
+## 导出与签名
+- `export class AppError extends Error`
+  - `new AppError(code, message, { status = 400, details?, cause? } = {})`；字段 `name='AppError'`、`code`、`status`、`message`、可选 `details`、`cause`。
+  - `toJSON() -> { ok:false, error:{ code, message, details? } }`
+- `export function isAppError(err) -> boolean`（实例或形如 AppError 的 duck-type）
+- `export const ErrorCodes`（冻结对象）：`BAD_REQUEST`、`VALIDATION_ERROR`、`NOT_FOUND`、`METHOD_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE`、`UNAUTHORIZED`、`FORBIDDEN_HOST`、`INTERNAL_ERROR`、`DATA_CORRUPT`、`MODEL_NOT_CONFIGURED`、`EMBEDDING_NOT_CONFIGURED`、`MODEL_AUTH_FAILED`、`MODEL_RATE_LIMITED`、`MODEL_TIMEOUT`、`MODEL_NETWORK_ERROR`、`MODEL_BAD_REQUEST`、`MODEL_UPSTREAM_ERROR`、`MODEL_BAD_RESPONSE`、`BOOK_NOT_FOUND`、`CHAPTER_NOT_FOUND`、`IMPORT_FAILED`、`FORMAT_UNSUPPORTED`、`FORMAT_INVALID`、`FORMAT_CONFLICT`、`FORMAT_PLUGIN_REQUIRED`、`EPUB_INVALID`、`ANALYSIS_IN_PROGRESS`、`ANALYSIS_FAILED`、`PROFILE_NOT_FOUND`、`NO_ANALYZED_BOOKS`、`VECTOR_INDEX_EMPTY`、`PLUGIN_NOT_FOUND`、`PLUGIN_INVALID_MANIFEST`、`PLUGIN_INCOMPATIBLE_API`、`PLUGIN_LOAD_FAILED`、`PLUGIN_NOT_AVAILABLE`、`PLUGIN_INSTALL_FAILED`、`MARKET_UNAVAILABLE`、`MARKET_INVALID`、`TASK_NOT_FOUND`
+- `export function toErrorResponse(err, { logger } = {}) -> object`（非 AppError 记日志并返回 `INTERNAL_ERROR`）
+
+## 调用方式 / 参数 / 返回
+```js
+import { AppError, ErrorCodes } from '../core/errors.js';
+throw new AppError(ErrorCodes.BOOK_NOT_FOUND, '书籍不存在', { status: 404, details: { id } });
+```
+`details` 必须可 JSON 序列化，禁止放密钥/请求头；`cause` 仅用于日志关联，不序列化。
+
+## 依赖
+无内部依赖（叶子模块）；被几乎所有模块与 `src/core/http.js` 的 `sendError` 使用。`ErrorCodes` 与 `docs/API.md` 错误码表一一对应，改动要同步。
+
+## 数据流
+抛出点 → `sendError`/`toErrorResponse` → `AppError.toJSON()` → JSON 响应；任务执行中 → `TaskManager.fail()` 取 `{code,message,details}` 存入任务 JSON。
+
+## 示例
+```js
+new AppError(ErrorCodes.VALIDATION_ERROR, '设置项无效', { status: 400, details: { field: 'theme' } }).toJSON()
+// { ok:false, error:{ code:'VALIDATION_ERROR', message:'设置项无效', details:{ field:'theme' } } }
+```
+
+## 限制 / 备注
+错误消息面向最终用户，使用简体中文；新增错误码同步更新本文档、`docs/API.md` 与测试。

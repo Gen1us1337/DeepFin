@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "name": "DeepFin 示例插件市场",
+  "updatedAt": "2026-12-27T05:47:06.799Z",
+  "plugins": [
+    {
+      "id": "example-markdown-format",
+      "name": "Markdown 书籍格式（示例插件）",
+      "version": "1.0.0",
+      "description": "DeepFin 官方示例插件：注册 .md / .markdown 书籍格式，按一级标题识别书名、按二级标题切分章节。用于演示插件接口与验证市场安装流程，不依赖任何第三方库。",
+      "author": "DeepFin",
+      "homepage": "https://github.com/Gen1us1337/DeepFin",
+      "apiVersion": "1",
+      "permissions": [
+        "bookFormat"
+      ],
+      "category": "示例插件",
+      "available": true,
+      "downloadUrl": "packages/example-markdown-format-1.0.0.zip"
+    },
+    {
+      "id": "deepfin.pdf",
+      "name": "PDF 解析插件",
+      "version": "0.0.0",
+      "description": "为 DeepFin 增加 PDF 书籍导入能力（占位条目：解析实现将在后续里程碑以独立插件提供，当前不可安装）。",
+      "author": "DeepFin",
+      "apiVersion": "1",
+      "permissions": [
+        "bookFormat"
+      ],
+      "category": "格式解析",
+      "available": false,
+      "message": "PDF 解析插件尚未发布，当前仅占位；DeepFin 暂不支持直接导入 PDF。"
+    },
+    {
+      "id": "deepfin.docx",
+      "name": "DOCX 解析插件",
+      "version": "0.0.0",
+      "description": "为 DeepFin 增加 DOCX（Word）书籍导入能力（占位条目：解析实现将在后续里程碑以独立插件提供，当前不可安装）。",
+      "author": "DeepFin",
+      "apiVersion": "1",
+      "permissions": [
+        "bookFormat"
+      ],
+      "category": "格式解析",
+      "available": false,
+      "message": "DOCX 解析插件尚未发布，当前仅占位；DeepFin 暂不支持直接导入 DOCX。"
+    }
+  ]
+}

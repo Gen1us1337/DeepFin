@@ -1,0 +1,51 @@
+# src/storage/bookStore.js
+
+## 职责
+书籍数据仓库：`data/books/<bookId>/` 下的元数据、原始文件、章节、单书档案、抽取记录、报告与向量清单的读写；提供创建、列表/过滤、详情、章节读取/重命名、档案/报告/抽取/向量清单保存与删除。用 `KeyedLock`（`book:<id>`）串行化同一本书的写操作；校验 bookId 防路径注入。
+
+## 导出与签名
+- `export class BookStore`
+  - `constructor({ booksDir, lock, logger })`
+  - `async init()` — `ensureDir(booksDir)`。
+  - `async create(input) -> meta` — `input`: `{title, author, format, formatName?, pluginId?, extension, originalFilename, buffer, chapters:[{title,content}], encoding?, warnings?}`。生成 `id=newId('b',5)`；目录名 `id`；`sourceFile='source.<ext>'`（扩展名不合法回退 `bin`）；章节规整为 `{id:'c0001', index, title（空则「第 N 章」）, content（换行统一并 trim）, charCount=去空白字数}`；`charCount=总字数`；meta 字段：`id,title,author,format,formatName,pluginId,extension,originalFilename,sourceFile,size,charCount,chapterCount,encoding,warnings,importedAt,updatedAt,status:'pending',sample:false,tags:[],analysis:{lastAnalyzedAt:null,supplement:'',model:null,overall:'',activeTaskId:null,lastError:null}`。写 `source.<ext>`（原始 Buffer）、`chapters.json`（紧凑）、`meta.json`；返回 meta。
+  - `async updateMeta(id, patch) -> meta` — 锁 `book:<id>` 内：浅合并顶层字段；`patch.analysis` 与现有 `analysis` 浅合并；更新 `updatedAt`；重写 `meta.json`。
+  - `async getMeta(id) -> meta` — 不存在 → `BOOK_NOT_FOUND`(404)；id 非法 → `BOOK_NOT_FOUND`。
+  - `async list({ status, q } = {}) -> meta[]` — 扫描 `booksDir` 下目录读取 `meta.json`（损坏目录 warn 跳过）；`status` 精确过滤；`q` 对 `title+author` 小写包含过滤；按 `importedAt` 倒序。
+  - `async getChapters(id) -> chapter[]` — 读 `chapters.json`（缺失/非数组 → `BOOK_NOT_FOUND`）。
+  - `async listChapters(id, { offset=0, limit=100 } = {}) -> { total, offset, limit, items:[{id,index,title,charCount}] }`
+  - `async getChapter(id, index) -> chapter` — 越界 → `CHAPTER_NOT_FOUND`(404, `details:{index, chapterCount}`)。
+  - `async renameChapter(id, index, title) -> chapter` — 锁内：标题 trim 后非空且 ≤120 字（否则 `VALIDATION_ERROR`）；更新 `chapters.json` 与 `meta.updatedAt`；返回更新后的章节。
+  - `async delete(id) -> meta` — 锁内：要求 meta 存在（否则 404）；`removePath(dir)`；返回被删 meta。
+  - `async getProfile(id) -> profile|null`（`profile.json`，缺失 null）
+  - `async saveProfile(id, profile) -> profile`（`writeJson`）
+  - `async saveExtractions(id, extractions) -> void`；`async getExtractions(id) -> any|null`
+  - `async saveReport(id, markdown) -> void`；`async getReport(id) -> string|null`（缺失 null）
+  - `async saveVectorsManifest(id, manifest) -> void`
+  - `async hasBook(id) -> boolean`；`async snapshot(id) -> {meta, chapters}`（不落盘，调试/测试用）。
+  - 内部 `_dir(id)`（`BOOK_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/`，否则 `BOOK_NOT_FOUND` 404）、`_requireMeta(id)`。
+
+## 调用方式 / 参数 / 返回
+```js
+const store = new BookStore({ booksDir: 'data/books', lock, logger });
+await store.init();
+const meta = await store.create({ title, author, format:'txt', formatName:'TXT 文本', extension:'txt', originalFilename, buffer, chapters });
+const ch = await store.getChapter(meta.id, 0);
+await store.saveProfile(meta.id, profile); await store.saveReport(meta.id, markdown);
+```
+文件布局：`meta.json`、`source.<ext>`、`chapters.json`、`profile.json`、`extractions.json`、`report.md`、`vectors.json`（见 `docs/ARCHITECTURE.md` §5）。
+
+## 依赖
+`../core/ids.js`、`../core/atomic.js`、`../core/errors.js`；Node `fs/promises`、`path`；注入的 `lock`（`KeyedLock`）。被 `ImportService`、`BookAnalyzer`、`GlobalTasteService`、`DemoSeeder`、`api/routes.js` 使用；测试 `tests/books.test.mjs`、`tests/pipeline.test.mjs`、`tests/api.test.mjs`。
+
+## 数据流
+写：调用方（导入/分析/路由）→ `lock.run('book:'+id)` 或单写者（`create` 新 id 无需锁）→ 原子写各文件。读：`list()` 扫描所有 meta；`getChapters()` 读整本正文（分析/预览用）；`listChapters()` 只回摘要。删除：`delete()` 删除整个目录（例句清理由路由/分析模块另行处理）。
+
+## 示例
+```js
+await store.list({ q: '雾港' });                 // 标题/作者包含「雾港」
+await store.renameChapter(id, 0, '第一章 雾港');
+await store.getProfile(id);                      // null 或档案对象
+```
+
+## 限制 / 备注
+`create` 不做 id 冲突重试（时间戳+随机段碰撞概率可忽略）；`updateMeta` 是浅合并（嵌套对象只合并一层 `analysis`；不要用它替换整个 `chapters`）；`list()` 逐目录读 JSON（书多时略慢，未做索引/缓存）；`readJson` 遇到损坏的 `meta.json` 抛 `DATA_CORRUPT`，`list()` 会 warn 并跳过该目录；`delete()` 只删书目录，不删 `data/taste/examples.json` 中该书例句（API 删除路由已调用 `ExamplesStore.removeForBook`，分析中删除会被路由拒绝）。

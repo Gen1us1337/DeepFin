@@ -1,0 +1,521 @@
+import { AppError, ErrorCodes } from '../core/errors.js';
+import { readJsonBody, readRawBody, parseBool, parseIntParam, sendOk } from '../core/http.js';
+import { parseMultipart } from '../core/multipart.js';
+import { PLUGIN_REQUIRED_FORMATS } from '../books/formatRegistry.js';
+import { summarizeProfile } from '../taste/analyzer.js';
+
+const JSON_LIMIT = 256 * 1024;
+const SMALL_JSON_LIMIT = 64 * 1024;
+
+function appInfo(services) {
+  return { name: 'DeepFin', nameZh: '知鱼', version: services.config.version };
+}
+
+function needString(value, field, { max = 2000, allowEmpty = false } = {}) {
+  if (typeof value !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, `${field} 必须是字符串`, { status: 400, details: { field } });
+  if (!allowEmpty && value.trim() === '') throw new AppError(ErrorCodes.VALIDATION_ERROR, `${field} 不能为空`, { status: 400, details: { field } });
+  if (value.length > max) throw new AppError(ErrorCodes.VALIDATION_ERROR, `${field} 长度不能超过 ${max}`, { status: 400, details: { field } });
+  return value;
+}
+
+function queryStr(query, key) {
+  const v = query.get(key);
+  return v === null || v === '' ? undefined : v;
+}
+
+function queryInt(query, key, fallback, opts) {
+  return parseIntParam(query.get(key) ?? undefined, fallback, opts);
+}
+
+function registerSystemRoutes(router, services) {
+  router.get('/api/v1/health', ({ res }) => {
+    sendOk(res, {
+      status: 'ok',
+      ...appInfo(services),
+      time: new Date().toISOString(),
+      uptimeSeconds: Math.round(process.uptime()),
+      apiTokenRequired: Boolean(services.settings.getEffective().apiToken.enabled),
+    });
+  });
+
+  router.get('/api/v1/settings', ({ res }) => {
+    sendOk(res, { settings: services.settings.getPublic(), app: appInfo(services) });
+  });
+
+  router.put('/api/v1/settings', async ({ req, res }) => {
+    const patch = await readJsonBody(req, { limit: JSON_LIMIT });
+    const settings = await services.settings.update(patch);
+    sendOk(res, { settings, app: appInfo(services) });
+  });
+
+  router.get('/api/v1/formats', ({ res }) => {
+    const eff = services.settings.getEffective();
+    sendOk(res, {
+      formats: services.formats.list(),
+      pluginRequired: PLUGIN_REQUIRED_FORMATS.map((f) => ({ extension: f.extension, name: f.name, pluginId: f.pluginId, message: f.message })),
+      maxImportBytes: eff.security.maxImportBytes,
+      maxJsonBytes: eff.security.maxJsonBytes,
+    });
+  });
+
+  // ---------- 任务 ----------
+  router.get('/api/v1/tasks', ({ res, query }) => {
+    const limit = queryInt(query, 'limit', 50, { min: 1, max: 200 });
+    const offset = queryInt(query, 'offset', 0, { min: 0 });
+    const result = services.tasks.list({ type: queryStr(query, 'type'), status: queryStr(query, 'status'), bookId: queryStr(query, 'bookId'), limit, offset });
+    sendOk(res, result);
+  });
+
+  router.get('/api/v1/tasks/:id', ({ res, params }) => {
+    const task = services.tasks.get(params.id);
+    if (!task) throw new AppError(ErrorCodes.TASK_NOT_FOUND, `任务不存在：${params.id}`, { status: 404, details: { id: params.id } });
+    sendOk(res, { task });
+  });
+
+  router.get('/api/v1/tasks/:id/events', ({ req, res, params }) => {
+    const task = services.tasks.get(params.id);
+    if (!task) throw new AppError(ErrorCodes.TASK_NOT_FOUND, `任务不存在：${params.id}`, { status: 404, details: { id: params.id } });
+    services.hub.subscribe(req, res, `task:${params.id}`);
+    // 连接后立即补发当前任务快照，避免客户端在任务已结束时一直等待
+    try {
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ type: 'snapshot', taskId: params.id, task })}\n\n`);
+    } catch { /* ignore */ }
+  });
+
+  router.get('/api/v1/events', ({ req, res, query }) => {
+    const channel = queryStr(query, 'channel') || 'global';
+    const valid = channel === 'global' || /^book:[A-Za-z0-9_-]{3,80}$/.test(channel) || /^task:[A-Za-z0-9_-]{3,80}$/.test(channel);
+    if (!valid) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'channel 只能是 global、book:<id> 或 task:<id>', { status: 400, details: { field: 'channel' } });
+    }
+    services.hub.subscribe(req, res, channel);
+    try {
+      res.write(`event: ready\ndata: ${JSON.stringify({ type: 'ready', channel, ts: new Date().toISOString() })}\n\n`);
+    } catch { /* ignore */ }
+  });
+
+  // ---------- 演示数据（不调用任何模型） ----------
+  router.post('/api/v1/demo/seed', async ({ res }) => {
+    const result = await services.demo.seed();
+    sendOk(res, result, 201);
+  });
+}
+
+async function readImportPayload(req, query, services) {
+  const eff = services.settings.getEffective();
+  const limit = eff.security.maxImportBytes;
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (contentType.startsWith('multipart/form-data')) {
+    const buf = await readRawBody(req, { limit: limit + 1024 * 1024 });
+    const { fields, files } = parseMultipart(buf, req.headers['content-type']);
+    const file = files.find((f) => f.field === 'file') || files[0];
+    if (!file) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'multipart 请求缺少文件字段 file', { status: 400, details: { field: 'file' } });
+    return {
+      buffer: file.data,
+      filename: file.filename || fields.filename || queryStr(query, 'filename') || '未命名',
+      format: fields.format || queryStr(query, 'format'),
+      title: fields.title || queryStr(query, 'title'),
+      author: fields.author || queryStr(query, 'author'),
+    };
+  }
+  if (contentType.startsWith('application/json')) {
+    throw new AppError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, '导入书籍请使用 multipart/form-data（字段 file）或直接上传原始字节（Content-Type: application/octet-stream）', { status: 415 });
+  }
+  const buffer = await readRawBody(req, { limit });
+  const format = queryStr(query, 'format');
+  const filename = queryStr(query, 'filename') || `book.${format || 'bin'}`;
+  return { buffer, filename, format, title: queryStr(query, 'title'), author: queryStr(query, 'author') };
+}
+
+function registerBookRoutes(router, services) {
+  router.post('/api/v1/books/import', async ({ req, res, query }) => {
+    const payload = await readImportPayload(req, query, services);
+    const meta = await services.importService.importBook(payload);
+    sendOk(res, { book: meta }, 201);
+  });
+
+  router.get('/api/v1/books', async ({ res, query }) => {
+    const limit = queryInt(query, 'limit', 100, { min: 1, max: 500 });
+    const offset = queryInt(query, 'offset', 0, { min: 0 });
+    const all = await services.bookStore.list({ status: queryStr(query, 'status'), q: queryStr(query, 'q') });
+    sendOk(res, { total: all.length, items: all.slice(offset, offset + limit) });
+  });
+
+  router.get('/api/v1/books/:id', async ({ res, params }) => {
+    const book = await services.bookStore.getMeta(params.id);
+    let profile = null;
+    try { profile = await services.bookStore.getProfile(params.id); } catch { profile = null; }
+    sendOk(res, { book, hasProfile: Boolean(profile), profileSummary: summarizeProfile(profile) });
+  });
+
+  router.patch('/api/v1/books/:id', async ({ req, res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const patch = {};
+    for (const key of Object.keys(body)) {
+      if (!['title', 'author', 'tags', 'analysis'].includes(key)) {
+        throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持修改字段：${key}`, { status: 400, details: { field: key } });
+      }
+    }
+    if ('title' in body) {
+      const t = needString(body.title, 'title', { max: 200 });
+      patch.title = t.trim();
+    }
+    if ('author' in body) {
+      if (typeof body.author !== 'string' || body.author.length > 120) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'author 必须是不超过 120 字的字符串', { status: 400, details: { field: 'author' } });
+      patch.author = body.author.trim();
+    }
+    if ('tags' in body) {
+      if (!Array.isArray(body.tags) || body.tags.length > 30 || body.tags.some((t) => typeof t !== 'string' || t.length > 30)) {
+        throw new AppError(ErrorCodes.VALIDATION_ERROR, 'tags 必须是最多 30 个、每个不超过 30 字的字符串数组', { status: 400, details: { field: 'tags' } });
+      }
+      patch.tags = [...new Set(body.tags.map((t) => t.trim()).filter(Boolean))];
+    }
+    if ('analysis' in body) {
+      if (!body.analysis || typeof body.analysis !== 'object' || Array.isArray(body.analysis)) {
+        throw new AppError(ErrorCodes.VALIDATION_ERROR, 'analysis 必须是对象', { status: 400, details: { field: 'analysis' } });
+      }
+      for (const key of Object.keys(body.analysis)) {
+        if (key !== 'supplement') throw new AppError(ErrorCodes.VALIDATION_ERROR, `analysis.${key} 不允许直接修改`, { status: 400, details: { field: `analysis.${key}` } });
+      }
+      if ('supplement' in body.analysis) {
+        const s = needString(body.analysis.supplement, 'analysis.supplement', { max: 4000, allowEmpty: true });
+        patch.analysis = { supplement: s.replace(/\r\n?/g, '\n').trim() };
+      }
+    }
+    if (Object.keys(patch).length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, '没有可更新的字段', { status: 400 });
+    const book = await services.bookStore.updateMeta(params.id, patch);
+    sendOk(res, { book });
+  });
+
+  router.delete('/api/v1/books/:id', async ({ res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    const active = services.tasks.activeForBook(params.id);
+    if (active) {
+      throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，暂时不能删除；请等待任务结束后再试', { status: 409, details: { taskId: active.id } });
+    }
+    await services.bookStore.delete(params.id);
+    await services.examplesStore.removeForBook(params.id);
+    sendOk(res, { deleted: true, id: params.id });
+  });
+
+  router.get('/api/v1/books/:id/chapters', async ({ res, params, query }) => {
+    const limit = queryInt(query, 'limit', 100, { min: 1, max: 500 });
+    const offset = queryInt(query, 'offset', 0, { min: 0 });
+    const result = await services.bookStore.listChapters(params.id, { limit, offset });
+    sendOk(res, result);
+  });
+
+  router.get('/api/v1/books/:id/chapters/:index', async ({ res, params }) => {
+    const index = parseChapterIndex(params.index);
+    const chapter = await services.bookStore.getChapter(params.id, index);
+    sendOk(res, { chapter });
+  });
+
+  router.patch('/api/v1/books/:id/chapters/:index', async ({ req, res, params }) => {
+    const index = parseChapterIndex(params.index);
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const title = needString(body.title, 'title', { max: 120 });
+    const chapter = await services.bookStore.renameChapter(params.id, index, title);
+    sendOk(res, { chapter });
+  });
+
+  router.get('/api/v1/books/:id/profile', async ({ res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    const profile = await services.bookStore.getProfile(params.id);
+    if (!profile) throw new AppError(ErrorCodes.PROFILE_NOT_FOUND, '这本书还没有口味档案，请先发起分析', { status: 404, details: { bookId: params.id } });
+    sendOk(res, { profile, summary: summarizeProfile(profile) });
+  });
+
+  router.get('/api/v1/books/:id/report', async ({ req, res, params, query }) => {
+    await services.bookStore.getMeta(params.id);
+    let report = await services.bookStore.getReport(params.id);
+    if (!report) throw new AppError(ErrorCodes.PROFILE_NOT_FOUND, '这本书还没有口味报告，请先发起分析', { status: 404, details: { bookId: params.id } });
+    const accept = String(req.headers.accept || '');
+    const raw = parseBool(query.get('raw'), false) || /text\/markdown/i.test(accept);
+    if (raw) {
+      const buf = Buffer.from(report, 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
+      res.end(buf);
+      return;
+    }
+    const meta = await services.bookStore.getMeta(params.id);
+    sendOk(res, { report, format: 'markdown', analyzedAt: meta.analysis?.lastAnalyzedAt || null });
+  });
+
+  router.post('/api/v1/books/:id/analyze', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['supplement', 'updateGlobal'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const task = await services.analyzer.startAnalysis(params.id, { supplement: body.supplement, updateGlobal: body.updateGlobal });
+    sendOk(res, { taskId: task.id, status: task.status, task }, 202);
+  });
+
+  router.get('/api/v1/books/:id/analysis', async ({ res, params }) => {
+    const meta = await services.bookStore.getMeta(params.id);
+    const running = services.tasks.activeForBook(params.id);
+    const latest = services.tasks.list({ bookId: params.id, limit: 1 }).items[0] || null;
+    let profile = null;
+    try { profile = await services.bookStore.getProfile(params.id); } catch { profile = null; }
+    sendOk(res, {
+      bookId: params.id,
+      status: meta.status,
+      running,
+      latestTask: latest,
+      lastAnalyzedAt: meta.analysis?.lastAnalyzedAt || null,
+      profileAvailable: Boolean(profile),
+      lastError: meta.analysis?.lastError || null,
+      degraded: Boolean(meta.analysis?.degraded),
+    });
+  });
+}
+
+function parseChapterIndex(raw) {
+  if (!/^\d+$/.test(String(raw))) throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节索引必须是非负整数', { status: 400, details: { field: 'index' } });
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n)) throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节索引超出范围', { status: 400, details: { field: 'index' } });
+  return n;
+}
+
+function registerPluginRoutes(router, services) {
+  router.get('/api/v1/plugins', async ({ res }) => {
+    const plugins = await services.plugins.list();
+    sendOk(res, { plugins });
+  });
+
+  router.post('/api/v1/plugins/install', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const id = needString(body.id, 'id', { max: 64 });
+    const plugin = await services.market.install(id);
+    sendOk(res, { plugin }, 201);
+  });
+
+  router.post('/api/v1/plugins/upload', async ({ req, res, query }) => {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    let buffer;
+    if (contentType.startsWith('multipart/form-data')) {
+      const raw = await readRawBody(req, { limit: 21 * 1024 * 1024 });
+      const { files } = parseMultipart(raw, req.headers['content-type']);
+      const file = files.find((f) => f.field === 'file') || files[0];
+      if (!file) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'multipart 请求缺少插件包文件字段 file', { status: 400, details: { field: 'file' } });
+      buffer = file.data;
+    } else {
+      buffer = await readRawBody(req, { limit: 20 * 1024 * 1024 });
+    }
+    if (!buffer || buffer.length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, '插件包为空', { status: 400, details: { filename: queryStr(query, 'filename') || null } });
+    const plugin = await services.plugins.installZip(buffer, { source: 'upload' });
+    sendOk(res, { plugin }, 201);
+  });
+
+  router.post('/api/v1/plugins/:id/enable', async ({ res, params }) => {
+    const plugin = await services.plugins.enable(params.id);
+    sendOk(res, { plugin });
+  });
+
+  router.post('/api/v1/plugins/:id/disable', async ({ res, params }) => {
+    const plugin = await services.plugins.disable(params.id);
+    sendOk(res, { plugin });
+  });
+
+  router.delete('/api/v1/plugins/:id', async ({ res, params }) => {
+    const result = await services.plugins.uninstall(params.id);
+    sendOk(res, result);
+  });
+
+  router.get('/api/v1/market', async ({ res }) => {
+    const data = await services.market.list();
+    sendOk(res, data);
+  });
+
+  router.post('/api/v1/market/install', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const id = needString(body.id, 'id', { max: 64 });
+    const plugin = await services.market.install(id);
+    sendOk(res, { plugin }, 201);
+  });
+}
+
+function registerModelRoutes(router, services) {
+  router.post('/api/v1/models/test', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const kind = body.kind === undefined ? 'text' : String(body.kind);
+    if (kind === 'text') {
+      const result = await services.llm.testConnection({ model: typeof body.model === 'string' && body.model ? body.model : undefined });
+      sendOk(res, { kind, ...result });
+      return;
+    }
+    if (kind === 'embedding') {
+      const result = await services.embedding.testConnection();
+      sendOk(res, { kind, ...result });
+      return;
+    }
+    if (kind === 'image') {
+      const result = await services.image.testConnection({ model: typeof body.model === 'string' && body.model ? body.model : undefined });
+      sendOk(res, { kind, ...result });
+      return;
+    }
+    throw new AppError(ErrorCodes.VALIDATION_ERROR, 'kind 只能是 text / image / embedding', { status: 400, details: { field: 'kind' } });
+  });
+
+  router.get('/api/v1/models', async ({ res, query }) => {
+    const kind = queryStr(query, 'kind') || 'text';
+    if (kind === 'text') {
+      const result = await services.llm.listModels();
+      sendOk(res, { kind, ...result });
+      return;
+    }
+    if (kind === 'image') {
+      const result = await services.image.listModels();
+      sendOk(res, { kind, ...result });
+      return;
+    }
+    if (kind === 'embedding') {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'Embedding 服务暂不支持列出模型；可直接调用 POST /api/v1/models/test 测试连通性', { status: 400, details: { field: 'kind' } });
+    }
+    throw new AppError(ErrorCodes.VALIDATION_ERROR, 'kind 只能是 text / image', { status: 400, details: { field: 'kind' } });
+  });
+}
+
+function registerTasteRoutes(router, services) {
+  router.get('/api/v1/taste/global', async ({ res }) => {
+    const view = await services.globalTaste.getView();
+    const analyzedBooks = await services.globalTaste.listAnalyzedBooks();
+    const hasGlobal = Boolean(view.generatedAt);
+    sendOk(res, {
+      global: hasGlobal ? view : null,
+      userSupplement: view.userSupplement || '',
+      supplementUpdatedAt: view.supplementUpdatedAt || null,
+      analyzedBooks,
+      hasRealGlobal: hasGlobal && !view.sample,
+      sample: Boolean(hasGlobal && view.sample),
+    });
+  });
+
+  router.put('/api/v1/taste/supplement', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const supplement = needString(body.supplement, 'supplement', { max: 4000, allowEmpty: true });
+    const result = await services.globalTaste.setSupplement(supplement);
+    sendOk(res, result);
+  });
+
+  router.post('/api/v1/taste/rebuild', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (key !== 'supplement') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    if (body.supplement !== undefined) needString(body.supplement, 'supplement', { max: 4000, allowEmpty: true });
+    services.llm.ensureConfigured();
+    await services.tasks.init();
+    const metas = await services.bookStore.list();
+    if (!metas.some((m) => !m.sample && m.analysis?.lastAnalyzedAt)) {
+      throw new AppError(ErrorCodes.NO_ANALYZED_BOOKS, '还没有已分析完成的真实书籍，无法归纳「我的口味」；请先分析至少一本书', { status: 400 });
+    }
+    const task = await services.lock.run('taste:rebuild', async () => {
+      const active = services.tasks.list({ type: 'taste_rebuild', limit: 200 }).items.find((t) => t.status === 'queued' || t.status === 'running');
+      if (active) {
+        throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '「我的口味」正在重新归纳中，请稍候', { status: 409, details: { taskId: active.id } });
+      }
+      if (body.supplement !== undefined) await services.globalTaste.setSupplement(body.supplement);
+      return services.tasks.startTask('taste_rebuild', { broadcastProgress: false }, async (ctrl) => {
+        const g = await services.globalTaste.update({
+          onProgress: (p) => ctrl.progress(Math.max(2, Math.min(95, Number(p?.percent) || 5)), p?.stage || 'global', p?.message || '重新归纳我的口味…').catch(() => {}),
+        });
+        return { updatedAt: g.updatedAt, summary: g.summary, books: g.sourceBookIds.length };
+      });
+    });
+    sendOk(res, { taskId: task.id, status: task.status, task }, 202);
+  });
+
+  router.get('/api/v1/taste/examples/types', async ({ res }) => {
+    const stats = await services.examplesStore.stats();
+    sendOk(res, stats);
+  });
+
+  router.get('/api/v1/taste/examples/search', async ({ res, query }) => {
+    const q = query.get('q') || '';
+    const limitRaw = query.get('limit');
+    const limit = limitRaw === null || limitRaw === '' ? 10 : Number(limitRaw);
+    const result = await services.exampleSearch.search({
+      q,
+      type: queryStr(query, 'type'),
+      kind: queryStr(query, 'kind'),
+      mode: queryStr(query, 'mode'),
+      limit,
+      bookId: queryStr(query, 'bookId'),
+      includeSample: parseBool(query.get('includeSample'), false),
+    });
+    sendOk(res, result);
+  });
+
+  router.get('/api/v1/taste/examples', async ({ res, query }) => {
+    const limit = queryInt(query, 'limit', 50, { min: 1, max: 200 });
+    const offset = queryInt(query, 'offset', 0, { min: 0 });
+    const result = await services.examplesStore.list({
+      bookId: queryStr(query, 'bookId'),
+      type: queryStr(query, 'type'),
+      kind: queryStr(query, 'kind'),
+      includeSample: parseBool(query.get('includeSample'), false),
+      limit,
+      offset,
+    });
+    sendOk(res, result);
+  });
+
+  router.post('/api/v1/taste/embed', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['bookId', 'batchSize'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    let bookId = null;
+    if (body.bookId !== undefined) {
+      bookId = needString(body.bookId, 'bookId', { max: 80 });
+      await services.bookStore.getMeta(bookId);
+    }
+    if (body.batchSize !== undefined && (!Number.isInteger(body.batchSize) || body.batchSize < 1 || body.batchSize > 128)) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'batchSize 必须是 1~128 的整数', { status: 400, details: { field: 'batchSize' } });
+    }
+    services.embedding.ensureConfigured();
+    const cfg = services.embedding.getConfig();
+    const missing = await services.examplesStore.missingVectors({ bookId: bookId || undefined, model: cfg.model, includeSample: false });
+    if (missing.length === 0) {
+      const stats = await services.examplesStore.stats();
+      sendOk(res, { embedded: 0, processed: 0, model: cfg.model, dimensions: null, message: '没有缺少向量的例句（或 embedding 模型未变化）', stats });
+      return;
+    }
+    const emb = await services.embedding.embed(missing.map((e) => e.text), { batchSize: body.batchSize || 32, timeoutMs: 60000, retries: 1 });
+    await services.examplesStore.attachVectors(missing.map((e, i) => ({ id: e.id, vector: emb.vectors[i], embeddingModel: emb.model })));
+    // 刷新受影响书籍的 vectors.json 清单（失败不影响主流程）
+    const nowIso = new Date().toISOString();
+    const bookIds = [...new Set(missing.map((e) => e.bookId))];
+    for (const bid of bookIds) {
+      try {
+        const all = await services.examplesStore.all();
+        const ids = all.filter((e) => e.bookId === bid).map((e) => e.id);
+        const withVec = all.filter((e) => e.bookId === bid && Array.isArray(e.vector) && e.vector.length > 0 && e.embeddingModel === emb.model);
+        await services.bookStore.saveVectorsManifest(bid, { bookId: bid, embeddingModel: emb.model, dimensions: emb.dimensions, count: withVec.length, exampleIds: ids, attempted: true, skipped: null, error: null, updatedAt: nowIso });
+      } catch { /* ignore */ }
+    }
+    sendOk(res, {
+      embedded: missing.length,
+      processed: missing.length,
+      model: emb.model,
+      dimensions: emb.dimensions,
+      batches: emb.batches,
+      books: bookIds.length,
+      stats: await services.examplesStore.stats(),
+    });
+  });
+}
+
+/**
+ * 注册全部 /api/v1 路由到 Router。
+ * handler 上下文：{req, res, params, query, url, services, app}
+ */
+export function registerRoutes(router, services) {
+  registerSystemRoutes(router, services);
+  registerBookRoutes(router, services);
+  registerPluginRoutes(router, services);
+  registerModelRoutes(router, services);
+  registerTasteRoutes(router, services);
+}
