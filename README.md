@@ -39,11 +39,11 @@
 
 ### 方式 A：Windows 桌面版（推荐）
 
-**下载与安装（GitHub Release 附件，v0.1.0）**：发布后到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载以下三个附件中的任意一个；当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md)。
+**下载与安装（GitHub Release 附件，v0.1.0）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.1.0-portable.exe`（便携版）或 `DeepFin-Setup-0.1.0.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md)。
 
 | Release 附件 | 用途 | 数据目录 | 备注 |
 |---|---|---|---|
-| `知鱼 DeepFin.exe`（启动器，14 KB） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动关闭 Chromium 沙箱以兼容，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.1.0-portable.exe` 放在同一目录 |
+| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动关闭 Chromium 沙箱以兼容，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.1.0-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist\知鱼 DeepFin.exe` 是同一文件 |
 | `DeepFin-0.1.0-portable.exe`（免安装便携版，约 76.5 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30 秒）；旧内核请用启动器启动 |
 | `DeepFin-Setup-0.1.0.exe`（NSIS 安装包，约 83.6 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
 

@@ -6,16 +6,16 @@
 
 ## 下载附件（Windows x64）
 
-Release 附件（GitHub Releases 页面将提供下列文件名；本地构建产物在项目 `dist/`，不入库）：
+Release 附件（GitHub Releases 页面提供下列文件名；本地构建产物在项目 `dist/`，不入库。GitHub 会把附件名规范化为 ASCII，启动器附件在 Release 中显示为 `DeepFin.exe`，与本地 `dist\知鱼 DeepFin.exe` 是同一文件）：
 
 | 附件 | 大小 | SHA256（本地最终构建） | 说明 |
 |---|---:|---|---|
-| `知鱼 DeepFin.exe` | 14 KB（14,336 字节） | `f5ec4f76460c1b059337f7bce30bcbfd4102280b626612818530f7eb4b14f447` | 启动器：与便携版放在同一目录后双击；现代 Windows 原样启动便携版，旧内核（OS build < 19041）自动关闭子进程 Chromium 沙箱 |
+| `DeepFin.exe`（本地名 `知鱼 DeepFin.exe`） | 14 KB（14,336 字节） | `f5ec4f76460c1b059337f7bce30bcbfd4102280b626612818530f7eb4b14f447` | 启动器：与便携版放在同一目录后双击；现代 Windows 原样启动便携版，旧内核（OS build < 19041）自动关闭子进程 Chromium 沙箱 |
 | `DeepFin-0.1.0-portable.exe` | 76.54 MB（80,254,346 字节） | `9e1236f4b8d2a064adbd083cf916ec09ac4deffeb0a8e4a9600b7b97a5039942` | 免安装便携版：首次启动解压到临时目录（约 30–40 秒）；数据在 `<exe 所在目录>\data`；运行缓存在 `.deepfin-runtime\` |
 | `DeepFin-Setup-0.1.0.exe` | 83.62 MB（87,682,124 字节） | `a817e68eb75a4a4f7e04f1cd29aef823c8bcf920cb64e39b8f9377732543bec2` | NSIS 安装包：可选安装目录 / 当前用户；数据在 `%APPDATA%\DeepFin\data` |
 
 - 三个 exe **均未做代码签名**：Windows SmartScreen 可能提示未知发布者 → 选择「更多信息 → 仍要运行」；如不放心请对照上表 SHA256（PowerShell：`Get-FileHash <文件> -Algorithm SHA256`）。
-- 旧内核（如 Windows Server 2019，OS build 17763）请通过 `知鱼 DeepFin.exe` 启动器启动，不要直接双击便携版；现代 Windows 10 2004+/11 可直接双击便携版。
+- 旧内核（如 Windows Server 2019，OS build 17763）请通过 `DeepFin.exe` 启动器（本地 `dist\知鱼 DeepFin.exe`）启动，不要直接双击便携版；现代 Windows 10 2004+/11 可直接双击便携版。注意：启动器 `DeepFin.exe` 需要与 `DeepFin-0.1.0-portable.exe` 放在同一目录才能工作；只下载便携版或安装包也可以直接运行。
 - 安装版卸载不会删除 `%APPDATA%\DeepFin\data`；彻底清除请手动删除数据目录。便携版删除 exe、`data\`、`.deepfin-runtime\` 即完全清除。
 - 模型 Key 不内置、不打进 exe：打包版不读取 `.env.local`；首次启动后请到「设置 → 模型 API」填写文本（官方 DeepSeek，默认）、画图（硅基流动预设）、Embedding（硅基流动免费 `BAAI/bge-m3` 或本地关键词检索）。
 
