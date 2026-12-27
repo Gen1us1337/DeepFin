@@ -23,3 +23,8 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 ## 里程碑 2 增补
 - 新增忽略规则：`tests/smoke/last-creative-result.json`、`tests/smoke/last-creative-image.*`（真实创作冒烟产物；与 `tests/.tmp/`、`tests/smoke/last-smoke-result.json` 一样不入库）。
 - `.env.local`、`data/`、`node_modules/` 等原有规则不变；真实密钥与用户数据始终不提交。
+
+## 里程碑 3 增补
+- 新增忽略：`dist/`、`release/`（Electron 打包产物：安装包、便携版、`win-unpacked/`、启动器 exe）；`.deepfin-userdata/`、`.deepfin-runtime/`（开发/便携模式 Chromium userData 运行目录）；`tests/smoke/last-ui-result.json`、`tests/smoke/last-desktop-result.json`（浏览器/桌面自测机器可读结果）；`docs/screenshots/_fail.png`、`docs/screenshots/_desktop-fail.png`（失败截图）。
+- 保留入库：`build/icon.ico`、`build/icon.png`（应用图标，构建资源）、`docs/screenshots/{light,dark,desktop}-*.png`（正式截图，README 引用）、`package-lock.json`。
+- `docs/screenshots/desktop-exe-*.png`、`light-*.png`、`dark-*.png` 均为 mock 数据截图，不含真实密钥或用户数据。

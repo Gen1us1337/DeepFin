@@ -1,4 +1,4 @@
-# 架构与数据流（docs/ARCHITECTURE.md）
+﻿# 架构与数据流（docs/ARCHITECTURE.md）
 
 > 范围：里程碑 1（基础层、数据层、书库、插件、模型适配、口味分析、例句检索、本地 API、测试）。正式前端工作台、作品创作、PDF/DOCX 解析插件为后续里程碑。
 
@@ -365,3 +365,72 @@ updating_global（90%→98%，可选）：
 - 图片上传只按文件头魔数与大小校验，不解码图片、不校验尺寸/完整性；没有删除图片 API（历史保留最近 20 张，旧文件仍在 images/）。
 - 模型输出 JSON 严格依赖提示词 schema hint；真实模型仍可能给出字段变体（清洗层已做 snake/camel 兼容与缺省补全），模型质量本身无法保证。
 - `personaReport` 开启后 `profile.overall`/`global.summary` 长度上限放宽到 300 字（原 60 字），结构化字段不变；书籍报告/前端展示需按文本渲染。
+
+---
+
+## 17. 里程碑 3：正式前端工作台与 Electron 桌面版
+
+### 17.1 运行形态与进程模型
+
+- **浏览器/开发模式**：`node server.js` → `createApp` → HTTP 监听 `127.0.0.1:8787`（可配）；`public/` 是正式单页应用（原生 ES Modules，无构建步骤）；数据目录默认项目根 `data/`。纯 Node 标准库后端，`npm test` 与 `npm start` 不依赖 Electron。
+- **桌面模式（Electron）**：`electron/main.cjs` 作为主进程入口 → 单实例锁 → 同进程动态 `import()` 后端 `src/app.js` 的 `createApp` → `backend.start({host:'127.0.0.1'})`（默认 8787；`EADDRINUSE` 改用端口 0）→ `BrowserWindow` 加载 `http://127.0.0.1:<port>/` → 页面运行同一套前端代码与真实 `/api/v1`。退出时 `before-quit` 调用 `backend.close()` 释放端口/结束 SSE。
+- **窗口安全**：`contextIsolation:true`、`nodeIntegration:false`、`sandbox:true`、`webSecurity:true`；最小 preload 仅暴露 `window.deepfinDesktop = {isDesktop, platform, electron}`；`setWindowOpenHandler` 拒绝新窗口，外链仅 `http`/`https` 交 `shell.openExternal`；`will-navigate`/`will-redirect` 拦截非本机 URL；会话权限仅允许 `clipboard-sanitized-write`。
+- **目录解析**（`main.cjs` 在 ready 前 `mkdir` + `setPath('userData')`）：
+  - 便携版（`PORTABLE_EXECUTABLE_DIR`）：data = `<exe目录>\data`，userData = `<exe目录>\.deepfin-runtime`；
+  - 安装版（NSIS）：data = `%APPDATA%\DeepFin\data`，userData = `%APPDATA%\DeepFin`；
+  - 开发模式：data = `<项目根>\data`，userData = `<项目根>\.deepfin-userdata`；
+  - 覆盖：`DEEPFIN_DATA_DIR`（及 `DEEPFIN_USER_DATA_DIR`）。启动后写 `<userData>/desktop-runtime.json`（不含密钥）与 `desktop-startup.log`。
+- **打包**：electron-builder（`asar:true`；`asarUnpack`: `src/**`、`public/**`、`examples/market/**`、`package.json`；`files` 仅白名单；`.env.local`、`data/`、`tests/`、`design/`、`research/`、`structure/`、`docs/` 不入包）。产物：NSIS 安装包、便携版、启动器 `dist/知鱼 DeepFin.exe`（`scripts/build-launcher.mjs` 调用系统 `csc.exe` 编译 `scripts/launcher/DeepFinLauncher.cs`）。打包版不读 `.env.local`。
+- **旧内核沙箱兼容**：启动器在 Windows build < 19041 时对子进程设置 `ELECTRON_DISABLE_SANDBOX=1` 并追加 `--no-sandbox`（本机 Windows Server 2019 17763 上 Chromium 沙箱在创建窗口前崩溃）；现代 Windows（10 2004+/11）不改环境/参数，沙箱保持开启。详细取舍见 `docs/DESKTOP.md`。
+
+### 17.2 前端架构（`public/`）
+
+```
+index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
+  └─ js/app.js 入口：initTheme → startRouter → renderCurrent（并行 renderSidebar + 页面函数）
+       ├─ api.js      fetch 封装/ApiError/Token/SSE+轮询 subscribeTask/cancelTask/upload
+       ├─ theme.js    ?theme= > localStorage > light；html[data-theme]；deepfin:theme 事件
+       ├─ router.js   hash 路由；待滚动目标 setPendingScroll/takePendingScroll
+       ├─ store.js    books/works/plugins/personas/health/globalTaste 内存缓存 + invalidate
+       ├─ ui.js       esc/格式化/coverHtml/toast/openModal/confirmDialog/emit·on/阶段映射/空态
+       ├─ icons.js    42 个原型 SVG 图标（icon(name, cls)）
+       ├─ importModal.js / workModal.js
+       └─ pages/{library,book,taste,works,work,settings,plugins}.js
+```
+
+- **文件分层**：`styles.css` 为原型基线抽取，`styles.app.css` 为应用补充；`index.html` 无内联脚本/样式；事件全部 `data-*` 委托（`data-side-action`、`data-lib-action`、`data-book-action`、`data-pf-action`、`data-taste-action`、`data-works-action`、`data-work-action`、`data-set-action`、`data-plugin-action`、`data-wm-action`、`data-import-action`、`data-pm-action`、`data-confirm` 等）；CSP 不变（无 `unsafe-inline`）。
+- **页面生命周期**：`renderX(container, ctx)`；`ctx = {route, isActive(), onCleanup(fn), takePendingScroll()}`。`renderCurrent` 每次递增 `routeToken`，先执行旧 `cleanups`（关闭 SSE、定时器、事件监听），再渲染 loading 占位并并行渲染侧栏/页面；异步结果在写 DOM 前检查 `ctx.isActive()`。路由切换关闭模态框；数据刷新（`books:changed`/`works:changed`）用 `keepModal:true` 保留弹窗（如导入成功面板）。
+- **事件总线**：`ui.emit(name, detail)` 在 `document` 派发冒泡 CustomEvent。`app.js`：`books:changed` → 失效 books/globalTaste；书库页重渲染（keepModal）并刷新侧栏，其它页只刷侧栏；`works:changed` → 失效 works + 刷侧栏（作品页重渲染）；`plugins:changed` → 失效 plugins + 刷侧栏；`shell:refresh` → 刷侧栏。`deepfin:auth-required`（`api.js` 遇 401 派发到 `window`）→ `showAuthModal`；`deepfin:theme` → 侧栏按钮与设置外观区同步。
+- **Token 流**：`localStorage['deepfin.apiToken']` → `api.js` 读 `token` 并在普通请求加 `Authorization: Bearer`、`withToken()` 给 SSE/媒体 URL 加 `?token=`。设置页生成/重置（32 hex）→ `PUT /settings {apiToken:{token,enabled:true}}` 成功后 `api.setToken(token)`；启用要求本机已保存令牌（防自锁）；401 弹窗验证成功即保存并重渲染当前页。
+- **任务流**：POST 启动 → `{task}` → `subscribeTask(taskId,{onTask,onDone,onError})` 先 GET 快照，再 `EventSource('/api/v1/tasks/:id/events?token=…')`；SSE 出错回退 800ms 轮询；终态（含 `cancelled`）结束订阅并触发页面刷新；取消调用 `cancelTask`（`POST /tasks/:id/cancel`）。
+- **设置页**：六区独立渲染 + 根事件委托；`apiForm` 与 `s`（公开设置）分离，避免保存其它分区丢未保存表单；Key 输入始终空、留空发送 `'__KEEP__'`、清除发 `''`；测试连接先保存再 `POST /models/test`；更新面板 `force=0`（缓存）/`force=1`（立即检查）；Token 状态由公开设置 + 本地 `api.getToken()` 合成。
+
+### 17.3 后端增补与数据流
+
+- **任务取消**（`src/core/tasks.js`、`errors.js`、`analyzer.js`、`globalTaste.js`）：
+  - `TaskManager` 增 `_controllers`（AbortController）与 `cancel(id)`：终态幂等；仅 `book_analysis`/`taste_rebuild` 可取消（其它 400）；置 `cancelled` 终态 + emit `'cancelled'`/`task` 事件 + abort；`progress/complete/fail` 对终态不再覆盖；导出 `CANCELLABLE_TASK_TYPES`、`throwIfCancelled(signal)`；`TASK_CANCELLED` 新错误码；`startTask` 把 `ctrl.signal` 交给 runner。
+  - `BookAnalyzer.startAnalysis`/`_run` 接收 `signal`，多处 `checkAborted()` 安全点；`_chatForStage`/persona/embedding/global update 传 signal。取消后 `_markCancelled` 清 `activeTaskId/lastError`、恢复书籍状态（有旧档案 analyzed，否则 pending），不落半成品；重新抛出 `TASK_CANCELLED`（任务已是 cancelled，不写 failed）。
+  - `globalTaste.update({supplement,onProgress,signal})` 传递 signal；`POST /taste/rebuild` runner 传入 `ctrl.signal`。
+- **手动编辑单书档案**（新增 `src/taste/profileEditor.js`；`PUT /books/:id/profile`，body ≤128KB）：
+  - 纯函数 `applyManualProfileEdit(profile, patch, {nowIso})`：白名单字段校验（400 `VALIDATION_ERROR`，`details.field`）；`overall`（≤300）、`style/structure/content`（≤12，label≤60、conclusion≤400）、`avoids`（≤8，type/conclusion/strength 强|弱 + 可选 evidence≤300）、`plot_type_profiles`（≤16：type、how_it_is_written≤500）、`userSupplement`（≤4000）。
+  - 引文：字段省略按同名标签继承旧引文（新标签不继承、不按索引），`[]` 清空，显式 ≤3 条 `{text≤400,source≤80}`；手动引文不校验原文子串；`frequency` 保留/默认 1；保留 stats/analyzedAt/model/degraded/warnings/overallOriginal。
+  - 改 `overall` → `personaReport={applied:false,manualOverride:true,personaId,personaName}`；有实际变化才写 `manualEdited/manualEditedAt/manualEditCount+1`。
+  - `saveManualBookProfile({bookStore,bookId,patch,now})`：无档案 404 `PROFILE_NOT_FOUND`；无变化不写盘返回 `{profile,changes:[],…}`；否则写 `profile.json`、`buildReportMarkdown` 重建 `report.md`、同步 `meta.analysis.overall/manualEditedAt/supplement`，返回 `{profile,changes,meta}`；路由响应 `{profile,changes,summary}`。重新分析会覆盖手动修改（前端有提示）。
+- **路由增补**：`POST /api/v1/tasks/:id/cancel` → `{taskId, cancelled, task}`；`PUT /api/v1/books/:id/profile` → `{profile, changes, summary}`（详见 `docs/API.md §13`、`structure/api/routes.js.md`）。
+- **测试**：`tests/frontend-api.test.mjs` 4 个用例（手动编辑 API、纯函数、取消分析/重建、TaskManager 取消）；`tests/helpers.mjs` 的 `waitForTask` 终态新增 `cancelled`；`startTestApp` 支持 `fetchImpl` 供 UI 自测 mock 更新检查。
+
+### 17.4 自测体系（不进 `npm test` 的部分）
+
+- `tests/ui/cdp.mjs`：零依赖 CDP 驱动（Node ≥22 全局 WebSocket）；`launchHeadless` 启动本机 Edge `--headless=new`，采集 JS 异常/console.error/CSP 违规，支持 `setFileInput`、`screenshot`、`waitForExpression` 等。`desktop-smoke.mjs` 复用 `CdpPage` 连接 Electron 的 `--remote-debugging-port`。
+- `tests/ui/real-ui.mjs`：`startMockUpstream(createCreativeMockHandler)` + `startTestApp`（临时数据目录；更新检查由 `fetchImpl` 拦截 `https://updates.example.test/*`，可切换 update/404/offline/same；口味 map/global 可加 1.1s/0.7s 延迟以观察进度与取消）→ 无头 Edge 22 步 → 16 张截图 `docs/screenshots/{light,dark}-*.png` + `_fail.png`（失败时，gitignore）。
+- `tests/ui/desktop-smoke.mjs`：启动 `dist/知鱼 DeepFin.exe`（默认；`findExe` 优先启动器→便携版→win-unpacked），验证窗口/标题/preload/目录（便携模式 runtime.json）/真实导入落盘/设置页/退出释放端口，清理运行前不存在的 `dist/data`、`dist/.deepfin-runtime`；截图 `desktop-exe-library.png`、`desktop-exe-settings.png`；结果 `last-desktop-result.json`（gitignore）。
+- 本轮结果：`npm test` 83 通过；`smoke:ui` 22/22；`smoke:desktop` 6/6（32.4s）。真实 API 调用 0 次。
+
+### 17.5 里程碑 3 的取舍与已知限制
+
+- 旧版 Windows 内核由启动器关闭 Chromium 沙箱实现可运行（见 §17.1 与 `docs/DESKTOP.md §4`）；现代 Windows 不关闭。安装版默认 `%APPDATA%` 数据目录在受限测试环境中不可写，便携版使用 exe 同目录规避并作为主交付。
+- `#/work/<id>` 仅占位页；创作台留待里程碑 4。
+- 前端无构建步骤、无框架；状态由页面模块手写，适合当前规模但页面逻辑（尤其设置页 ~700 行）相对集中。ESLint/类型检查未引入（`node --check` 语法检查 + 浏览器 E2E 覆盖）。
+- 浏览器 E2E 依赖选择器与 mock 上游行为，非真实模型；真实 DeepSeek/硅基流动链路未在本轮重新跑（成本控制）。
+- 截图与自测数据为 mock 示例，不含真实用户数据与密钥；`docs/screenshots/` 入库截图共 18 张。
+- 便携版每次启动解压耗时较长（本机约 30s）；未做代码签名（SmartScreen 提示）；NSIS 安装包未做自动化安装/卸载验证。

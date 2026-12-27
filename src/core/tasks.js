@@ -1,9 +1,19 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { newId } from './ids.js';
+import { AppError, ErrorCodes } from './errors.js';
 import { atomicWriteFile, ensureDir } from './atomic.js';
 
-const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
+const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
+/** 支持取消的任务类型（runner 会收到 ctrl.signal 并在安全点退出）。 */
+export const CANCELLABLE_TASK_TYPES = Object.freeze(['book_analysis', 'taste_rebuild']);
+
+/** 若取消信号已触发，抛出 TASK_CANCELLED（status 499 仅内部语义，TaskManager 已把任务标为 cancelled）。 */
+export function throwIfCancelled(signal) {
+  if (signal?.aborted) {
+    throw new AppError(ErrorCodes.TASK_CANCELLED, '任务已取消', { status: 499 });
+  }
+}
 
 /**
  * 后台任务管理器（口味分析、全局归纳等长任务）。
@@ -20,6 +30,8 @@ export class TaskManager {
     /** @type {Map<string, any>} */
     this._tasks = new Map();
     this._writes = new Map();
+    /** @type {Map<string, AbortController>} 运行中任务的取消控制器 */
+    this._controllers = new Map();
     this._ready = null;
   }
 
@@ -109,6 +121,8 @@ export class TaskManager {
   async progress(id, { percent, stage, message, ...extra } = {}) {
     const task = this._tasks.get(id);
     if (!task) return null;
+    // 任务已进入终态（取消/失败/完成）后，runner 的迟到进度不再改写状态
+    if (TERMINAL.has(task.status)) return task;
     if (typeof percent === 'number') task.progress = Math.max(0, Math.min(100, Math.round(percent)));
     if (stage !== undefined) task.stage = stage;
     if (message !== undefined) task.message = message;
@@ -123,6 +137,7 @@ export class TaskManager {
   async complete(id, result) {
     const task = this._tasks.get(id);
     if (!task) return null;
+    if (TERMINAL.has(task.status)) return task; // 已取消/失败的任务不被完成覆盖
     task.status = 'completed';
     task.progress = 100;
     task.result = result ?? null;
@@ -156,8 +171,12 @@ export class TaskManager {
   async startTask(type, meta, runner) {
     await this.init();
     const task = this.create(type, meta);
+    const controller = new AbortController();
+    this._controllers.set(task.id, controller);
     const ctrl = {
       taskId: task.id,
+      /** 取消信号：支持取消的任务（见 CANCELLABLE_TASK_TYPES）应透传到 LLM/embedding 并在安全点检查。 */
+      signal: controller.signal,
       progress: (percent, stage, message, extra = {}) => this.progress(task.id, { percent, stage, message, ...extra }),
       update: (patch, eventType, extra) => this.update(task.id, patch, eventType, extra),
     };
@@ -167,13 +186,44 @@ export class TaskManager {
         await this.progress(task.id, { percent: 1, stage: 'starting', message: '任务开始' });
         const result = await runner(ctrl);
         const latest = this._tasks.get(task.id);
-        if (latest && latest.status !== 'failed') await this.complete(task.id, result);
+        if (latest && !TERMINAL.has(latest.status)) await this.complete(task.id, result);
       } catch (err) {
-        this.logger?.error?.('任务执行失败', { taskId: task.id, type, message: err?.message, stack: err?.stack });
-        await this.fail(task.id, err);
+        const latest = this._tasks.get(task.id);
+        if (latest && latest.status === 'cancelled') {
+          this.logger?.info?.('任务已取消（runner 已停止）', { taskId: task.id, type });
+        } else {
+          this.logger?.error?.('任务执行失败', { taskId: task.id, type, message: err?.message, stack: err?.stack });
+          await this.fail(task.id, err);
+        }
+      } finally {
+        this._controllers.delete(task.id);
       }
     });
     return task;
+  }
+
+  /**
+   * 取消运行中的可取消任务（book_analysis / taste_rebuild）。
+   * 标记任务为 cancelled（终态）→ 触发 AbortSignal；runner 随后抛出的取消错误不会把任务改回 failed。
+   * @returns {Promise<{task:object, cancelled:boolean}|null>} 任务不存在返回 null；已终态返回 cancelled:false（幂等）
+   */
+  async cancel(id) {
+    const task = this._tasks.get(id);
+    if (!task) return null;
+    if (TERMINAL.has(task.status)) return { task, cancelled: false };
+    if (!CANCELLABLE_TASK_TYPES.includes(task.type)) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, `该任务类型（${task.type}）不支持取消`, { status: 400, details: { taskId: id, type: task.type } });
+    }
+    const ts = this.now().toISOString();
+    task.status = 'cancelled';
+    task.error = { code: ErrorCodes.TASK_CANCELLED, message: '任务已取消' };
+    task.finishedAt = ts;
+    task.updatedAt = ts;
+    await this._persist(task);
+    this._emit(task, 'cancelled', { error: task.error });
+    const controller = this._controllers.get(id);
+    if (controller) { try { controller.abort(); } catch { /* ignore */ } }
+    return { task, cancelled: true };
   }
 
   get(id) {

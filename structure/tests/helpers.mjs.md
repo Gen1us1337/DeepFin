@@ -59,3 +59,8 @@ const up = await startMockUpstream(handler);
 - 计数：`outlineCalls, chapterCalls, editCalls, editOps[], consistencyCalls, personaCalls, characterExtractCalls, bibleUpdateCalls, chatReplyCalls, imageCalls, imageSizes[], imageRejectSizes[], imageFail`；记录 `lastChapterPrompts / lastEditPrompts / lastPersonaPrompts`（shape `{sys,user}`）。
 - 新增 `countChatCalls(requests, systemPart)`：按 system 片段统计 mock 收到的 chat 请求数。
 - 既有 `createTasteMockHandler`、`startMockUpstream`、`modelEnv`、`waitForTask`、`waitUntil`、`readSse`、`sleep`、`SAMPLE_TXT`、EPUB 夹具等保持不变。
+
+## 里程碑 3 增补
+- `waitForTask(client, base, id, { timeoutMs })` 的终态判断新增 `'cancelled'`（`completed/failed/cancelled` 均返回 task），供 `tests/frontend-api.test.mjs` 等待取消任务。
+- `startTestApp` 默认环境继续 `DEEPFIN_DISABLE_UPDATE_CHECK:'1'`；支持传入 `fetchImpl`（转发到全局 fetch，用于 UI 自测 mock 更新检查）。
+- 供浏览器/桌面自测复用：`createCreativeMockHandler({state})`（含口味分析 mock 回退、embedding、模型列表、状态计数）、`modelEnv(base)`、`startMockUpstream(handler,{state})`、`startTestApp({env, fetchImpl})` 返回 `{app, base, api, dataDir, close, info}`、`ROOT`、`sleep`。

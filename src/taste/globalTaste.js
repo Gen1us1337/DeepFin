@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile, ensureDir, readJson } from '../core/atomic.js';
 import { AppError, ErrorCodes } from '../core/errors.js';
+import { throwIfCancelled } from '../core/tasks.js';
 import { buildGlobalMessages } from './prompts.js';
 import { sanitizeGlobalProfile } from './validate.js';
 
@@ -189,10 +190,12 @@ export class GlobalTasteService {
    * @param {{supplement?: string, onProgress?: (p:{percent:number, stage?:string, message?:string})=>void}} [opts]
    * @returns {Promise<object>} 新的全局画像（完整视图）
    */
-  async update({ supplement, onProgress } = {}) {
+  async update({ supplement, onProgress, signal } = {}) {
     await this.init();
+    throwIfCancelled(signal);
     if (supplement !== undefined) await this.setSupplement(supplement);
     return this.lock.run('taste:global', async () => {
+      throwIfCancelled(signal);
       const metas = await this.bookStore.list();
       const analyzed = metas.filter((m) => !m.sample && m.analysis?.lastAnalyzedAt);
       const reports = [];
@@ -217,14 +220,18 @@ export class GlobalTasteService {
         maxTokens: 6000,
         timeoutMs: 180000,
         retries: 1,
+        signal,
       });
+      throwIfCancelled(signal);
+      if (signal?.aborted) throw new AppError(ErrorCodes.TASK_CANCELLED, '任务已取消', { status: 499 });
       onProgress?.({ percent: 90, stage: 'global_saving', message: '保存「我的口味」画像…' });
       const { global: clean, warnings, degraded } = sanitizeGlobalProfile(res.data, { bookCount: reports.length });
       // 报告口吻：只包装 summary（说明性文字），结构化偏好数组/置信度/来源书保持不变
       let personaReport = null;
       if (this.personaService) {
         try {
-          const wrapped = await this.personaService.wrap({ switchKey: 'report', content: clean.summary, maxTokens: 600, taskLabel: '我的口味报告' });
+          const wrapped = await this.personaService.wrap({ switchKey: 'report', content: clean.summary, maxTokens: 600, taskLabel: '我的口味报告', signal });
+          throwIfCancelled(signal);
           if (wrapped.applied) {
             clean.summaryOriginal = clean.summary;
             clean.summary = String(wrapped.content).replace(/\s+/g, ' ').trim().slice(0, 300) || clean.summary;
@@ -238,6 +245,8 @@ export class GlobalTasteService {
           personaReport = { applied: false, error: { code: err?.code || 'PERSONA_FAILED', message: String(err?.message || err) } };
         }
       }
+      throwIfCancelled(signal);
+      if (signal?.aborted) throw new AppError(ErrorCodes.TASK_CANCELLED, '任务已取消', { status: 499 });
       const ts = this.now().toISOString();
       const next = {
         ...emptyGlobal(),

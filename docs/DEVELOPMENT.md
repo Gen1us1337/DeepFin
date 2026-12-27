@@ -1,4 +1,4 @@
-# 开发规范（docs/DEVELOPMENT.md）
+﻿# 开发规范（docs/DEVELOPMENT.md）
 
 本文件约束知鱼 DeepFin 仓库内的所有代码、测试、示例与文档改动。里程碑 1 的基线资料为：已确认方案确认单、`design/ui-prototype.html`（E 亮色 / F 暗色双主题）、`research/prompts/01~09*.md` 提示词草案。`design/` 与 `research/` 是只读资料，除资料作者外不要修改其内容。
 
@@ -151,3 +151,43 @@
 - [ ] 真实启动 `node server.js`：`/api/v1/personas`、`/api/v1/projects`、`/api/v1/update/check` 可达；确认只监听 127.0.0.1，退出后无残留 node 进程。
 - [ ] `git status` 不包含 `.env.local`、`data/`、`tests/.tmp/`、`tests/smoke/last-*`；不在任何文件里出现密钥原文（文档中只出现 <token> / <id> 占位）。
 - [ ] `structure/` 新文件与 `structures.md` 索引已更新；不添加 git 远端、不推送。
+
+---
+
+## 13. 里程碑 3 开发补充（正式前端 + Electron 桌面）
+
+### 13.1 前端约定
+
+- `public/js` 为 **原生 ES Modules**，无构建、无框架、无第三方运行时依赖；不要引入 CDN/外链字体/外部图片/内联脚本/内联事件属性/`style="…"`（CSP 保持 `script-src 'self'; style-src 'self'`；动态宽度可用 `el.style.width`）。
+- 新增/修改 UI 时**必须同步**：对应 `structure/public/js/...md`、`structure/public/styles.app.css.md`（如改样式）、`docs/FRONTEND.md`、`structures.md`，以及依赖 `data-*-action` 的 `tests/ui/real-ui.mjs`。
+- 页面模块统一签名 `export async function renderX(container, ctx)`；离开页面用 `ctx.onCleanup(fn)` 清理 `EventSource`/定时器/监听；异步回调写 DOM 前用 `ctx.isActive()`；数据加载失败用 `errorText(err)` + 重试；所有来自 API 的文本拼进模板前 `esc()`。
+- 写操作后：`store.invalidate(...)` + `ui.emit('books:changed'|'works:changed'|'plugins:changed')`（在 `document` 派发）；`app.js` 负责刷侧栏/相关列表。路由切换会关闭模态框；数据刷新重渲染保留模态框（`keepModal:true`）。
+- 颜色只用 `styles.css` 的 E/F CSS 变量（`--bg/--surface/--line/--ink/--accent*` 等），不要写死亮/暗色值；新样式加到 `styles.app.css`（不要把页面样式塞回 `styles.css` 基线，基线可随时重新从原型抽取）。
+- 统一 API 客户端 `api.js`：不要直接 `fetch('/api/v1/...')`（会漏 Token/401 事件/错误归一/SSE 回退）；用 `api.get/post/put/patch/del/upload`、`api.subscribeTask`、`api.cancelTask`、`api.withToken`（SSE/媒体 URL）、`api.mediaUrl`。
+- API Token：存 `localStorage['deepfin.apiToken']`；设置页生成/重置成功后必须立刻 `api.setToken(newToken)`；「启用」需本机已保存令牌；公开设置不回显明文。**禁止**把 Token 写进日志/文档/截图内容。
+
+### 13.2 Electron 约定
+
+- 主进程 `electron/main.cjs`（CommonJS）；`package.json` `"main": "electron/main.cjs"`；`"type": "module"` 时 `.cjs` 仍为 CJS。
+- 只允许在 `app ready` 前 `mkdirSync` + `app.setPath('userData', …)`；所有默认目录必须可写（便携版 exe 同目录、安装版 `%APPDATA%\DeepFin`、开发模式项目内 `.deepfin-userdata`）。新增目录逻辑时同步更新 `docs/DESKTOP.md` 表格、`structure/electron/main.cjs.md`、设置页关于文案。
+- 打包白名单在 `package.json.build.files`：`electron/**`、`src/**`、`public/**`、`examples/market/**`、`package.json`；`asarUnpack` 解包 `src/**`、`public/**`、`examples/market/**`、`package.json`。**绝不要**加入 `.env.local`、`data/`、`tests/`、`design/`、`research/`、`structure/`、`docs/`。
+- 安全边界不可放松：`contextIsolation:true`、`nodeIntegration:false`、`sandbox:true`、`webSecurity:true`；preload 只暴露只读标志；禁止 `window.open` 与外部导航（外链仅 http/https 交 `shell.openExternal`）；会话权限仅 `clipboard-sanitized-write`。
+- 启动器/沙箱：旧内核（build<19041）由 `dist/知鱼 DeepFin.exe` 子进程设置 `ELECTRON_DISABLE_SANDBOX=1` + `--no-sandbox`；**不要**在应用代码里默认加 `--no-sandbox`（现代 Windows 保持沙箱）。宿主 `ELECTRON_RUN_AS_NODE=1` 需在 `start.bat`/`run-desktop.mjs`/`desktop-smoke.mjs` 清除。
+- 修改 `electron/main.cjs` 或前端后必须重新 `npm.cmd run build:win`（或 `pack`/`launcher`）再跑 `npm.cmd run smoke:desktop`；打包产物和启动器在 `dist/`（gitignore）。
+- 构建环境（本机）：首次 `npm install` 可能被代理卡住；清代理并设 `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR`、`--registry=https://registry.npmmirror.com`。如 `node_modules/electron/dist` 不完整，按 `docs/DESKTOP.md §2` 排障。Electron 版本保持 `^33.4.11`（已验证可在本机 Windows Server 2019 启动；升级前先验证窗口/沙箱行为）。
+
+### 13.3 测试与验证清单（里程碑 3 起）
+
+```powershell
+npm.cmd test               # 必须全绿（83 个用例；不进真实外网）
+node tests/ui/real-ui.mjs  # 22 步真实浏览器 E2E + 16 张亮暗截图（~50s；不花真钱）
+npm.cmd run build:win      # 仅在改了前端/electron/图标后需要
+node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
+```
+
+- 改了后端端点/任务取消/手动编辑逻辑 → 跑 `npm test`，并同步更新 `docs/API.md`、`structure/api/routes.js.md`、`structure/core/tasks.js.md` 等。
+- 改了 UI 文案/结构/选择器 → 更新 `tests/ui/real-ui.mjs` 与截图；截图前等待 toast 消失（`#toastRoot .toast` 为空）避免遮挡。
+- `docs/screenshots/` 入库（亮/暗 × 6 页 + 新建弹窗 + 作品占位 + 2 张 exe 实测）；`_fail.png`、`_desktop-fail.png`、`tests/smoke/last-ui-result.json`、`last-desktop-result.json` 不入库。
+- 真实 API 冒烟（`smoke:real` / `smoke:creative`）会花钱：仅按需运行并如实记录调用次数/成本；UI/桌面自测全部走本机 mock 上游，禁止把 `.env.local` 密钥带入测试进程输出。
+- 提交前：`git status` 不得出现 `.env.local`、`data/`、`dist/`、`node_modules/`、`tests/.tmp/`、`.deepfin-userdata/`、`.deepfin-runtime/`；不添加远端、不推送。
+- 本轮（里程碑 3）结果：`npm test` 83/83，`smoke:ui` 22/22（50.0s，16 张截图），`smoke:desktop` 6/6（32.4s，2 张截图）；真实 API 调用 0 次。

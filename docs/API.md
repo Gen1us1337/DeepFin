@@ -985,3 +985,96 @@ curl -s "http://127.0.0.1:8787/api/v1/projects/<id>/media/<file>.png?token=<toke
 - 取消与幂等：取消后已写章节保留；再次 `POST auto-write` 只补写剩余无正文章节；进程重启后陈旧 active 状态经 `GET auto-write`/`start` 收敛（`interrupted:true`）。
 - `POST /projects` 原创模式若带 `fanficSourceBookId` 会被忽略并置 null；同人模式必须提供存在书籍 id。
 - 模型输出质量依赖上游；`deepseek-flash` 为思考型模型，本里程碑已将 04/05/06/07/08/09/圣经更新/对话回复的 `max_tokens` 上调（4096~8192）并用 schema hint 约束 JSON 字段；章节字数/润色幅度由代码做 warnings 提示，不做硬性截断。
+
+---
+
+## 13. 里程碑 3 增补：正式前端与桌面版所需端点
+
+正式前端（`public/`）与 Electron 桌面版不新增其它接口；为支撑「单书档案手动编辑」「任务取消」「可取消的全局口味重算」补充以下行为。通用约定（`/api/v1` 前缀、`{ok:true,data}` / `{ok:false,error}`、鉴权 Bearer 或 SSE/媒体 `?token=`、请求体上限、安全头、统一错误码）不变（见本文 §1~§3）。
+
+### 13.1 `POST /api/v1/tasks/:id/cancel` — 取消任务
+
+- 请求：无 body；不需要 `Content-Type`。
+- 成功 200：
+```json
+{ "ok": true, "data": { "taskId": "t_xxx", "cancelled": true, "task": { "id": "t_xxx", "type": "book_analysis", "status": "cancelled", "progress": 42, "finishedAt": "…", "updatedAt": "…" } } }
+```
+- 语义：
+  - 可取消类型：仅 `book_analysis`、`taste_rebuild`；其它类型（`outline`/`auto_write`/章节生成等）→ **400 `VALIDATION_ERROR`**。
+  - 任务不存在 → 404 `TASK_NOT_FOUND`。
+  - 已是终态（`completed`/`failed`/`cancelled`/`interrupted`）→ 幂等 200 `{taskId, cancelled:false, task}`，不改变任务。
+  - 取消立即生效：任务置 `cancelled`、写持久化、`finishedAt`、SSE/事件 `task` 快照（`status:"cancelled"`）、`AbortController.abort()` 向上游与 runner 发取消；之后迟到的完成结果不会覆盖终态（任务不会「复活」）。
+  - 取消 `book_analysis`：不保存半成品档案/报告/例句/向量；书籍 `activeTaskId/lastError` 清空，`status` 恢复（有旧档案 → `analyzed`，无档案 → `pending`），`GET /books/:id/analysis` 返回新状态与 `running:false`；可立即重新调用 `POST /books/:id/analyze`（新任务）。
+  - 取消 `taste_rebuild`：不覆盖旧 `global.json`；可重新调用 `POST /taste/rebuild`。
+  - 尚未开始（`queued`）的任务也可取消（直接置 `cancelled`，runner 启动时发现已取消即退出）。
+- 事件/SSE：任务频道（`/api/v1/tasks/:id/events`、`/api/v1/events?channel=task:<id>`）会收到 `task` 事件（status=cancelled）；前端 `subscribeTask` 收到终态后停止 SSE/轮询。
+- 示例：
+```bash
+curl -s -X POST http://127.0.0.1:8787/api/v1/tasks/t_xxx/cancel -H "Authorization: Bearer <token>"
+```
+```js
+await api.post('/tasks/t_xxx/cancel', {});   // 前端 api.cancelTask(taskId)
+```
+- 错误码：`TASK_NOT_FOUND`(404)、`VALIDATION_ERROR`(400，类型不可取消)、鉴权 401。
+
+### 13.2 `PUT /api/v1/books/:id/profile` — 手动编辑单书档案
+
+- 请求：`Content-Type: application/json`，body ≤ **128 KB**。patch 至少含一个允许字段；未知字段/非法类型/超限/空 patch → 400 `VALIDATION_ERROR`（`details.field` 指字段路径）；无档案 → 404 `PROFILE_NOT_FOUND`；书不存在 → 404 `BOOK_NOT_FOUND`。
+- 允许字段：
+
+| 字段 | 类型/限制 | 说明 |
+|---|---|---|
+| `overall` | string，trim 后 1~300，必填 | 总体画像一句话；修改后口吻包装失效（`personaReport = {applied:false, manualOverride:true, personaId, personaName}`），保留原 `overallOriginal` |
+| `style` | 数组 ≤12；项 `{label:1~60, conclusion:1~400, quotes?}` | 文风层（`label` 对应旧 `dimension`） |
+| `structure` | 数组 ≤12；同上 | 结构层（`label` 对应旧 `aspect`） |
+| `content` | 数组 ≤12；同上 | 内容层（`label` 对应旧 `aspect`） |
+| `avoids` | 数组 ≤8；项 `{type:1~60, conclusion:1~400, strength:'强'\|'弱', evidence?≤300, quotes?}` | 雷点层；非法 `strength`：新类型回落「弱」，已有同名类型沿用旧值 |
+| `plot_type_profiles` | 数组 ≤16；项 `{type:1~60, how_it_is_written:1~500}` | 情节类型画像（后端格式校验，不参与引文继承） |
+| `userSupplement` | string ≤4000（可为空） | 用户补充说明（同步 `user_supplement_applied` 与 `meta.analysis.supplement`） |
+
+- `quotes` 规则（每条 ≤3 条，`{text:1~400, source:0~80}`；手动引文不校验原文子串）：
+  - 字段省略（`undefined`）→ 按**同名标签**继承旧条目的引文（同标签旧条目优先）；新标签不继承（不按索引继承）；
+  - `[]` → 清空；显式数组 → 覆盖为该数组。
+- 保留字段：`stats/analyzedAt/model/degraded/warnings/overallOriginal/plot_type_profiles` 等未提交字段原样保留；`frequency` 保留或默认 1。
+- 手动标记：仅当有实际变化时写 `manualEdited:true`、`manualEditedAt`、`manualEditCount += 1`；内容无变化 → 200 `{profile: 当前档案, changes: [], summary}` 且**不写盘**。
+- 保存副作用：重写 `profile.json`；`buildReportMarkdown` 重建 `report.md`；同步 `meta.json.analysis.overall/manualEditedAt/supplement`。再次分析（`POST /books/:id/analyze`）会用新结果整体覆盖手动修改（前端弹窗与提示条已说明）。
+- 成功 200：
+```json
+{ "ok": true, "data": { "profile": { "overall": "…", "style": [ { "label": "句法", "conclusion": "…", "quotes": [ { "text": "原文…", "source": "第1章" } ], "frequency": 1 } ], "manualEdited": true, "manualEditedAt": "2026-12-27T…", "manualEditCount": 1, "personaReport": { "applied": false, "manualOverride": true, "personaId": "default", "personaName": "默认编辑" } }, "changes": ["overall","style"], "summary": "已更新：overall、style" } }
+```
+- 示例：
+```bash
+curl -s -X PUT http://127.0.0.1:8787/api/v1/books/b_xxx/profile -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d "{\"overall\":\"偏爱冷色意象与克制告别。\"}"
+```
+```js
+await api.put(`/books/${bookId}/profile`, { overall: '偏爱冷色意象与克制告别。', avoids: [{ type: '直白抒情', conclusion: '不直接说破情绪。', strength: '强' }] });
+```
+- 错误码：`VALIDATION_ERROR`(400)、`PROFILE_NOT_FOUND`(404)、`BOOK_NOT_FOUND`(404)、`PAYLOAD_TOO_LARGE`(413)、鉴权 401。
+- 测试：`tests/frontend-api.test.mjs`（字段校验/引文继承/无变化不写盘/重建报告/meta 同步/重新分析覆盖）。
+
+### 13.3 `POST /api/v1/taste/rebuild` 可取消（行为增补）
+
+- 端点、请求（body 可 `{}`）、返回（`{task}`）与既有说明不变（§6 / §12）；任务 `type: "taste_rebuild"` 现在可被 `POST /tasks/:id/cancel` 取消：runner 将 `ctrl.signal` 传入 `globalTaste.update({supplement,onProgress,signal})`，在 LLM JSON / 口吻包装 / 安全点处响应取消；取消后不写半成品、旧 `global.json` 与来源书保持原样，可重新 `rebuild`。
+- 进度/终态：`GET /tasks/:id` 与 SSE 快照 `status` 可能出现 `cancelled`；前端「我的口味」显示「已取消」并可重试。
+
+### 13.4 API Token 与前端自身调用（口径确认）
+
+- 启用 Token 后：普通 API 请求带 `Authorization: Bearer <token>`；SSE（`/tasks/:id/events`、`/events`）与受控媒体（`/projects/:id/media/:file`、人物图等）可用 `?token=<token>`；`/api/v1/health` 保持公开；其余接口（含 `GET /settings`）需要鉴权，无/错令牌 → 401 `UNAUTHORIZED`。
+- 正式前端：生成/重置令牌成功后会立即写入本机浏览器 `localStorage['deepfin.apiToken']`，后续所有请求/SSE/媒体自动携带；重置使旧令牌立刻失效（旧令牌 401、新令牌 200，已由 `tests/ui/real-ui.mjs` 实测）；换浏览器/清站点数据 → 401 时弹出鉴权框，或到「设置 → 应用间通信」粘贴已有 Token / 重置。停用后同机程序可无令牌访问。
+- 公开设置（`GET /settings`）只返回 `apiToken: {enabled, tokenConfigured, tokenMasked}`，不返回明文；模型 Key 同理只显示 `apiKeyConfigured/apiKeyMasked`。保存设置时模型 Key 的 `'__KEEP__'` 表示保持、空串表示清除（沿用 §3 语义）。
+
+### 13.5 桌面版（Electron）与 API 的关系
+
+- 桌面窗口加载 `http://127.0.0.1:<端口>/`，与浏览器访问同一套 API；端口优先 8787，被占用自动换空闲端口（设置页「应用间通信」基地址来自 `location.origin`，随实际端口变化）。
+- 打包版不读取 `.env.local`；配置来自数据目录 `settings.json` 与设置页。数据目录：便携版 `<exe 所在目录>\data`、安装版 `%APPDATA%\DeepFin\data`、开发模式项目 `data/`、`DEEPFIN_DATA_DIR` 可覆盖。细节见 [DESKTOP.md](DESKTOP.md)。
+
+### 13.6 里程碑 3 新增/变更错误码与终态汇总
+
+| 项 | 值 | 触发 |
+|---|---|---|
+| `TASK_CANCELLED`（新增，409 语义） | 内部取消信号 | runner 在安全点/上游 abort 时抛出；TaskManager 捕获后不写 failed；不直接返回给取消请求（取消请求返回 200 任务快照） |
+| 任务状态 `cancelled`（新增终态） | `queued → running → cancelled` | `POST /tasks/:id/cancel`；SSE/事件 `task`；`waitForTask` 等客户端应把 cancelled 视为终态 |
+| `VALIDATION_ERROR`（既有） | 400 | 取消不可取消任务类型；手动编辑档案字段非法/未知字段/空 patch/超限 |
+| `PROFILE_NOT_FOUND`（既有） | 404 | `PUT /books/:id/profile` 时该书尚无档案（未分析） |
+| `TASK_NOT_FOUND`（既有） | 404 | 取消/查询不存在的任务 |
+| 401 `UNAUTHORIZED` | 401 | Token 启用后缺少/错误令牌；公开设置不回显明文 |

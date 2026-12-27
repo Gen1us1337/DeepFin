@@ -53,3 +53,8 @@ g.summary; g.sample; g.books; g.userSupplement; g.diversity_note;
 - 构造函数新增可选 `personaService`（app.js 注入）。
 - `update()` 在 `sanitizeGlobalProfile` 之后、组装 `next` 之前：`wrap({switchKey:'report', content: clean.summary, maxTokens:600, taskLabel:'我的口味报告'})`；applied 时保存 `summaryOriginal` 并把 `clean.summary` 替换为包装结果（≤300 字）；`next.personaReport` 记录 `{applied, personaId, personaName, fallbackToDefault?, error?}`。
 - 结构化数组（style_prefs/plot_type_prefs/content_prefs/avoids）、置信度、来源书、sample 逻辑不变；`seedSample` 不触发口吻包装（示例数据保持原样）。
+
+## 里程碑 3 增补（全局归纳可取消）
+- `update({ supplement, onProgress, signal })` 新增 `signal` 并传递给 `llm.chatJson`、persona `wrap` 与各安全点（`checkAborted` 抛 `TASK_CANCELLED`）。
+- `POST /api/v1/taste/rebuild` 的 runner 把 `ctrl.signal` 传入 `update`；取消后任务 `cancelled`、旧 `global.json` 不被半成品覆盖，可重新发起 `rebuild`（`tests/frontend-api.test.mjs` 覆盖）。
+- 全局补充保存/清空（`PUT /taste/supplement`）与示例数据逻辑不变。

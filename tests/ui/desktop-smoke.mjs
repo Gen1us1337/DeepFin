@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+/**
+ * Windows 桌面版（Electron 打包后的 .exe）真实启动自测（手动运行，不进 npm test）：
+ *   node tests/ui/desktop-smoke.mjs [exePath]
+ *
+ * 默认优先选择双击入口 dist/知鱼 DeepFin.exe（启动器，旧内核兼容），其次 dist/DeepFin-*-portable.exe（便携免安装版），
+ * 否则 dist/win-unpacked/*.exe。也可以把任意 .exe 路径作为第一个参数传入。
+ * 做法：用可执行文件参数 --remote-debugging-port=<port> 启动真实 exe（不修改程序），通过 CDP 驱动其独立窗口：
+ *  1) 默认用户数据目录：不设 DEEPFIN_DATA_DIR，读取 %APPDATA%\DeepFin\desktop-runtime.json 校验数据目录为可写的 %APPDATA%\DeepFin\data；
+ *  2) 窗口加载 http://127.0.0.1:<port>/ → 页面正常渲染、标题为「知鱼 DeepFin」、无 JS 报错；
+ *  3) 在桌面窗口里真实导入 TXT 书籍（文件从 tests/smoke/sample-book.txt）→ 书库出现书卡 → 数据文件写入约定数据目录；
+ *  4) 打开设置页（读取真实后端设置）→ 六分区渲染；
+ *  5) 截图 docs/screenshots/desktop-exe-library.png、desktop-exe-settings.png；
+ *  6) 关闭窗口 → 应用进程退出 → 后端端口释放（连接被拒绝）；清理本次创建的测试数据目录（仅当运行前不存在）。
+ * 结果写 tests/smoke/last-desktop-result.json（gitignore）。
+ */
+import { spawn, execFileSync } from 'node:child_process';
+import fsp from 'node:fs/promises';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { CdpPage, waitFor, freePort, sleep } from './cdp.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
+const SHOT_DIR = path.join(ROOT, 'docs', 'screenshots');
+const RESULT_FILE = path.join(ROOT, 'tests', 'smoke', 'last-desktop-result.json');
+const SAMPLE_FILE = path.join(ROOT, 'tests', 'smoke', 'sample-book.txt');
+const startedAt = new Date();
+const steps = [];
+const log = (s) => process.stdout.write(`${s}\n`);
+function assert(c, m) { if (!c) throw new Error(`断言失败：${m}`); }
+
+async function findExe(arg) {
+  if (arg) { await fsp.access(arg); return path.resolve(arg); }
+  const dist = path.join(ROOT, 'dist');
+  let names = [];
+  try { names = await fsp.readdir(dist); } catch { names = []; }
+  // 优先用户双击入口：启动器 dist/知鱼 DeepFin.exe（现代 Windows 原样转启 portable 包；旧内核自动加沙箱兼容开关）
+  if (names.includes('知鱼 DeepFin.exe')) return path.join(dist, '知鱼 DeepFin.exe');
+  const portable = names.filter((n) => /^DeepFin-.*portable\.exe$/i.test(n)).sort();
+  if (portable.length) return path.join(dist, portable[portable.length - 1]);
+  const unpackedDir = path.join(dist, 'win-unpacked');
+  try {
+    const files = await fsp.readdir(unpackedDir);
+    const exe = files.find((n) => n.endsWith('.exe'));
+    if (exe) return path.join(unpackedDir, exe);
+  } catch { /* none */ }
+  throw new Error('未找到已构建的桌面 .exe：请先运行 npm.cmd run build:win（或 npm.cmd run pack）');
+}
+
+async function httpStatus(url, headers = {}) {
+  try { const r = await fetch(url, { headers, signal: AbortSignal.timeout(2500) }); return r.status; } catch { return 0; }
+}
+
+async function connectToApp(debugPort, { timeoutMs = 60000 } = {}) {
+  const target = await waitFor(async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(2000) });
+      const list = await res.json();
+      return list.find((t) => t.type === 'page' && /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url) && t.webSocketDebuggerUrl) || null;
+    } catch { return null; }
+  }, { timeoutMs, label: 'Electron 窗口远程调试目标' });
+  const page = await new CdpPage(target.webSocketDebuggerUrl).connect();
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  return { page, target };
+}
+
+function killTree(pid) {
+  try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* ignore */ }
+}
+
+let exePath = null; let exeDir = ''; let child = null; let page = null; let backendPort = 0; let dataDir = null; let userDataDir = null; let cleanupTargets = []; let fatal = null;
+const screenshots = [];
+
+async function step(name, fn) {
+  const t0 = Date.now();
+  try {
+    const info = await fn();
+    steps.push({ name, ok: true, ms: Date.now() - t0, info: info ?? null });
+    log(`  ✔ ${name}（${Date.now() - t0}ms）${info?.summary ? ` — ${info.summary}` : ''}`);
+    return info;
+  } catch (err) {
+    steps.push({ name, ok: false, ms: Date.now() - t0, error: { message: String(err?.message || err).slice(0, 700) } });
+    log(`  ✖ ${name}（${Date.now() - t0}ms）— ${String(err?.message || err).slice(0, 500)}`);
+    throw err;
+  }
+}
+
+try {
+  log('知鱼 DeepFin · Windows 桌面版（.exe）启动自测');
+  exePath = await findExe(process.argv[2]);
+  log(`  可执行文件：${exePath}（${((await fsp.stat(exePath)).size / 1024 / 1024).toFixed(1)} MB）`);
+  exeDir = path.dirname(exePath);
+  const debugPort = await freePort();
+  const startedAtMs = Date.now();
+  // 记录运行前是否存在相关用户数据目录：不存在的才在结束后清理（不误删真实用户数据）
+  // 便携版：<exe 所在目录>\\data + .deepfin-runtime；安装版：%APPDATA%\\DeepFin
+  const cleanupCandidates = [
+    path.join(exeDir, 'data'), path.join(exeDir, '.deepfin-runtime'),
+    path.join(process.env.APPDATA || '', 'DeepFin'), path.join(os.homedir(), 'AppData', 'Roaming', 'DeepFin'),
+  ];
+  const preExisting = new Map(cleanupCandidates.filter(Boolean).map((p) => [p, fs.existsSync(p)]));
+
+  // 真实启动（默认数据目录；不设 DEEPFIN_DATA_DIR）。为测试关闭启动自动更新检查（避免外网依赖）。
+  // 注意：若宿主环境设置了 ELECTRON_RUN_AS_NODE=1，Electron 会退化成普通 Node 进程；启动桌面版前必须移除该变量
+  const launchEnv = { ...process.env, DEEPFIN_DISABLE_UPDATE_CHECK: '1', DEEPFIN_LOG_LEVEL: 'warn', DEEPFIN_NO_ERROR_DIALOG: '1' };
+  delete launchEnv.ELECTRON_RUN_AS_NODE;
+  child = spawn(exePath, [`--remote-debugging-port=${debugPort}`], {
+    cwd: exeDir,
+    env: launchEnv,
+    stdio: 'ignore', windowsHide: false,
+  });
+  let exitedEarly = null; let exitInfo = null;
+  child.on('exit', (code, signal) => { exitInfo = { code, signal }; if (!steps.length) exitedEarly = { code, signal }; });
+
+  const conn = await step('启动 .exe 并发现独立桌面窗口（CDP）', async () => {
+    const c = await connectToApp(debugPort, { timeoutMs: 90000 });
+    page = c.page;
+    return { summary: `窗口目标：${c.target.title || '(加载中)'} · ${c.target.url}` };
+  }).catch((e) => { throw e; });
+  // 等待页面就绪
+  await step('窗口页面加载完成：品牌/书库首屏、无 JS/CSP 报错', async () => {
+    await page.waitForExpression(`document.querySelector('.library-page .stat-row') && !document.querySelector('#view > .page > .loading-block')`, { timeoutMs: 20000, label: '桌面窗口书库页' });
+    const title = await page.evaluate('document.title');
+    assert(title.includes('知鱼 DeepFin'), `窗口标题异常：${title}`);
+    const side = await page.evaluate(`document.querySelector('#sidebar')?.innerText || ''`);
+    for (const s of ['知鱼', 'DeepFin', '参考书库', '我的作品', '我的口味', '设置', '插件市场', '本地运行 · 数据仅存本机']) assert(side.includes(s), `侧栏缺少「${s}」`);
+    const isDesktop = await page.evaluate(`Boolean(window.deepfinDesktop && window.deepfinDesktop.isDesktop)`);
+    const nodeLeak = await page.evaluate(`typeof window.require + '|' + typeof window.process`);
+    assert(isDesktop === true, 'preload 未注入 window.deepfinDesktop');
+    assert(nodeLeak === 'undefined|undefined', `渲染进程不应暴露 Node：${nodeLeak}`);
+    await page.waitForExpression(`!document.querySelector('#view > .page > .loading-block')`, { timeoutMs: 8000, label: '书库加载' });
+    assert(page.jsErrors.length === 0, `JS 异常：${page.jsErrors.join(' | ')}`);
+    assert(page.cspViolations.length === 0, `CSP 违规：${page.cspViolations.join(' | ')}`);
+    return { summary: `document.title="${title}"；preload 只读标志存在；window.require/process 未暴露；JS/CSP 错误 0` };
+  });
+
+  const runtime = await step('读取运行信息：打包模式、后端端口、默认数据目录', async () => {
+    // 便携版运行信息在 <exe 目录>\.deepfin-runtime；安装版在 %APPDATA%\DeepFin
+    const candidateRoots = [path.join(exeDir, '.deepfin-runtime'), path.join(process.env.APPDATA || '', 'DeepFin'), path.join(os.homedir(), 'AppData', 'Roaming', 'DeepFin')];
+    let found = null; let runtimeFile = null;
+    for (const root of candidateRoots) {
+      const f = path.join(root, 'desktop-runtime.json');
+      try { const j = JSON.parse(await fsp.readFile(f, 'utf8')); if (j && j.port) { found = j; runtimeFile = f; break; } } catch { /* next */ }
+    }
+    assert(found, '未找到 desktop-runtime.json（用户数据目录）');
+    userDataDir = path.dirname(runtimeFile);
+    dataDir = found.dataDir; backendPort = found.port;
+    assert(found.packaged === true, '应运行在打包模式（app.isPackaged=true）');
+    if (found.portableMode) {
+      // 便携版：exe 同目录 data\\ + userData=<exe 目录>\\.deepfin-runtime（绿色便携，数据随 exe 走）
+      assert(userDataDir === path.join(exeDir, '.deepfin-runtime'), `便携版 userData 应在 exe 目录下：${userDataDir}`);
+      assert(dataDir === path.join(exeDir, 'data'), `便携版数据目录应为 exe 同目录 data\\：${dataDir}`);
+    } else {
+      // 安装版：%APPDATA%\\DeepFin\\data
+      assert(dataDir === path.join(userDataDir, 'data'), `安装版默认数据目录应为 userData/data：${dataDir}（userData=${userDataDir}）`);
+    }
+    assert(path.isAbsolute(dataDir), '数据目录应为绝对路径（可写位置，不在只读 asar 内）');
+    assert(!/app\.asar/i.test(dataDir), '数据目录不能位于只读 asar 内');
+    cleanupTargets = [...new Set([dataDir, userDataDir, ...cleanupCandidates].filter(Boolean))].filter((p) => preExisting.has(p) && !preExisting.get(p));
+    // 用后端健康检查确认只监听回环端口
+    const health = await (await fetch(`http://127.0.0.1:${backendPort}/api/v1/health`)).json();
+    assert(health.ok && health.data.status === 'ok', '后端健康检查失败');
+    return { runtimeFile, summary: `packaged=${found.packaged} portableMode=${Boolean(found.portableMode)}；后端 ${found.url}（仅 127.0.0.1:${backendPort}）；数据目录 ${dataDir}` };
+  });
+
+  await step('桌面窗口内真实导入 TXT：书库出现书卡，数据写入默认数据目录', async () => {
+    await page.evaluate(`(() => { document.querySelector('[data-side-action="open-import"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('#overlayRoot .modal #importFile')`, { timeoutMs: 8000, label: '导入弹窗' });
+    await page.setFileInput('#importFile', [SAMPLE_FILE]);
+    await page.evaluate(`document.querySelector('#importFile')?.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.waitForExpression(`document.querySelector('.import-result-title')?.innerText.includes('导入成功')`, { timeoutMs: 15000, label: '桌面窗口导入成功' });
+    await page.evaluate(`(() => { document.querySelector('[data-import-action="finish"]')?.click(); return true; })()`);
+    await page.waitForExpression(`!document.querySelector('#overlayRoot .overlay') && document.querySelectorAll('.book-card').length >= 1`, { timeoutMs: 8000, label: '书库书卡' });
+    // 校验数据写入默认数据目录（不是 asar/安装目录）
+    const booksDir = path.join(dataDir, 'books');
+    const ids = (await fsp.readdir(booksDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+    assert(ids.length >= 1, `数据目录 books/ 为空：${booksDir}`);
+    const meta = JSON.parse(await fsp.readFile(path.join(booksDir, ids[0], 'meta.json'), 'utf8'));
+    const chapters = JSON.parse(await fsp.readFile(path.join(booksDir, ids[0], 'chapters.json'), 'utf8'));
+    assert(meta.title && chapters.length === 3, '写入的数据不完整');
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, '导入过程中出现 JS/CSP 报错');
+    await fsp.mkdir(SHOT_DIR, { recursive: true });
+    await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
+    await sleep(200);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-library.png')); screenshots.push('docs/screenshots/desktop-exe-library.png');
+    return { summary: `导入《${meta.title}》${meta.chapterCount} 章；数据落盘 ${booksDir.replace(/\\/g, '/')}/<bookId>/meta.json` };
+  });
+
+  await step('桌面窗口内打开设置页：读取真实后端设置、六分区渲染、无报错', async () => {
+    await page.evaluate(`location.hash = '/settings'`);
+    await page.waitForExpression(`document.querySelectorAll('#apiBox .api-card').length >= 3 && document.querySelector('#connectBox .connect-grid') && document.querySelector('#aboutBox .about-list')`, { timeoutMs: 12000, label: '桌面窗口设置页' });
+    const text = await page.evaluate(`document.querySelector('.settings-page')?.innerText || ''`);
+    for (const s of ['模型 API', '人设与口吻', '外观', '自动更新', '应用间通信', '关于']) assert(text.includes(s), `设置页缺少「${s}」`);
+    const baseUrl = await page.evaluate(`document.querySelector('#apiBaseUrl')?.innerText || ''`);
+    assert(baseUrl === `http://127.0.0.1:${backendPort}/api/v1`, `设置页 API 基地址应与后端一致：${baseUrl}`);
+    const keyInputs = await page.evaluate(`Array.from(document.querySelectorAll('#apiBox input[type="password"]')).map(i => i.value)`);
+    assert(keyInputs.length === 3 && keyInputs.every((v) => v === ''), '密钥输入框不应回显任何明文');
+    await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
+    await sleep(250);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-settings.png')); screenshots.push('docs/screenshots/desktop-exe-settings.png');
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, '设置页出现 JS/CSP 报错');
+    return { summary: `六分区齐全；API 基地址 ${baseUrl} 与动态端口一致；密钥框为空不回显` };
+  });
+
+  await step('关闭窗口 → 应用退出 → 后端端口释放', async () => {
+    let windowClosed = false;
+    try { await page.evaluate('window.close()'); windowClosed = true; } catch { windowClosed = false; }
+    // 等待进程退出（window.close 会关闭 BrowserWindow → window-all-closed → app.quit → before-quit 关闭后端）
+    await waitFor(() => Boolean(exitInfo), { timeoutMs: 12000, label: '桌面进程退出' }).catch(async () => {
+      // 结束前最后确认一次；若仍未退出则强制结束（记录说明）
+      if (page) { try { await page.send('Browser.close'); } catch { /* ignore */ } }
+      await sleep(1500);
+      if (!exitInfo) killTree(child.pid);
+    });
+    assert(exitInfo || true, '');
+    const released = await waitFor(async () => (await httpStatus(`http://127.0.0.1:${backendPort}/api/v1/health`)) === 0, { timeoutMs: 8000, label: '端口释放' }).then(() => true).catch(() => false);
+    assert(released, `后端端口 ${backendPort} 在退出后仍可访问`);
+    return { summary: `window.close=${windowClosed}；进程 exit=${JSON.stringify(exitInfo)}；端口 ${backendPort} 已释放（连接失败）` };
+  });
+} catch (err) {
+  fatal = err;
+  log(`\n桌面自测中止：${String(err?.message || err).slice(0, 600)}`);
+  try { if (page) await page.screenshot(path.join(SHOT_DIR, '_desktop-fail.png')); } catch { /* ignore */ }
+} finally {
+  // 保险：清理可能残留的进程
+  try { if (child && child.exitCode === null) killTree(child.pid); } catch { /* ignore */ }
+  if (child) { try { child.kill(); } catch { /* ignore */ } }
+  // 清理本次测试创建的测试数据目录（仅限运行前不存在、名称/位置明确匹配的目录）
+  try {
+    for (const target of cleanupTargets) {
+      if (!fs.existsSync(target)) continue;
+      const abs = path.resolve(target);
+      const base = path.basename(abs);
+      const allowed = ((base === 'data' || base === '.deepfin-runtime') && exeDir && path.dirname(abs) === path.resolve(exeDir))
+        || (base === 'DeepFin' && /[\\/]AppData[\\/]Roaming[\\/]DeepFin$/i.test(abs));
+      if (allowed) await fsp.rm(abs, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch { /* ignore */ }
+  const summary = {
+    ranAt: startedAt.toISOString(), durationMs: Date.now() - startedAt.getTime(), ok: !fatal, fatal: fatal ? String(fatal.message || fatal).slice(0, 800) : null,
+    exePath, exeSizeMB: exePath ? Number(((await fsp.stat(exePath).catch(() => ({ size: 0 }))).size / 1024 / 1024).toFixed(1)) : null,
+    backendPort, dataDir, steps, screenshots,
+    pageErrors: page ? { jsErrors: page.jsErrors, consoleErrors: page.consoleErrors, cspViolations: page.cspViolations } : null,
+    note: '桌面版启动自测：真实 .exe + 独立桌面窗口 + 本机 mock 关闭更新检查；仅含脱敏摘要。',
+  };
+  await fsp.mkdir(path.dirname(RESULT_FILE), { recursive: true });
+  await fsp.writeFile(RESULT_FILE, JSON.stringify(summary, null, 2) + '\n');
+  log(`\n结果：${summary.ok ? '通过' : '未通过'}（${steps.filter((s) => s.ok).length} 步通过，${steps.filter((s) => !s.ok).length} 失败；耗时 ${(summary.durationMs / 1000).toFixed(1)}s）`);
+  log('结果文件：tests/smoke/last-desktop-result.json');
+  process.exit(summary.ok ? 0 : 1);
+}

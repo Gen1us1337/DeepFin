@@ -1,7 +1,8 @@
-# structures.md — structure 文档总索引与总说明
+﻿# structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**里程碑 2 完成** · 共 91 份 structure 文档，覆盖 `src/`（65 个源文件）、根文件（5）、`public/`（4）、`examples/`（2 组）、`scripts/`（1）、`tests/`（14，含新增 3 份）。里程碑 2 新增：`src/creation/`（13）、`src/update/`（1）、`src/storage/projectStore.js`、`src/api/routes.projects.js` / `routes.creation.js`、新测试与真实创作冒烟文档。
+> 当前状态：**里程碑 3 完成（正式前端 + Electron 桌面应用 → Windows .exe）** · 共 **117** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 13、electron 2、examples 2、models 4、plugins 4、public 20（根 4 + js 16）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 18（含 ui 3）、update 1。
+> 里程碑 3 新增：`public/` 正式前端 17 个文件（index/styles.app/favicon + `js/*` 9 + `js/pages/*` 7；`styles.css` 基线重抽取；旧占位 `public/app.js` 及文档删除）、`electron/`（2）、`scripts/`（make-icon / run-desktop / build-launcher，含启动器 C# 源码）、`src/taste/profileEditor.js`、`tests/frontend-api.test.mjs`、`tests/ui/`（cdp / real-ui / desktop-smoke 3 份文档）；同步更新 backend tasks/errors/analyzer/globalTaste/routes、tests/helpers、root package/gitignore/start.bat 文档与 docs。
 > 维护约定：每个新建/修改的代码、配置、脚本、测试、示例、静态资源文件都要同步更新对应 `.md`；删除/重命名文件要同步移动/删除文档并更新本索引。
 
 ## 怎么读
@@ -27,13 +28,18 @@
 | `src/api/*.js` | `structure/api/<文件名>.md` |
 | `src/app.js` | `structure/app/app.js.md` |
 | 根文件（server.js、package.json、.gitignore、LICENSE、start.bat） | `structure/root/<名>.md`（dotfile 去前导点） |
-| `public/*` | `structure/public/<文件名>.md` |
+| `public/*`（index.html / styles.css / styles.app.css / favicon.svg） | `structure/public/<文件名>.md` |
+| `public/js/*.js` | `structure/public/js/<文件名>.md` |
+| `public/js/pages/*.js` | `structure/public/js/pages/<文件名>.md` |
+| `electron/*.cjs` | `structure/electron/<文件名>.md` |
 | `examples/plugins/<id>/` + 打包 zip | `structure/examples/<id>.md` |
 | `examples/market/`（registry + packages） | `structure/examples/market.md` |
 | `scripts/*.mjs` | `structure/scripts/<文件名>.md` |
+| `scripts/launcher/*.cs` | 归并在 `structure/scripts/build-launcher.mjs.md`（同文档说明 C# 入口/参数/退出码） |
 | `tests/**`（helpers、测试、冒烟、示例文本） | `structure/tests/<文件名>.md` |
+| `tests/ui/*.mjs`（CDP 驱动/浏览器 E2E/桌面 exe 自测） | `structure/tests/ui/<文件名>.md` |
 
-豁免（不单文件建 structure 文档）：`docs/*.md`、`README.md`、本文件、`structure/**`、`design/**`、`research/**`（只读基线）、`data/**`（本地运行时数据，不入库）。生成物 `examples/market/packages/*.zip`、`examples/market/registry.json` 归并在 `market.md` 与插件文档。
+豁免（不单文件建 structure 文档）：`docs/*.md`、`README.md`、本文件、`structure/**`、`design/**`、`research/**`（只读基线）、`data/**`（本地运行时数据，不入库）、`node_modules/**`、`dist/**`（桌面构建产物，gitignore）、`tests/.tmp/**`。生成物 `examples/market/packages/*.zip`、`examples/market/registry.json` 归并在 `market.md` 与插件文档；`build/icon.ico`、`build/icon.png` 归并在 `structure/scripts/make-icon.mjs.md`；`docs/screenshots/*.png` 随 docs 豁免；`package-lock.json` 在 `structure/root/package.json.md` 说明；`tests/smoke/last-*` 结果不入库、不建文档。
 
 ---
 
@@ -123,25 +129,55 @@
 
 - [routes.js](structure/api/routes.js.md) — 全部 `/api/v1` 路由、参数校验与响应映射表。
 
-## 12. public 占位页（4）
+## 12. public 正式前端（20 = 根 4 + js 16）
 
-- [index.html](structure/public/index.html.md) — 占位页结构、状态卡、主题切换按钮。
-- [styles.css](structure/public/styles.css.md) — E 亮色 / F 暗色 token、布局与组件样式。
-- [app.js](structure/public/app.js.md) — 主题切换与只读状态刷新（textContent 写入）。
-- [favicon.svg](structure/public/favicon.svg.md) — 站点图标。
+**根静态资源（4）**
+- [index.html](structure/public/index.html.md) — 单页外壳挂载点（#sidebar/#view/#overlayRoot/#toastRoot），无内联脚本/样式。
+- [styles.css](structure/public/styles.css.md) — 从原型抽取的 E/F 基线 token 与通用组件类（无外链）。
+- [styles.app.css](structure/public/styles.app.css.md) — 应用补充样式：报告/档案编辑/新建作品/口味/插件/设置/鉴权/响应式。
+- [favicon.svg](structure/public/favicon.svg.md) — 青蓝圆角底白鱼品牌图标（64×64）。
+
+**核心模块（9）**
+- [js/api.js](structure/public/js/api.js.md) — 统一 API 客户端：fetch 封装/ApiError/Token/上传/`subscribeTask`（SSE+轮询回退）/取消。
+- [js/theme.js](structure/public/js/theme.js.md) — 亮暗主题解析（?theme= > localStorage > light）、应用、事件。
+- [js/router.js](structure/public/js/router.js.md) — hash 路由解析/hashchange/导航/待滚动目标。
+- [js/store.js](structure/public/js/store.js.md) — books/works/plugins/personas/health/globalTaste 内存缓存与失效、分组辅助。
+- [js/ui.js](structure/public/js/ui.js.md) — esc/格式化/toast/模态框/确认框/错误文案/阶段映射/emit·on/空态。
+- [js/icons.js](structure/public/js/icons.js.md) — 原型抽取的 42 个内联 SVG 图标。
+- [js/app.js](structure/public/js/app.js.md) — 入口与外壳：主题、路由驱动、侧栏、页面挂载/清理、事件总线、401 鉴权弹窗。
+- [js/importModal.js](structure/public/js/importModal.js.md) — 导入参考书弹窗（TXT/EPUB 上传、PDF/DOCX 提示需插件并跳市场、示例数据）。
+- [js/workModal.js](structure/public/js/workModal.js.md) — 新建作品弹窗（口味多选+权重、模式/节奏/字数/更多设置、校验、创建后跳作品页）。
+
+**页面模块（7）**
+- [js/pages/library.js](structure/public/js/pages/library.js.md) — 参考书库（统计/筛选/书卡/空态/导入）。
+- [js/pages/book.js](structure/public/js/pages/book.js.md) — 单书口味报告（分析/取消/重跑、证据、章节试读、补充、手动编辑档案、CTA）。
+- [js/pages/taste.js](structure/public/js/pages/taste.js.md) — 我的口味（全局画像、结构化偏好、偏好情节+例句、补充、重新归纳/取消）。
+- [js/pages/works.js](structure/public/js/pages/works.js.md) — 我的作品列表（统计/筛选/作品卡）。
+- [js/pages/work.js](structure/public/js/pages/work.js.md) — 作品占位页（作品已创建、基础信息、删除二次确认、创作台即将上线）。
+- [js/pages/settings.js](structure/public/js/pages/settings.js.md) — 设置六区（模型 API/人设口吻/外观/自动更新/应用间通信/关于）。
+- [js/pages/plugins.js](structure/public/js/pages/plugins.js.md) — 插件市场（已安装/市场/占位/zip 安装/启停/卸载）。
+
+> 旧占位页 `public/app.js` 已删除（其文档同时移除）；占位页样式/结构被上述文件取代。
 
 ## 13. examples 示例（2）
 
 - [example-markdown-format](structure/examples/example-markdown-format.md) — 示例插件（manifest + `index.mjs` + `parseMarkdown` + zip 产物）。
 - [market](structure/examples/market.md) — 示例市场注册表与 packages（含 PDF/DOCX 占位条目）。
 
-## 14. scripts 脚本（1）
+## 14. scripts 脚本（4）
 
 - [build-market.mjs](structure/scripts/build-market.mjs.md) — `buildPluginZip` / `buildMarket`：打包示例插件并写注册表。
+- [make-icon.mjs](structure/scripts/make-icon.mjs.md) — 零依赖生成 `build/icon.ico`（7 尺寸）/`build/icon.png`（白鱼青蓝底）。
+- [run-desktop.mjs](structure/scripts/run-desktop.mjs.md) — `npm run desktop` 包装：清除 `ELECTRON_RUN_AS_NODE` 后启动 Electron 开发窗口。
+- [build-launcher.mjs](structure/scripts/build-launcher.mjs.md) — 用系统 csc.exe 编译 `dist/知鱼 DeepFin.exe` 启动器（含 `scripts/launcher/DeepFinLauncher.cs` 的入口/参数/退出码/旧内核沙箱兼容说明）。
 
-## 15. tests 测试（11）
+## 15. tests 测试（18）
 
-- [helpers.mjs](structure/tests/helpers.mjs.md) — 测试启动器、mock 上游、口味 mock 处理器、EPUB 夹具、SSE 读取。
+- [frontend-api.test.mjs](structure/tests/frontend-api.test.mjs.md) — 里程碑 3：手动编辑档案 API、`applyManualProfileEdit`、取消分析/重建任务、TaskManager 取消语义（4 用例）。
+- [ui/cdp.mjs](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（无头 Edge 启动、表达式求值、文件输入、截图、错误/CSP 采集）。
+- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（22 步 + 亮暗 16 张截图；mock 上游 + 真实后端）。
+- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；6 步；目录/导入/设置/退出释放端口）。
+- [helpers.mjs](structure/tests/helpers.mjs.md) — 测试启动器、mock 上游、口味 mock 处理器、EPUB 夹具、SSE 读取（M3：`waitForTask` 终态加 `cancelled`）。
 - [core.test.mjs](structure/tests/core.test.mjs.md) — core 基础模块单测。
 - [books.test.mjs](structure/tests/books.test.mjs.md) — 解析、章节、存储、导入错误路径单测。
 - [settings.test.mjs](structure/tests/settings.test.mjs.md) — 设置合并、密钥掩码/更新语义、校验、脱敏。
@@ -159,7 +195,9 @@
 
 - [README.md](README.md) — 项目介绍、快速开始、配置、测试、目录结构、已知限制。
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发规范（硬性规则、技术约定、配置/密钥、模型通道、持久化、测试、structure 同步、安全、Git/许可证）。
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与数据流（请求生命周期、导入、插件、模型、分析管线、检索、任务/SSE、数据布局、取舍、真实接口发现）。
+- [docs/FRONTEND.md](docs/FRONTEND.md) — 正式前端工作台（路由/模块/数据流/交互约定/浏览器 E2E/截图/限制）。
+- [docs/DESKTOP.md](docs/DESKTOP.md) — Windows 桌面版（Electron 架构、数据目录、构建与排障、沙箱兼容、exe 实测、限制）。
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与数据流（请求生命周期、导入、插件、模型、分析管线、检索、任务/SSE、数据布局、取舍、真实接口发现、§17 前端与桌面）。
 - [docs/API.md](docs/API.md) — 对外本地 API 完整文档（通用约定、错误码表、SSE、全部端点、对接示例）。
 - [docs/PLUGINS.md](docs/PLUGINS.md) — 插件规范、manifest、上下文、ZIP、注册表、示例插件、PDF/DOCX 占位与限制。
 - [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md) — structure 文档规范与模板。
@@ -216,3 +254,46 @@
 - 新增 17 个源文件（creation 13、update 1、storage 1、api 2）、2 个测试文件、1 个真实冒烟脚本；修改 9 个源文件（defaults、settings、errors、tasks、analyzer、globalTaste、app、routes、tests/helpers）与 package.json、.gitignore。
 - 测试：`npm test` 79 个用例（55 M1 + 13 creation + 11 projects-api）全绿。真实冒烟 `smoke:creative` 13/13 步通过（DeepSeek 7 次 + 画图 HTTP 2 次/成功 1 张 Z-Image-Turbo + embedding 3 次；116.4s；摘要 `tests/smoke/last-creative-result.json` 与图片 `last-creative-image.png` 已 gitignore）。真实排障：deepseek-flash 思考预算耗尽 → 上调预算 + 工具型调用 `thinking:false`。
 - 文档：`docs/API.md` 第 12 节（全部新端点/错误码/SSE/Token/示例）、`docs/ARCHITECTURE.md` 第 16 节、`docs/DEVELOPMENT.md` 第 12 节、`README.md`、`docs/STRUCTURE_GUIDE.md` 映射表。
+
+---
+
+## 17. 里程碑 3 新增文档（正式前端 + Electron 桌面）
+
+### electron 桌面外壳（2）
+
+- [electron/main.cjs.md](structure/electron/main.cjs.md) — Electron 主进程：单实例、后端装配与端口避让、可写目录解析（便携/安装/开发/覆盖）、窗口与安全策略、外链/导航拦截、退出关闭后端、启动日志。
+- [electron/preload.cjs.md](structure/electron/preload.cjs.md) — 最小 preload：仅暴露只读 `window.deepfinDesktop` 标志（不暴露 ipc/require/process）。
+
+### 后端增补与测试（2）
+
+- [taste/profileEditor.js.md](structure/taste/profileEditor.js.md) — 手动编辑档案：`applyManualProfileEdit`（白名单校验/引文继承/口吻失效/标记）+ `saveManualBookProfile`（写 profile/report/meta；无变化不写盘）。
+- [tests/frontend-api.test.mjs.md](structure/tests/frontend-api.test.mjs.md) — 4 个测试：手动编辑 API、纯函数、取消分析/重建、TaskManager 取消。
+
+### 前端/桌面自测（3）
+
+- [tests/ui/cdp.mjs.md](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（Edge 无头/Electron 窗口共用）。
+- [tests/ui/real-ui.mjs.md](structure/tests/ui/real-ui.mjs.md) — 浏览器端到端 22 步 + 16 张截图 + 结果 JSON。
+- [tests/ui/desktop-smoke.mjs.md](structure/tests/ui/desktop-smoke.mjs.md) — 打包 exe 真实启动 6 步（数据目录/导入落盘/设置/退出释放端口）+ 2 张截图。
+
+### 同步更新的既有文档
+
+- `root/package.json.md`（`main`、devDependencies、desktop/pack/build:win/launcher/smoke:ui/smoke:desktop 脚本、electron-builder `build` 配置）、`root/gitignore.md`（dist/、.deepfin-*、自测结果与失败截图）、`root/start.bat.md`（改启动桌面版）。
+- `core/errors.js.md`（`TASK_CANCELLED`）、`core/tasks.js.md`（`cancelled` 终态、`AbortController`、`cancel(id)`、`CANCELLABLE_TASK_TYPES`、`throwIfCancelled`）、`taste/analyzer.js.md`（取消信号/安全点/`_markCancelled` 状态恢复/不落半成品）、`taste/globalTaste.js.md`（`update({signal})`）、`api/routes.js.md`（`POST /tasks/:id/cancel`、`PUT /books/:id/profile`、`taste/rebuild` signal）、`tests/helpers.mjs.md`（`waitForTask` 加 `cancelled`、`fetchImpl` 支持）。
+- `public/index.html.md`、`public/styles.css.md`、`public/favicon.svg.md` 重写为正式前端说明；`public/app.js.md` 删除。
+- 首页文档新增 [docs/FRONTEND.md](docs/FRONTEND.md)、[docs/DESKTOP.md](docs/DESKTOP.md)（见下）。
+
+### 首页文档索引增补
+
+- [docs/FRONTEND.md](docs/FRONTEND.md) — 正式前端：设计基线与主题、路由、模块表、数据流/状态/Token/任务、页面要点、交互约定、浏览器 E2E 与 16 张截图、已知限制。
+- [docs/DESKTOP.md](docs/DESKTOP.md) — Windows 桌面版：构建命令/产物与大小、目录策略（便携版 exe 同目录 data/）、安全设置与旧内核沙箱兼容、打包后实测记录、已知限制。
+- 更新：`docs/API.md` §13（任务取消/手动编辑档案/Token 口径）、`docs/ARCHITECTURE.md` §17、`docs/DEVELOPMENT.md` §13、`README.md`（桌面版入口/启动/截图/83 用例/22 步 E2E/6 步 exe 自测/数据目录/限制）、`docs/STRUCTURE_GUIDE.md` 映射表（public/js、electron、tests/ui、启动器）。
+
+## 本轮摘要（里程碑 3 收尾）
+
+- 前端：`public/` 从占位页替换为正式单页应用——`index.html`、`styles.css`（原型基线抽取）、`styles.app.css`、`favicon.svg`、`js/` 9 个核心模块 + `js/pages/` 7 个页面模块；原生 ES Modules、无构建、无外链、CSP 兼容（无内联脚本/样式/事件）。
+- 后端增补：`POST /api/v1/tasks/:id/cancel`（可取消 `book_analysis`/`taste_rebuild`；终态 `cancelled`、幂等、不可取消 400、`TASK_CANCELLED`、AbortController、取消后状态恢复不落半成品）；`PUT /api/v1/books/:id/profile`（`profileEditor.js`：校验/引文按同名标签继承/口吻失效/手动标记/重建报告与 meta/无变化不写盘）；`taste/rebuild` 支持 signal。测试 `tests/frontend-api.test.mjs` 4 个。
+- 桌面：`electron/main.cjs`（单实例、同进程后端、端口自动避让、最小 preload、安全窗口策略、便携/安装/开发目录解析、退出优雅关闭、启动日志）、`preload.cjs`、`scripts/make-icon.mjs`（`build/icon.ico` 7 尺寸 + `icon.png`）、`scripts/run-desktop.mjs`、`scripts/build-launcher.mjs` + `scripts/launcher/DeepFinLauncher.cs`（`dist/知鱼 DeepFin.exe` 启动器；旧内核 build<19041 自动沙箱兼容）；`package.json` 增加 devDependencies（electron ^33.4.11 / electron-builder ^26.18.0）、`main`、`desktop/pack/build:win/launcher/smoke:ui/smoke:desktop` 脚本与 electron-builder `build` 配置（白名单 files / asarUnpack / nsis / portable）。
+- 产物（`dist/`，gitignore）：`知鱼 DeepFin.exe` 14 KB（启动器）、`DeepFin-0.1.0-portable.exe` 76.47 MB（免安装便携版）、`DeepFin-Setup-0.1.0.exe` 83.55 MB（NSIS 安装包）、`win-unpacked/`。
+- 实测：`npm test` **83 个用例全绿**（79 M2 + 4 M3）；`node tests/ui/real-ui.mjs` **22/22 步通过**（约 50s；16 张亮/暗截图 `docs/screenshots/{light,dark}-*.png`、`light-work-created.png`、`dark-work-placeholder.png`；JS 异常 0、CSP 违规 0、console.error 0）；`node tests/ui/desktop-smoke.mjs` **6/6 步通过**（32.4s；`dist/知鱼 DeepFin.exe` → 便携版 → Electron 窗口；标题/品牌/侧栏、preload 只读、未暴露 require/process、`packaged=true`、`portableMode=true`、数据目录 `dist/data`、真实导入 TXT 落盘、设置页六区与密钥不回显、关闭后端口释放；截图 `docs/screenshots/desktop-exe-{library,settings}.png`）。本轮真实 API 调用 **0 次**（全 mock）。详细验证见 `docs/FRONTEND.md §7`、`docs/DESKTOP.md §5` 与最终交付回报。
+- 已知取舍/限制：`#/work/<id>` 仍为创作台占位（里程碑 4）；旧内核（Windows Server 2019 17763 等）需经启动器运行（其自动关闭 Chromium 沙箱，现代 Windows 保持沙箱开启）；NSIS 安装包未做真实安装自动化测试；便携版首次解压较慢（本机约 30s）；未做代码签名（SmartScreen 提示）；`styles.app.css` 汇总页面补充样式（~330 行）；`settings.js` 单文件 ~700 行（六区独立渲染 + 根委托）；截图与自测数据均为 mock 示例，不含真实密钥/用户数据。`_fail.png`、`_desktop-fail.png`、`tests/smoke/last-ui-result.json`、`last-desktop-result.json`、`tests/.tmp/`、`.deepfin-userdata/`、`.deepfin-runtime/`、`dist/` 均不入库。
+- 维护提示：后续修改 `public/`、`electron/`、`scripts/` 或后端取消/手动编辑端点时，请同步对应 `.md`、`docs/FRONTEND.md` / `DESKTOP.md` / `API.md`、`tests/ui/*.mjs`；改前端/electron 后需重新 `npm.cmd run build:win` 并跑 `smoke:ui`/`smoke:desktop`。

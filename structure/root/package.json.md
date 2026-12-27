@@ -32,3 +32,22 @@ npm run smoke:real
 ## 里程碑 2 增补
 - `description` 更新为里程碑 2 范围；新增脚本 `"smoke:creative": "node tests/smoke/real-creative.mjs"`（真实创作引擎冒烟，不进 `npm test`）。
 - `scripts` 现有：`start`、`test`（`node --test --test-concurrency=1`）、`smoke:real`、`smoke:creative`、`build:market`；仍为零依赖、`type:module`、Node ≥20、版本 0.1.0。
+
+## 里程碑 3 增补（正式前端 + Electron 桌面应用）
+- `description` 更新为里程碑 3 范围；新增 `"main": "electron/main.cjs"`（Electron 入口；`node server.js`/`npm test` 不读取它）；新增 `author`、`homepage`。
+- `devDependencies`：`electron`（`^33.4.11`，选用在 Windows 10 1809/Server 2019 可运行且仍受支持的版本）与 `electron-builder`（`^26.18.0`）。仅开发/打包依赖；`npm test`、`node server.js` 不依赖 Electron。
+- 新增脚本：
+  - `"desktop": "node scripts/run-desktop.mjs"`（开发模式启动 Electron 壳；清除 `ELECTRON_RUN_AS_NODE`）
+  - `"pack": "electron-builder --win --x64 --dir"`（仅生成 `dist/win-unpacked/`）
+  - `"build:win": "node scripts/make-icon.mjs && electron-builder --win nsis portable --x64 && node scripts/build-launcher.mjs"`（图标 → 安装包/便携版 → 启动器；产物在 `dist/`）
+  - `"launcher": "node scripts/build-launcher.mjs"`
+  - `"smoke:ui": "node tests/ui/real-ui.mjs"`（真实浏览器 E2E + 截图）
+  - `"smoke:desktop": "node tests/ui/desktop-smoke.mjs"`（打包后 .exe 真实启动自测）
+- `build`（electron-builder 配置）：
+  - `appId: com.gen1us.deepfin`、`productName: 知鱼 DeepFin`、`directories.output: dist`、`buildResources: build`；
+  - `files`: `electron/**/*`、`src/**/*`、`public/**/*`、`examples/market/**/*`、`package.json`（**.env.local、data、tests、design、research、structure、docs 全部不打包**；无生产 node_modules 依赖）；
+  - `asar: true`；`asarUnpack`: `src/**`、`public/**`、`examples/market/**`、`package.json`（解到 `app.asar.unpacked`，供 ESM 动态 import 与可写静态目录）；
+  - `win.icon: build/icon.ico`、`win.target`: nsis x64 + portable x64；`npmRebuild:false`、`nodeGypRebuild:false`；
+  - `nsis`: 非一键、可选安装目录、当前用户安装、桌面/开始菜单快捷方式「知鱼 DeepFin」、`artifactName: DeepFin-Setup-${version}.${ext}`、卸载不删数据；
+  - `portable`: `requestExecutionLevel: user`、`artifactName: DeepFin-${version}-portable.${ext}`。
+- `package-lock.json` 由 npm 生成并入库（锁定 devDependencies 版本，无密钥）；`node_modules/`、`dist/`、`.deepfin-userdata/`、`.deepfin-runtime/` 不入库。

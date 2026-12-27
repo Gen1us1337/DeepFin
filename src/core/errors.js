@@ -87,6 +87,7 @@ export const ErrorCodes = Object.freeze({
   MARKET_UNAVAILABLE: 'MARKET_UNAVAILABLE',
   MARKET_INVALID: 'MARKET_INVALID',
   TASK_NOT_FOUND: 'TASK_NOT_FOUND',
+  TASK_CANCELLED: 'TASK_CANCELLED',
 });
 
 /** 把任意异常转成对外 JSON 错误对象（不泄露堆栈与内部细节）。 */

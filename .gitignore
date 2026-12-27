@@ -5,8 +5,12 @@
 # 用户数据（书库 / 作品 / 口味 / 插件 / 设置等，只存本地）
 data/
 
-# 依赖与日志
+# 依赖、打包产物与日志（Electron 依赖与 dist 不入库）
 node_modules/
+dist/
+release/
+.deepfin-userdata/
+.deepfin-runtime/
 *.log
 npm-debug.log*
 
@@ -15,6 +19,10 @@ tests/.tmp/
 tests/smoke/last-smoke-result.json
 tests/smoke/last-creative-result.json
 tests/smoke/last-creative-image.*
+tests/smoke/last-ui-result.json
+tests/smoke/last-desktop-result.json
+docs/screenshots/_fail.png
+docs/screenshots/_desktop-fail.png
 coverage/
 
 # 设计资料里由工具产生的浏览器缓存（不属于设计稿内容）

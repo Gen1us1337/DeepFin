@@ -19,13 +19,18 @@
 | `src/api/*.js` | `structure/api/<文件名>.md` | `structure/api/routes.js.md` |
 | `src/app.js` | `structure/app/app.js.md` | — |
 | `server.js`、`package.json`、`.gitignore`、`LICENSE`、`start.bat` | `structure/root/<名>.md`；dotfile 去掉前导点 | `.gitignore` → `structure/root/gitignore.md`；`server.js` → `structure/root/server.js.md` |
-| `public/*` | `structure/public/<文件名>.md` | `structure/public/index.html.md` |
+| `public/*`（根静态资源） | `structure/public/<文件名>.md` | `structure/public/index.html.md`、`styles.app.css.md`、`favicon.svg.md` |
+| `public/js/*.js` | `structure/public/js/<文件名>.md` | `structure/public/js/api.js.md`、`app.js.md` |
+| `public/js/pages/*.js` | `structure/public/js/pages/<文件名>.md` | `structure/public/js/pages/settings.js.md` |
+| `electron/*.cjs` | `structure/electron/<文件名>.md` | `structure/electron/main.cjs.md`、`preload.cjs.md` |
 | `examples/plugins/<id>/`（manifest + 入口 + 打包 zip） | `structure/examples/<插件 id>.md`（一份覆盖该插件全部文件与 zip） | `structure/examples/example-markdown-format.md` |
 | `examples/market/registry.json` + `packages/*.zip` | `structure/examples/market.md` | — |
-| `scripts/*.mjs` | `structure/scripts/<文件名>.md` | `structure/scripts/build-market.mjs.md` |
-| `tests/**`（helpers、测试、冒烟脚本、示例文本） | `structure/tests/<文件名>.md` | `structure/tests/helpers.mjs.md`、`structure/tests/smoke-real-api.md` |
+| `scripts/*.mjs` | `structure/scripts/<文件名>.md` | `structure/scripts/build-market.mjs.md`、`make-icon.mjs.md`、`run-desktop.mjs.md`、`build-launcher.mjs.md` |
+| `scripts/launcher/*.cs`（启动器源码） | 归并在 `structure/scripts/build-launcher.mjs.md`（同一小节说明 C# 入口、参数与退出码） | — |
+| `tests/**`（helpers、测试、冒烟脚本、示例文本） | `structure/tests/<文件名>.md` | `structure/tests/helpers.mjs.md`、`smoke-real-api.md`、`frontend-api.test.mjs.md` |
+| `tests/ui/*.mjs`（CDP 驱动、浏览器 E2E、桌面 exe 自测） | `structure/tests/ui/<文件名>.md` | `structure/tests/ui/real-ui.mjs.md`、`desktop-smoke.mjs.md` |
 
-**豁免范围**（不单文件建 structure 说明）：`docs/*.md`、`README.md`、`structures.md`（本索引自身）、`structure/**/*.md`、`design/**`、`research/**`（只读基线资料，在 `structures.md` 中说明）、`data/**`（本地运行时数据，不入库）、`node_modules/**`、`tests/.tmp/**`。由脚本生成的 `examples/market/packages/*.zip` 归并在 `structure/examples/market.md` 与对应插件文档里；`examples/market/registry.json` 同样归并在 `market.md`。
+**豁免范围**（不单文件建 structure 说明）：`docs/*.md`、`README.md`、`structures.md`（本索引自身）、`structure/**/*.md`、`design/**`、`research/**`（只读基线资料，在 `structures.md` 中说明）、`data/**`（本地运行时数据，不入库）、`node_modules/**`、`tests/.tmp/**`、`dist/**`（桌面构建产物，gitignore）。由脚本生成的 `examples/market/packages/*.zip` 归并在 `structure/examples/market.md` 与对应插件文档里；`examples/market/registry.json` 同样归并在 `market.md`；`build/icon.ico` 与 `build/icon.png` 为 `scripts/make-icon.mjs` 的生成物，归并在 `structure/scripts/make-icon.mjs.md`；`docs/screenshots/*.png` 为自测截图（随 docs 豁免）；`package-lock.json` 在 `structure/root/package.json.md` 中说明（npm 生成物）；`tests/smoke/last-*` 为 gitignore 的自测结果，不建 structure 文档。
 
 ## 2. 每份文档的必填小节
 

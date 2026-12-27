@@ -1,25 +1,35 @@
 # public/index.html
 
 ## 职责
-里程碑 1 的最小占位页（正式工作台前端下一里程碑实现）：展示品牌「知鱼 DeepFin」、一句定位、四张运行状态卡（服务 / 文本模型 / 向量检索 / 访问保护）、里程碑能力清单与常用 API 链接、主题切换（亮/暗/跟随系统）。不含业务数据读写，仅由 `public/app.js` 调只读 API 填充状态。
+正式前端工作台的单页应用外壳（无内联脚本/样式，CSP 兼容）：只提供挂载点，所有界面由 `/js/app.js` 及其 ES 模块用代码渲染。
+- `<html lang="zh-CN" data-theme="light">`：默认亮色；`theme.js` 启动时按 `?theme=` / `localStorage.deepfin.theme` 切换。
+- `<aside id="sidebar" class="sidebar">`（外壳渲染品牌/导航/板块列表/主题切换/本地声明）
+- `<main id="main" class="main" tabindex="-1"><div id="view" class="view" aria-live="polite"></div></main>`（页面挂载点）
+- `<div id="overlayRoot">`（模态框）、`<div id="toastRoot" aria-live="polite">`（toast）、`<noscript>` 提示。
+- `<head>`：`favicon.svg`、`/styles.css`（原型基线）、`/styles.app.css`（应用补充）、`<title>知鱼 DeepFin</title>`。
 
 ## 导出与签名
-静态 HTML。结构：`<main class="shell">` → `header.topbar`（brand：内联 SVG 鱼标 + 字标；`theme-switch` 三个按钮 `data-theme-choice=light|dark|system`）→ `section.hero`（eyebrow/h1/lead/actions：`#refresh` 按钮 + `/api/v1/health` 链接）→ `section.grid` 四张 `.card`（`#status-service/#status-version`、`#status-text/#status-text-model`、`#status-embedding/#status-embedding-model`、`#status-token`）→ `section.panel`（能力清单 `.capabilities`、接口链接 `.links`、`.hint`）→ `footer.footer` → `<script type="module" src="/app.js">`。`<head>` 引入 `/favicon.svg` 与 `/styles.css`。
+静态 HTML（`<!doctype html>`）。关键 id/选择器：`#sidebar`、`#main`、`#view`、`#overlayRoot`、`#toastRoot`；入口 `<script type="module" src="/js/app.js"></script>`。
 
 ## 调用方式 / 参数 / 返回
-由静态服务在 `GET /`（或 `/index.html`）返回；CSP 由 `serveStatic` 自动设置：`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`。**不得添加内联 `<script>`、内联事件属性（onclick 等）或内联 `style` 属性**（会被 CSP 拦截）。
+`GET /` 或 `/index.html` 由 `src/core/http.js` 的 `serveStatic` 返回，带 CSP：`default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`。URL 支持 `?theme=light|dark`（`theme.js` 读取）与 hash 路由（`#/library` 等）。
 
 ## 依赖
-`/styles.css`（E/F 双主题 token）、`/app.js`（状态读取与主题切换）、`/favicon.svg`；`app.js` 读取 `/api/v1/health` 与 `/api/v1/settings`（不提交 Token；401 时提示受保护）。
+`/styles.css`、`/styles.app.css`、`/js/app.js`（其再导入 api/theme/router/store/ui/icons/importModal/workModal/pages/*）、`/favicon.svg`。
 
 ## 数据流
-浏览器加载 HTML → CSS/JS → `app.js` `refresh()` 调只读 API → 更新 `#status-*` 文本；主题按钮写 `localStorage['deepfin.theme']` 并切换 `<html data-theme>`。无用户输入提交（`#refresh` 仅重新读取状态）。
+浏览器加载 HTML → 模块图执行 → `app.js` 调 `initTheme()`、`startRouter()`、`renderCurrent()` → 各页面模块通过 `/api/v1` 拉取真实数据并渲染到 `#view`、`#sidebar`；写操作后通过 `document` 上的 CustomEvent（`books:changed` / `works:changed` / `plugins:changed` / `shell:refresh`）刷新外壳或当前页。HTML 本身不含用户数据。
 
 ## 示例
 ```html
-<button type="button" class="theme-btn" data-theme-choice="dark">暗色</button>
-<article class="card"><span class="card-label">文本模型 · DeepSeek</span><strong id="status-text">检测中…</strong><span class="muted" id="status-text-model">—</span></article>
+<aside class="sidebar" id="sidebar" aria-label="主导航"></aside>
+<main class="main" id="main" tabindex="-1"><div id="view" class="view" aria-live="polite"></div></main>
+<div id="overlayRoot"></div>
+<div id="toastRoot" aria-live="polite" aria-atomic="false"></div>
+<script type="module" src="/js/app.js"></script>
 ```
 
 ## 限制 / 备注
-占位页不提供书库/分析/设置等交互（下一里程碑按 `design/ui-prototype.html` 实现）；所有动态文本由 `app.js` 写入（`textContent`），HTML 本身无用户数据；`lang="zh-CN"`、`color-scheme` 声明亮/暗支持。
+- 禁止内联 `<script>`、内联事件属性（onclick 等）与 `style="..."`：全部用 `data-*` 事件委托 + `element.style`（如进度条宽度）设置。
+- 无外链字体/CDN/图片；图标来自 `icons.js`（从已审批原型抽取的内联 SVG symbols）。
+- 旧占位页 `public/app.js` 已删除（由 `public/js/*` 取代）。

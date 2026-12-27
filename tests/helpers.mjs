@@ -75,7 +75,7 @@ export async function waitForTask(api, taskId, { timeoutMs = 20000, intervalMs =
     const r = await api(`/api/v1/tasks/${taskId}`);
     if (r.status !== 200) throw new Error(`GET task ${taskId} failed: HTTP ${r.status}`);
     const task = r.body.data.task;
-    if (['completed', 'failed', 'interrupted'].includes(task.status)) return task;
+    if (['completed', 'failed', 'interrupted', 'cancelled'].includes(task.status)) return task;
     if (Date.now() - started > timeoutMs) throw new Error(`waitForTask(${taskId}) timeout; last status=${task.status} stage=${task.stage}`);
     await sleep(intervalMs);
   }

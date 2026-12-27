@@ -2,9 +2,12 @@
   "name": "deepfin",
   "version": "0.1.0",
   "private": true,
-  "description": "知鱼 DeepFin — 本地优先的 AI 小说创作工作台（里程碑 2：创作引擎 / 人物图鉴与生图 / 人设口吻 / 自动更新检查 / 本地 API）",
+  "description": "知鱼 DeepFin — 本地优先的 AI 小说创作工作台（里程碑 3：正式前端工作台 + Electron Windows 桌面应用）",
   "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "DeepFin",
+  "homepage": "https://github.com/Gen1us1337/DeepFin",
   "type": "module",
+  "main": "electron/main.cjs",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -13,6 +16,75 @@
     "test": "node --test --test-concurrency=1",
     "smoke:real": "node tests/smoke/real-api.mjs",
     "smoke:creative": "node tests/smoke/real-creative.mjs",
-    "build:market": "node scripts/build-market.mjs"
+    "build:market": "node scripts/build-market.mjs",
+    "desktop": "node scripts/run-desktop.mjs",
+    "pack": "electron-builder --win --x64 --dir",
+    "launcher": "node scripts/build-launcher.mjs",
+    "build:win": "node scripts/make-icon.mjs && electron-builder --win nsis portable --x64 && node scripts/build-launcher.mjs",
+    "smoke:ui": "node tests/ui/real-ui.mjs",
+    "smoke:desktop": "node tests/ui/desktop-smoke.mjs"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.gen1us.deepfin",
+    "productName": "知鱼 DeepFin",
+    "copyright": "Copyright © 2026 DeepFin · PolyForm Noncommercial 1.0.0",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "public/**/*",
+      "examples/market/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "src/**",
+      "public/**",
+      "examples/market/**",
+      "package.json"
+    ],
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "buildDependenciesFromSource": false,
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "知鱼 DeepFin",
+      "uninstallDisplayName": "知鱼 DeepFin",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "DeepFin-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "requestExecutionLevel": "user",
+      "artifactName": "DeepFin-${version}-portable.${ext}"
+    },
+    "compression": "normal"
   }
 }

@@ -1,4 +1,5 @@
 import { AppError, ErrorCodes, isAppError } from '../core/errors.js';
+import { throwIfCancelled } from '../core/tasks.js';
 import { buildBlocks } from './chunker.js';
 import { buildMapMessages, buildReduceMessages, PROMPT_SOURCES, formatExistingProfile } from './prompts.js';
 import { makeQuoteValidator, sanitizeMapExtraction, sanitizeBookProfile } from './validate.js';
@@ -107,13 +108,28 @@ export class BookAnalyzer {
       const doGlobal = updateGlobal === undefined ? Boolean(cfg.analysis.updateGlobalByDefault) : updateGlobal;
       const task = await this.tasks.startTask('book_analysis', { bookId, title: meta.title, updateGlobal: doGlobal }, async (ctrl) => {
         try {
-          return await this._run(bookId, { ctrl, updateGlobal: doGlobal });
+          return await this._run(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal });
         } catch (err) {
+          if (ctrl.signal?.aborted || err?.code === ErrorCodes.TASK_CANCELLED) {
+            // 用户取消：不写 lastError，不把书标成 failed；恢复为分析前可用状态
+            await this._markCancelled(bookId, ctrl.taskId).catch((e) => this.logger?.warn?.('记录分析取消状态出错', { message: e?.message }));
+            throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
+          }
           await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录分析失败状态出错', { message: e?.message }));
           throw err;
         }
       });
       return task;
+    });
+  }
+
+  /** 取消后的收尾：有旧档案则回到 analyzed，否则回到 pending；清空 activeTaskId，不保留错误。 */
+  async _markCancelled(bookId, taskId) {
+    let hasProfile = false;
+    try { hasProfile = Boolean(await this.bookStore.getProfile(bookId)); } catch { hasProfile = false; }
+    await this.bookStore.updateMeta(bookId, {
+      status: hasProfile ? 'analyzed' : 'pending',
+      analysis: { activeTaskId: null, lastError: null },
     });
   }
 
@@ -128,11 +144,13 @@ export class BookAnalyzer {
     });
   }
 
-  async _chatForStage(messages, { maxTokens, model, temperature, label }) {
-    return this.llm.chatJson({ messages, model, temperature, maxTokens, timeoutMs: 180000, retries: 1 });
+  async _chatForStage(messages, { maxTokens, model, temperature, label, signal }) {
+    return this.llm.chatJson({ messages, model, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
   }
 
-  async _run(bookId, { ctrl, updateGlobal }) {
+  async _run(bookId, { ctrl, updateGlobal, signal }) {
+    const checkAborted = () => throwIfCancelled(signal);
+    checkAborted();
     const cfg = this.settings.getEffective();
     const textModel = cfg.textModel;
     const retr = cfg.retrieval;
@@ -163,6 +181,7 @@ export class BookAnalyzer {
     let lastFatal = null;
 
     for (let i = 0; i < blocks.length; i++) {
+      checkAborted();
       const block = blocks[i];
       const percent = 5 + Math.round((60 * i) / blocks.length);
       await ctrl.progress(percent, 'extracting', `分块抽取 ${i + 1}/${blocks.length}（${block.chapterId}）`);
@@ -182,12 +201,13 @@ export class BookAnalyzer {
         attempts++;
         if (attempt > 0) totals.mapRetries++;
         try {
-          const res = await this._chatForStage(messages, { maxTokens: 8192, model: textModel.model, temperature });
+          const res = await this._chatForStage(messages, { maxTokens: 8192, model: textModel.model, temperature, signal });
           const cleaned = sanitizeMapExtraction(res.data, { bookTitle: meta.title, chapterId: block.chapterId, blockId: block.blockId, validator });
           cleaned.model = res.model || textModel.model;
           if (compareCandidate(cleaned, best)) best = cleaned;
           if (!cleaned.degraded) break; // 全部引文通过校验，无需重试
         } catch (err) {
+          checkAborted();
           lastErr = err;
           if (isAppError(err) && FATAL_CODES.has(err.code)) { lastFatal = err; break; }
           this.logger?.warn?.('分块抽取失败/无效，准备重试或跳过', { blockId: block.blockId, attempt: attempt + 1, code: err?.code, message: err?.message });
@@ -247,6 +267,7 @@ export class BookAnalyzer {
       });
     }
 
+    checkAborted();
     // ---------- 02 汇总（reduce） ----------
     await ctrl.progress(68, 'summarizing', '正在把分块观察汇总为单书口味报告…');
     const selected = selectEvenly(successes, MAX_REDUCE_BLOCKS);
@@ -266,12 +287,13 @@ export class BookAnalyzer {
       reduceAttempts++;
       if (attempt > 0) totals.reduceAttempts++;
       try {
-        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, model: textModel.model, temperature });
+        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, model: textModel.model, temperature, signal });
         const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || textModel.model, blockCount: successes.length });
         cleaned.model = res.model || textModel.model;
         if (compareCandidate(cleaned, reduceBest)) reduceBest = cleaned;
         if (!cleaned.degraded) break;
       } catch (err) {
+        checkAborted();
         reduceLastErr = err;
         if (isAppError(err) && FATAL_CODES.has(err.code)) throw err;
         this.logger?.warn?.('单书汇总失败/无效，准备重试', { bookId, attempt: attempt + 1, code: err?.code, message: err?.message });
@@ -281,6 +303,7 @@ export class BookAnalyzer {
       const code = reduceLastErr?.code || ErrorCodes.MODEL_BAD_RESPONSE;
       throw new AppError(ErrorCodes.ANALYSIS_FAILED, `单书汇总失败：${reduceLastErr?.message || '模型未返回有效结果'}`, { status: 502, details: { causeCode: code, attempts: reduceAttempts } });
     }
+    checkAborted();
 
     const analyzedAt = nowIso();
     const warningsAll = [...warnings, ...(reduceBest.warnings || [])];
@@ -332,9 +355,11 @@ export class BookAnalyzer {
     };
 
     // ---------- 报告口吻包装（personaReport 开关；只包装说明性文字 overall，结构化数据保持不变） ----------
+    checkAborted();
     if (this.personaService) {
       try {
-        const wrapped = await this.personaService.wrap({ switchKey: 'report', content: profile.overall, maxTokens: 600, taskLabel: '口味分析报告' });
+        const wrapped = await this.personaService.wrap({ switchKey: 'report', content: profile.overall, maxTokens: 600, taskLabel: '口味分析报告', signal });
+        checkAborted();
         if (wrapped.applied) {
           profile.overallOriginal = profile.overall;
           profile.overall = String(wrapped.content).replace(/\s+/g, ' ').trim().slice(0, 300) || profile.overall;
@@ -350,6 +375,7 @@ export class BookAnalyzer {
     }
 
     // ---------- 保存档案与报告 ----------
+    checkAborted();
     await ctrl.progress(80, 'saving', '保存口味档案与可读报告…');
     const metaForReport = { ...meta, chapterCount: chapters.length, charCount: chapters.reduce((n, c) => n + (c.charCount || 0), 0) };
     await this.bookStore.saveProfile(bookId, profile);
@@ -361,6 +387,7 @@ export class BookAnalyzer {
     });
 
     // ---------- 例句库 + 可选 embedding ----------
+    checkAborted();
     await ctrl.progress(84, 'examples', '更新例句库…');
     const docs = extractExamplesFromProfile(profile, meta, { limit: 150 });
     const savedExamples = await this.examplesStore.replaceForBook(bookId, docs, { sample: false });
@@ -375,11 +402,14 @@ export class BookAnalyzer {
       embeddingInfo.attempted = true;
       await ctrl.progress(87, 'embedding', `为 ${savedExamples.length} 条例句生成向量…`);
       try {
-        const emb = await this.embedding.embed(savedExamples.map((e) => e.text), { timeoutMs: 60000, retries: 1 });
+        throwIfCancelled(signal);
+        const emb = await this.embedding.embed(savedExamples.map((e) => e.text), { timeoutMs: 60000, retries: 1, signal });
+        throwIfCancelled(signal);
         embeddedCount = await this.examplesStore.attachVectors(savedExamples.map((e, i) => ({ id: e.id, vector: emb.vectors[i], embeddingModel: emb.model })));
         embeddingInfo.model = emb.model;
         embeddingInfo.dimensions = emb.dimensions;
       } catch (err) {
+        checkAborted();
         embeddingInfo.error = { code: err?.code || 'EMBEDDING_FAILED', message: String(err?.message || err) };
         warningsAll.push(`例句向量生成失败（已保留例句，可稍后调用 POST /api/v1/taste/embed 重建）：${err?.message || err}`);
         this.logger?.warn?.('例句向量生成失败', { bookId, code: err?.code, message: err?.message });
@@ -404,6 +434,7 @@ export class BookAnalyzer {
       await ctrl.progress(90, 'updating_global', '更新「我的口味」全局画像…');
       try {
         const g = await this.globalTaste.update({
+          signal,
           onProgress: (p) => {
             const pct = 90 + Math.round(((Number(p?.percent) || 0) / 100) * 8);
             ctrl.progress(pct, 'updating_global', p?.message || '正在更新「我的口味」…').catch(() => {});
@@ -411,6 +442,7 @@ export class BookAnalyzer {
         });
         globalResult = { status: 'updated', updatedAt: g.updatedAt, summary: g.summary, books: g.sourceBookIds?.length || 0 };
       } catch (err) {
+        checkAborted();
         globalResult = { status: 'failed', error: { code: err?.code || 'GLOBAL_UPDATE_FAILED', message: String(err?.message || err) } };
         warningsAll.push(`「我的口味」全局画像更新失败（不影响本书分析）：${err?.message || err}。可在分析更多书后执行「重新归纳」。`);
         this.logger?.warn?.('全局口味画像自动更新失败', { bookId, code: err?.code, message: err?.message });
@@ -418,6 +450,7 @@ export class BookAnalyzer {
     }
 
     // ---------- 收尾：写入最终 warnings / 统计 / meta ----------
+    checkAborted();
     profile.warnings = warningsAll;
     profile.degraded.embeddingFailed = Boolean(embeddingInfo.error);
     profile.stats.examples = savedExamples.length;

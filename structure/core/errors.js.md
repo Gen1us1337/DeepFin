@@ -36,3 +36,7 @@ new AppError(ErrorCodes.VALIDATION_ERROR, '设置项无效', { status: 400, deta
 ## 里程碑 2 增补
 - 新增错误码：`PROJECT_NOT_FOUND`、`OUTLINE_NOT_FOUND`、`OUTLINE_NOT_CONFIRMED`、`VERSION_NOT_FOUND`、`CHARACTER_NOT_FOUND`、`PERSONA_NOT_FOUND`、`PERSONA_BUILTIN`、`AUTO_WRITE_IN_PROGRESS`、`AUTO_WRITE_NOT_ACTIVE`、`PROJECT_BUSY`、`IMAGE_MODEL_NOT_CONFIGURED`、`IMAGE_INVALID`。
 - 状态码映射见 `docs/API.md §12.1`（404/409/400/413/415/502 等）；既有码（`CHAPTER_NOT_FOUND`、`MODEL_BAD_RESPONSE`、`PAYLOAD_TOO_LARGE`、`UNSUPPORTED_MEDIA_TYPE` 等）继续复用。
+
+## 里程碑 3 增补
+- 新增错误码 `TASK_CANCELLED`（HTTP 409 语义；任务被用户取消后 runner 在安全点/上游 abort 时内部抛出，TaskManager 捕获后不写 `failed`，任务保持 `cancelled` 终态；用于 `book_analysis` 与 `taste_rebuild` 可取消任务）。
+- 其它错误码保持不变；任务取消端点 `POST /tasks/:id/cancel` 对不可取消任务类型返回 400 `VALIDATION_ERROR`，不存在返回 404 `TASK_NOT_FOUND`。

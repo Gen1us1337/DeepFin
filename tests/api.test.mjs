@@ -45,7 +45,7 @@ function withModelsRoute(tasteHandler, state) {
   };
 }
 
-test('静态页与安全：占位页、CSP、路径穿越防护、Host/Origin 校验、统一 404/405', async () => {
+test('静态页与安全：正式前端入口、CSP、路径穿越防护、Host/Origin 校验、统一 404/405', async () => {
   const ctx = await startTestApp({ env: {} });
   try {
     const home = await ctx.api('/');
@@ -60,12 +60,19 @@ test('静态页与安全：占位页、CSP、路径穿越防护、Host/Origin �
     assert.equal(home.res.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(home.res.headers.get('cross-origin-resource-policy'), 'same-origin');
 
-    const js = await ctx.api('/app.js');
+    assert.ok(home.text.includes('/js/app.js') && home.text.includes('/styles.app.css') && home.text.includes('/styles.css'), '首页应引用正式前端模块与样式');
+    const js = await ctx.api('/js/app.js');
     assert.equal(js.status, 200);
     assert.match(js.res.headers.get('content-type'), /javascript/);
+    const mod = await ctx.api('/js/pages/settings.js');
+    assert.equal(mod.status, 200);
+    assert.match(mod.res.headers.get('content-type'), /javascript/);
     const css = await ctx.api('/styles.css');
     assert.equal(css.status, 200);
     assert.match(css.res.headers.get('content-type'), /text\/css/);
+    const css2 = await ctx.api('/styles.app.css');
+    assert.equal(css2.status, 200);
+    assert.match(css2.res.headers.get('content-type'), /text\/css/);
     const fav = await ctx.api('/favicon.svg');
     assert.equal(fav.status, 200);
     assert.ok(fav.text.includes('<svg'));

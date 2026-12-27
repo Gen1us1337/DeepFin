@@ -50,3 +50,12 @@ await tasks.waitFor(failed.id);   // status 'failed', error.code 'MY_CODE'
 - `list({type,status,bookId,projectId,limit,offset})` 新增按作品过滤（`task.meta?.projectId === projectId`）。
 - 新增 `activeForProject(projectId, type = null)`：返回该作品首个 `queued|running` 的任务（可按 type 过滤），供大纲生成、自动连写、手工修改互斥判断。
 - 任务结果/取消语义不变；自动连写取消以任务 `completed` + `result.cancelled=true` 表达（非 failed）。
+
+## 里程碑 3 增补（任务取消 · 终态 `cancelled`）
+- `TERMINAL` 新增 `'cancelled'`；`TaskManager` 新增 `_controllers` 映射（taskId → AbortController）与 `async cancel(id)`：
+  - 不存在 → 404 `TASK_NOT_FOUND`；任务已是终态 → 幂等返回 `{ task, cancelled: false }`；
+  - 仅允许 `CANCELLABLE_TASK_TYPES = ['book_analysis','taste_rebuild']`；其它任务类型抛 400 `VALIDATION_ERROR`；
+  - 取消 = 立即把任务置 `cancelled` 终态、`updatedAt/finishedAt`、写持久化、emit `'cancelled'` 事件（SSE `task`）并 `controller.abort()`；返回 `{ task, cancelled: true }`；
+  - `startTask` 把 `signal` 注入 `ctrl.signal` 传给 runner；`progress()`/`complete()`/`fail()` 对已终态任务不再覆盖（`cancelled` 不会被迟到的结果复活）；runner 被 abort 后若任务已是 `cancelled` 则不写 `failed`。
+- 新增导出 `throwIfCancelled(signal)`（`signal.aborted` 时抛 `AppError(TASK_CANCELLED)`）与 `CANCELLABLE_TASK_TYPES`。
+- 事件：`cancel(id)` emit `'cancelled'`；`EventHub` 订阅者收到 `task` 快照（status=cancelled）。测试：`tests/frontend-api.test.mjs`。

@@ -3,6 +3,7 @@ import { readJsonBody, readRawBody, parseBool, parseIntParam, sendOk } from '../
 import { parseMultipart } from '../core/multipart.js';
 import { PLUGIN_REQUIRED_FORMATS } from '../books/formatRegistry.js';
 import { summarizeProfile } from '../taste/analyzer.js';
+import { saveManualBookProfile } from '../taste/profileEditor.js';
 import { registerProjectRoutes } from './routes.projects.js';
 import { registerCreationRoutes } from './routes.creation.js';
 
@@ -72,6 +73,13 @@ function registerSystemRoutes(router, services) {
     const task = services.tasks.get(params.id);
     if (!task) throw new AppError(ErrorCodes.TASK_NOT_FOUND, `任务不存在：${params.id}`, { status: 404, details: { id: params.id } });
     sendOk(res, { task });
+  });
+
+  // 取消任务（book_analysis / taste_rebuild 支持；其它类型 400；已终态幂等返回 cancelled:false）
+  router.post('/api/v1/tasks/:id/cancel', async ({ res, params }) => {
+    const result = await services.tasks.cancel(params.id);
+    if (!result) throw new AppError(ErrorCodes.TASK_NOT_FOUND, `任务不存在：${params.id}`, { status: 404, details: { id: params.id } });
+    sendOk(res, { taskId: params.id, cancelled: result.cancelled, task: result.task });
   });
 
   router.get('/api/v1/tasks/:id/events', ({ req, res, params }) => {
@@ -220,6 +228,13 @@ function registerBookRoutes(router, services) {
     const title = needString(body.title, 'title', { max: 120 });
     const chapter = await services.bookStore.renameChapter(params.id, index, title);
     sendOk(res, { chapter });
+  });
+
+  // 手动编辑单书口味档案（总体画像 / 四维要点与标签 / 雷点 / 偏好情节 / 补充说明）
+  router.put('/api/v1/books/:id/profile', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: 128 * 1024 });
+    const result = await saveManualBookProfile({ bookStore: services.bookStore, bookId: params.id, patch: body });
+    sendOk(res, { profile: result.profile, changes: result.changes, summary: summarizeProfile(result.profile) });
   });
 
   router.get('/api/v1/books/:id/profile', async ({ res, params }) => {
@@ -421,6 +436,7 @@ function registerTasteRoutes(router, services) {
       if (body.supplement !== undefined) await services.globalTaste.setSupplement(body.supplement);
       return services.tasks.startTask('taste_rebuild', { broadcastProgress: false }, async (ctrl) => {
         const g = await services.globalTaste.update({
+          signal: ctrl.signal,
           onProgress: (p) => ctrl.progress(Math.max(2, Math.min(95, Number(p?.percent) || 5)), p?.stage || 'global', p?.message || '重新归纳我的口味…').catch(() => {}),
         });
         return { updatedAt: g.updatedAt, summary: g.summary, books: g.sourceBookIds.length };

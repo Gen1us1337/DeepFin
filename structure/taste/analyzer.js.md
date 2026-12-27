@@ -61,3 +61,12 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - 仅当 `wrapped.applied` 为 true 时：保存 `profile.overallOriginal = 原 overall`，`profile.overall = 包装结果（压缩单行，≤300 字）`。始终写 `profile.personaReport = { applied, personaId, personaName, fallbackToDefault?, error? }`（即使开关关闭/失败也记录）。
 - 结构化字段（style/structure/content/avoids/plot_type_profiles/stats/warnings 等）与引文校验逻辑完全不变；口吻失败不阻断分析。开关关闭时 `wrap` 不调用 LLM（0 次额外请求）。
 - 相关测试：`tests/projects-api.test.mjs`『人设 CRUD 与口吻开关』（开/关两次真实分析用同一 mock，结构化字段深比较一致）。
+
+## 里程碑 3 增补（分析任务可取消）
+- `startAnalysis(bookId, ...)` 的 runner 接收 `ctrl.signal` 并传给 `_run(bookId, ..., { signal })`。
+- 取消流程：用户 `POST /tasks/:id/cancel` → TaskManager 把任务置 `cancelled` 并 abort → runner 在安全点/LLM/embedding `fetch` 被 abort 后抛 `TASK_CANCELLED`；`startAnalysis` 捕获后执行 `_markCancelled(bookId, taskId)`：
+  - 清 `activeTaskId`、`lastError`；书籍状态恢复：已有旧档案 → `analyzed`，无档案 → `pending`；不写 `lastError`；
+  - 不保存本次半成品档案/报告/例句/向量；随后重新抛出 `TASK_CANCELLED`（TaskManager 识别任务已是 cancelled，不写 `failed`）。
+- `_run` 多处 `checkAborted()` 安全点（分块开始、markdown 汇总前后、embedding 前、全局口味更新前、写盘前）；`_chatForStage`/persona wrap/embedding/globalTaste.update 均传 `signal`，上游请求可被 abort。
+- 取消后的状态：任务终态 `cancelled`（SSE `task`/快照）；`GET /books/:id/analysis` 返回 `status` 恢复值、`running:false`、`activeTaskId:null`、`lastError:null`；可立刻重新分析（新任务）。
+- 相关测试：`tests/frontend-api.test.mjs`（map 阶段取消 → 快速返回、不落半成品、幂等、不复活、可重跑；`taste_rebuild` 取消旧全局保留）。

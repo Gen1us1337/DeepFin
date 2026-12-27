@@ -89,3 +89,9 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 - `GET /api/v1/tasks` 增加 `projectId` 查询参数并传给 `tasks.list`。
 - `GET /api/v1/events` 的 `channel` 新增 `project:<id>`（正则 `^project:[A-Za-z0-9_-]{3,80}$`）；错误信息同步。
 - 其余既有路由（settings/books/plugins/models/taste/demo）未改动；新端点详见 `structure/api/routes.projects.js.md`、`structure/api/routes.creation.js.md` 与 `docs/API.md §12`。
+
+## 里程碑 3 增补（前端所需端点）
+- `POST /api/v1/tasks/:id/cancel`：无需 body；调 `services.tasks.cancel(id)` → 200 `{ taskId, cancelled, task }`；不存在 404 `TASK_NOT_FOUND`；不可取消类型（非 `book_analysis`/`taste_rebuild`）400 `VALIDATION_ERROR`；已终态幂等 `{ cancelled:false, task }`。取消语义与 `TASK_CANCELLED` 见 `structure/core/tasks.js.md`。
+- `PUT /api/v1/books/:id/profile`（body ≤128KB）：手动编辑单书口味档案。调 `saveManualBookProfile({bookStore, bookId, patch, now})` → 200 `{ profile, changes, summary }`；无档案 404 `PROFILE_NOT_FOUND`；无变化不写盘（`changes:[]`）；校验失败 400 `VALIDATION_ERROR`（`details.field`）。支持的 patch 字段：`overall`（≤300 必填）、`style/structure/content`（数组 ≤12，项 `{label, conclusion, quotes?}`；`label≤60`、`conclusion≤400` 必填）、`avoids`（≤8：`{type, conclusion, strength:'强'|'弱', evidence?, quotes?}`）、`plot_type_profiles`（≤16：`{type, how_it_is_written≤500}`）、`userSupplement`（≤4000）。未知字段/空 patch/类型错误 → 400。引文 `quotes` 省略时按同名标签继承旧引文（新标签不继承）、`[]` 清空、最多 3 条 `{text≤400,source≤80}`。改动 `overall` 时 `personaReport={applied:false,manualOverride:true,…}` 并保留 `overallOriginal`；写 `manualEdited/manualEditedAt/manualEditCount`；重建 `report.md` 并同步 `meta.analysis.overall/manualEditedAt/supplement`。重新分析会覆盖手动修改。
+- `POST /api/v1/taste/rebuild`（既有）任务 runner 现在传入 `signal: ctrl.signal` 到 `globalTaste.update`（可取消）；`GET /taste/global`、`PUT /taste/supplement` 不变。
+- 其余路由与响应结构不变。测试：`tests/frontend-api.test.mjs`（4 个用例）。
