@@ -77,7 +77,20 @@ export function buildEnvLayer(env = {}) {
 export function sanitizeSettingsPatch(patch) {
   if (!isPlainObject(patch)) throw new AppError(ErrorCodes.VALIDATION_ERROR, '设置补丁必须是 JSON 对象', { status: 400 });
   const out = {};
-  const allowedSections = new Set(['server', 'textModel', 'imageModel', 'embedding', 'retrieval', 'apiToken', 'market', 'analysis', 'security', 'autoUpdateCheck', 'theme']);
+  const allowedSections = new Set(['server', 'textModel', 'imageModel', 'embedding', 'retrieval', 'apiToken', 'market', 'analysis', 'security', 'creation', 'personaReport', 'personaChat', 'autoUpdateCheck', 'theme']);
+  const checkImageSize = (val, field) => {
+    if (typeof val !== 'string' || !/^\d{2,5}x\d{2,5}$/.test(val)) throw invalid(field, '必须形如 1024x1536');
+    return val;
+  };
+  const checkPersonaSwitch = (section, rawValue) => {
+    const outSec = {};
+    for (const [k, v] of Object.entries(rawValue)) {
+      if (k === 'enabled') outSec.enabled = checkBool(v, `${section}.${k}`);
+      else if (k === 'personaId') outSec.personaId = checkStr(v, `${section}.${k}`, { max: 64, allowEmpty: false });
+      else throw invalid(`${section}.${k}`, '未知设置项');
+    }
+    return outSec;
+  };
   const checkStr = (val, field, { max = 500, allowEmpty = true } = {}) => {
     if (typeof val !== 'string') throw invalid(field, '必须是字符串');
     if (val.length > max) throw invalid(field, `长度不能超过 ${max}`);
@@ -128,6 +141,7 @@ export function sanitizeSettingsPatch(patch) {
           else if (k === 'baseUrl') { validateUrl(v, `imageModel.${k}`); secOut.baseUrl = v; }
           else if (k === 'model') secOut.model = checkStr(v, `imageModel.${k}`, { max: 200, allowEmpty: false });
           else if (k === 'fallbackModel') secOut.fallbackModel = checkStr(v, `imageModel.${k}`, { max: 200 });
+          else if (k === 'characterSize') secOut.characterSize = checkImageSize(v, `imageModel.${k}`);
           else if (k === 'apiKey') secOut.apiKey = checkStr(v, `imageModel.${k}`, { max: 500 });
           else throw invalid(`imageModel.${k}`, '未知设置项');
         }
@@ -191,8 +205,22 @@ export function sanitizeSettingsPatch(patch) {
         for (const [k, v] of Object.entries(rawValue)) {
           if (k === 'maxImportBytes') secOut.maxImportBytes = checkInt(v, `security.${k}`, 1024, 500 * 1024 * 1024);
           else if (k === 'maxJsonBytes') secOut.maxJsonBytes = checkInt(v, `security.${k}`, 1024, 50 * 1024 * 1024);
+          else if (k === 'maxImageBytes') secOut.maxImageBytes = checkInt(v, `security.${k}`, 1024, 50 * 1024 * 1024);
           else throw invalid(`security.${k}`, '未知设置项');
         }
+        break;
+      }
+      case 'creation': {
+        for (const [k, v] of Object.entries(rawValue)) {
+          if (k === 'autoStoryBible') secOut.autoStoryBible = checkBool(v, `creation.${k}`);
+          else if (k === 'autoConsistency') secOut.autoConsistency = checkBool(v, `creation.${k}`);
+          else throw invalid(`creation.${k}`, '未知设置项');
+        }
+        break;
+      }
+      case 'personaReport':
+      case 'personaChat': {
+        Object.assign(secOut, checkPersonaSwitch(section, rawValue));
         break;
       }
       default: break;

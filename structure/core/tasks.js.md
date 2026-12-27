@@ -44,3 +44,9 @@ await tasks.waitFor(failed.id);   // status 'failed', error.code 'MY_CODE'
 
 ## 限制 / 备注
 无 cancel/abort；无并发上限；`startTask` 立即返回（HTTP 202 中 `status` 可能已是 `running`）；`meta.broadcastProgress` 仅影响 `global` 频道（`taste_rebuild` 使用）。任务 `result`/`error` 不裁剪大小；保留全部历史任务文件（后续里程碑可加清理）。
+
+## 里程碑 2 增补
+- `_emit(task, event, extra)` 在原有频道外，当任务 `meta.projectId` 存在时额外发布到 `project:<projectId>` 频道（大纲生成任务、`auto_write` 任务均带 meta.projectId，供作品页订阅）。
+- `list({type,status,bookId,projectId,limit,offset})` 新增按作品过滤（`task.meta?.projectId === projectId`）。
+- 新增 `activeForProject(projectId, type = null)`：返回该作品首个 `queued|running` 的任务（可按 type 过滤），供大纲生成、自动连写、手工修改互斥判断。
+- 任务结果/取消语义不变；自动连写取消以任务 `completed` + `result.cancelled=true` 表达（非 failed）。

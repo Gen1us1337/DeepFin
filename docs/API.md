@@ -754,3 +754,234 @@ await call('/market/install', { method: 'POST', body: JSON.stringify({ id: 'exam
 
 - 当前 API 未加版本前缀以外的兼容承诺；`/api/v1` 内新增可选字段/端点视为兼容变更，破坏性变更会提升路径版本并在本文件记录。
 - 领域枚举：书籍 `status ∈ pending|analyzing|analyzed|failed`；任务 `status ∈ queued|running|completed|failed|interrupted`；检索 `mode` 请求 `auto|local|vector`、响应 `local|vector|hybrid`；`kind ∈ plot_type|style|structure|content|avoid`；插件 `status ∈ loaded|disabled|error`；`confidence` 与雷点 `strength` 见各 schema。
+
+---
+
+## 12. 里程碑 2 · 作品、大纲、章节与创作引擎 API
+
+> 所有端点前缀 `/api/v1`，响应包裹同 §1（`{ok:true,data}` / `{ok:false,error}`）；需要 Token 时（`apiToken.enabled=true`）除 `/health` 外都要鉴权：普通请求用 `Authorization: Bearer <token>`；**仅 GET 的 SSE（`/events`、`/tasks/:id/events`）与受控媒体（`/projects/:id/media/:file`）** 额外允许 `?token=<token>`（因为 EventSource 与 `<img>` 不能设置请求头）。其它路径带 `?token=` 不放行。
+
+### 12.1 新增错误码
+
+| code | HTTP | 触发场景 |
+|---|---|---|
+| `PROJECT_NOT_FOUND` | 404 | 作品 id 不存在或 id 非法 |
+| `OUTLINE_NOT_FOUND` | 404 | 作品还没有大纲（读/改/确认/生成章节前） |
+| `OUTLINE_NOT_CONFIRMED` | 409 | 人机协作（pacing=collab）下未确认大纲就生成章节/自动连写 |
+| `VERSION_NOT_FOUND` | 404 | 章节版本 id 不存在 |
+| `CHARACTER_NOT_FOUND` | 404 | 人物 id 不存在 |
+| `PERSONA_NOT_FOUND` | 404 | 人设 id 不存在 |
+| `PERSONA_BUILTIN` | 400 | 试图修改/删除内置「默认编辑」人设 |
+| `AUTO_WRITE_IN_PROGRESS` | 409 | 自动连写进行中重复 start，或进行中手动改正文/大纲/故事圣经/作品设置 |
+| `AUTO_WRITE_NOT_ACTIVE` | 409 | 无进行中的自动连写时 pause/resume/cancel |
+| `PROJECT_BUSY` | 409 | 作品有其它运行中任务（如大纲生成）时又发起冲突任务/修改 |
+| `IMAGE_MODEL_NOT_CONFIGURED` | 400 | 人物形象图接口未配置画图模型（`details.setting='imageModel.apiKey'`；`/models/test {kind:'image'}` 仍返回 `MODEL_NOT_CONFIGURED`） |
+| `IMAGE_INVALID` | 400 | 上传图片为空/非 PNG/JPG/WEBP（按魔数）/伪扩展名/不合规 |
+| `MODEL_BAD_RESPONSE` | 502 | 模型输出为空/JSON 无法解析/结构不符合 schema（提示词各 JSON 字段缺失） |
+| `MODEL_BAD_REQUEST` | 400 | 上游拒绝请求（如全部画图尺寸均被 400 拒绝，details.sizesTried） |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | 上传形象图用 JSON 而非 multipart/图片原始字节 |
+| `PAYLOAD_TOO_LARGE` | 413 | 上传图片超过 `security.maxImageBytes`（默认 8MB） |
+| `VALIDATION_ERROR` | 400 | 字段缺失/未知字段/超长/枚举非法（`details.field` 指明字段） |
+| `CHAPTER_NOT_FOUND` | 404 | 章节不存在（`details.chapterId`） |
+
+### 12.2 数据模型（data/projects/<projectId>/）
+
+- `project.json`：`{schemaVersion,id,title,inspiration,genre,tags[],writingMode:'original'|'fanfic',pacing:'collab'|'auto',profileIds[],profileWeights{},fanficSourceBookId:string|null,chapterLength,plannedChapters,perspective,rating,status:'planning'|'writing'|'paused'|'completed',createdAt,updatedAt}`
+- `outline.json`：`{schemaVersion,projectId,generatedAt,updatedAt,model,confirmedAt:string|null,storyCore:{logline,theme,hook},mainPlot:{inciting,turn1,midpoint,turn2,climax,ending},characters[],world:{era,rules[],powerSystem,locations[],taboos[]},foreshadowing:[{content,setup,reveal,status}],volumes:[{id,title,chapters:[{id,index,title,goal,keyEvent,endHook,targetWords}]}],chapterCount,warnings[]}`；`GET outline` 时每章叠加 `status,wordCount,hasContent`。
+- `chapters.json`：每章 `{id:'c_…',index,volumeTitle,title,goal,keyEvent,endHook,targetWords,status:'pending'|'draft'|'done',content,wordCount,currentVersionId,consistency:null|{ok,issues,summary,counts,checkedAt,model,chapterId,versionId},createdAt,updatedAt,generatedAt}`；`wordCount` 为去空白字符数。
+- `versions/<chapterId>.json`：数组（最多保留最近 200 版），版本 `{versionId:'v_…',chapterId,createdAt,action:'generate'|'continue'|'rewrite'|'expand'|'polish'|'save'|'restore',instructions,content,wordCount,model,parentVersionId,restoredFrom?,meta?}`；`continue` 的 content 是合并后整章全文，`restore` 会新建版本。
+- `story-bible.json`：`{schemaVersion,projectId,revision,updatedAt,storyCore,mainPlot,characters:[{id,name,role,identity,appearance[],traits[],motivation,flaw,speechTics,arc,relations:[{with,relation}],appearIn[],source:'outline'|'written'|'bible',short,detailed,currentState,plotFunction,image:null|{fileName,path,source,model,size,bytes,mime,prompt?,createdAt},imageHistory[](≤20),createdAt,updatedAt}],world:{era,rules[],powerSystem,locations[],taboos[],entries:[{title,content,chapter?}]},timeline:[{id,time,event,chapter}],foreshadowing:[{id,content,setupChapter,revealChapter,status:'planned'|'planted'|'advanced'|'resolved'}],history:[{id,at,source,summary,changes[],chapterId?,chapterNumber?}](≤50)}`
+- `summary.json`：`{schemaVersion,projectId,bookSummary,chapterSummaries:[{chapterId,index,title,summary,endingState}],updatedAt}`
+- `messages.json`：`[{id,role:'user'|'assistant',content,action,requestedAction?,chapterId?,versionId?,hasDraft?,createdAt}]`
+- `autowrite.json`：`{active,paused,cancelling,taskId,fromChapterId,currentChapterId,pendingChapterIds[],writtenChapterIds[],skippedChapterIds[],startedAt,updatedAt,pausedAt,completedAt,lastError,interrupted,result,warnings}`
+- `images/<fileName>`：人物形象图（只服务 png/jpg/jpeg/webp）。媒体 URL `/api/v1/projects/:id/media/:file`。
+- 人物人设全局文件：`data/personas.json`（`{version,updatedAt,personas:[{id,name,voiceDescription,exampleTone,builtin,createdAt,updatedAt}]}`）；更新检查缓存 `data/update-state.json`。
+
+### 12.3 作品 `/api/v1/projects`
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /projects?status&q&limit(1..200,默认100)&offset` | 列表摘要 `{total,items}`；items 含 `writtenChapters/progressPercent/wordCount/status/writingMode/pacing/hasOutline/outlineConfirmed` 等 |
+| `POST /projects` | 201 `{project}`。body：`title(1..80,必填), inspiration(1..500,必填), genre(≤40), tags(≤10×20), writingMode:'original'|'fanfic', pacing:'collab'|'auto', profileIds(1..6,必填; 'global' 需全局画像已生成, 否则需该书已有档案), profileWeights?(键∈profileIds, 值 0.1..5), fanficSourceBookId(fanfic 必填且书存在; original 忽略置 null), chapterLength(300..8000,默认2500), plannedChapters(1..100,默认12), perspective(≤60,默认'第三人称限知'), rating(≤30,默认'全年龄')`；未知字段 400。初始 `status:'planning'` |
+| `GET /projects/:id` | `{project, stats:{totalChapters,writtenChapters,doneChapters,wordCount,progressPercent}, outline:{exists,confirmed,confirmedAt,chapterCount}}` |
+| `PATCH /projects/:id` | 可改上述字段 + `status∈planning|writing|paused|completed`；有活动任务 → 409（auto_write→`AUTO_WRITE_IN_PROGRESS`，其它→`PROJECT_BUSY`）→ `{project}` |
+| `DELETE /projects/:id` | 有活动任务 409；成功 `{deleted:true,id}`（递归删除作品目录） |
+| `GET /projects/:id/export?format=txt|md` | 默认 txt；附件响应（非 JSON）：含书名、卷标题、`第 N 章 标题`、已写正文（仅导出有正文章节）；头：`Content-Disposition: attachment; filename="project-<id>.<fmt>"; filename*=UTF-8''<encoded>`、`X-Export-Chapters`、`X-Export-WordCount`、`Cache-Control:no-store`；格式非法 400 |
+| `GET /projects/:id/media/:file` | 图片字节（仅 images/ 白名单 png/jpg/jpeg/webp）；404 JSON；Token 开启时允许 `?token=` |
+| `GET /projects/:id/summary` | `{summary}` |
+
+示例（创建）：
+```json
+POST /api/v1/projects
+{"title":"雾港来信","inspiration":"雾港邮局的女职员等一封迟到三年的回信","genre":"悬疑","tags":["港口","旧物"],"writingMode":"original","pacing":"collab","profileIds":["global"],"profileWeights":{"global":1.5},"plannedChapters":3,"chapterLength":800}
+→ 201 {"ok":true,"data":{"project":{"id":"p_……","status":"planning","fanficSourceBookId":null,"createdAt":"…","updatedAt":"…"}}}
+```
+
+### 12.4 大纲
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /projects/:id/outline/generate` | body 可 `{instructions?≤2000}`（未知字段 400）；返回 202 `{taskId,status,task}`（任务 type `outline_generate`，meta.projectId；进度经 `GET /tasks/:id`、SSE `/tasks/:id/events` 或 `/events?channel=project:<id>`）。已有活动任务 → 409 `PROJECT_BUSY`；未配置文本模型 → 400 `MODEL_NOT_CONFIGURED`。任务 result：`{projectId,chapterCount,volumeCount,confirmedAt,requiresConfirm,warnings,model}`。失败（04 输出无效重试一次仍失败）→ 任务 failed（`MODEL_BAD_RESPONSE`） |
+| `GET /projects/:id/outline` | `{outline}`（叠加章节状态）；无大纲 404 `OUTLINE_NOT_FOUND` |
+| `PUT /projects/:id/outline` | body 仅允许 `volumes,storyCore,mainPlot,foreshadowing`；volumes 1..20 卷、每卷 ≥1 章、总章 ≤100、title 必填 ≤120、targetWords 100..10000；带已有章节 id 保留正文/版本，重复 id 400；**collab 编辑后 confirmedAt=null（需重新确认），auto 自动确认**；storyCore/mainPlot/foreshadowing 同步进故事圣经并记 history `outline_edit`；返回 `{outline}`；有活动任务 409 |
+| `POST /projects/:id/outline/confirm` | 标记已确认（已有 confirmedAt 保留）；`{outline}`；无大纲 404 |
+
+- 04 输入：作品信息 + 口味档案 +（同人）原书简介/前文节选/口味档案或（原创）风格参照 + `预计 N 章 / 每章 M 字`；输出 JSON 经清洗为 storyCore/mainPlot/characters/world/foreshadowing/volumes。生成/编辑同时重写 `chapters.json`（新章节 status=pending）并初始化 story-bible（保留旧 history/图片）；生成时删除被移除章节的版本文件并重置滚动摘要；作品 status → writing。auto pacing 生成后大纲自动确认。
+
+### 12.5 章节、版本与一致性自检
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /projects/:id/chapters` | `{total,items}`（摘要：id,index,volumeTitle,title,goal,status,wordCount,targetWords,hasContent,currentVersionId,consistencyOk,updatedAt；不含正文） |
+| `GET /projects/:id/chapters/:cid` | `{chapter}`（含正文与 consistency） |
+| `PUT /projects/:id/chapters/:cid` | 手动保存：body 仅 `content?,title?,status?:pending|draft|done`（JSON ≤512KB）；正文变化才新建版本（`action:'save'`）并清空旧 consistency；有正文不能改回 pending；标题变化同步 outline；无实际变化 `version:null` → `{chapter,version}`；自动连写中 409 |
+| `POST /projects/:id/chapters/:cid/generate` | body 仅 `instructions?≤2000, action?='generate'|'continue'|'rewrite'|'expand'|'polish'` → `{chapter,version,action,warnings,meta}`。`generate`：05 整章（目标字数=targetWords）；`continue`：08 续写，只输出新增部分由服务拼成整章（空章节时自动按整章生成，响应 action='generate'）；`rewrite/expand/polish`：08 编辑（空章节 400 `VALIDATION_ERROR`；扩写目标取 instructions 中的「N 字」否则约 1.5×；润色超原文 1.35× / 重写低于 0.4× 会出现在 `warnings`）；每次落新版本并清空旧 consistency；collab 未确认大纲 409、自动连写中 409、未配置模型 400 |
+| `GET /projects/:id/chapters/:cid/versions` | `{chapterId,currentVersionId,total,items}`（items 为元数据 + `preview(≤80)` + `isCurrent`，旧→新） |
+| `GET /projects/:id/chapters/:cid/versions/:vid` | `{version}`（含全文与 isCurrent）；不存在 404 `VERSION_NOT_FOUND` |
+| `POST /projects/:id/chapters/:cid/versions/:vid/restore` | 把该版本内容作为新版本写入（`action:'restore', restoredFrom:vid`）→ `{chapter,version}`；不删除任何历史；自动连写中 409 |
+| `POST /projects/:id/chapters/:cid/check` | 06 一致性自检 → HTTP 200 `{ok,issues,summary,counts:{blocking,needsFix,suggest},checkedAt,model,chapterId,versionId}`。**`data.ok` 是业务布尔**：无「阻断」「需改」即 true（仅有「建议」仍 true）；issues 项 `{type:'A'..'F',typeLabel,category,severity:'阻断'|'需改'|'建议',description,evidence,quote,location,suggestion,quoteVerified}`；引文 `quote` 按去空白子串校验并写 `quoteVerified`（不丢弃）；只保存到 `chapter.consistency`，不改正文；无正文 400 |
+
+示例（章节生成响应片段）：
+```json
+{"ok":true,"data":{"chapter":{"id":"c_…","index":0,"title":"雾起旧钟","status":"draft","wordCount":581,"currentVersionId":"v_…","consistency":null,"content":"…"},"version":{"versionId":"v_…","action":"generate","instructions":"","wordCount":581,"content":"…","model":"deepseek-flash"},"action":"generate","warnings":[],"meta":{"examplesMode":"local","examplesUsed":2,"tasteWarnings":[]}}}
+```
+
+### 12.6 对话式创作 `/api/v1/projects/:id/chat` 与 messages
+
+`POST /projects/:id/chat`，body `{message(1..2000,必填), action?:'auto'|'write_chapter'|'continue'|'rewrite'|'expand'|'polish'|'custom', chapterId?}`（未知字段 400）：
+
+- `action='auto'`（默认）：`detectIntent(message)` 自动识别——
+  - `「根据大纲写下一章」「写第 N 章」→ write_chapter`；`「续写…」→ continue`；`「重写/改写…」→ rewrite`；`「扩写…」→ expand`（目标字数取「N 字」）；`「润色…」→ polish`；
+  - 带明确编辑动词的非问句（`「让周叙白更克制」「加一个雨夜反转」「改成第一人称」「写一段…」`）→ 有正文的章节走 rewrite，无正文走 write_chapter；
+  - 问句（以 ？/? 结尾或含怎么/如何/为什么/建议/你觉得…）、问候/感谢、评价类无编辑动词消息 → **reply（只回复，不改正文、不建版本）**。
+- `action='custom'`：强制按自定义要求写/改：所选章有正文→rewrite，无正文→write_chapter（纯咨询请用 auto 或带问号的 message）。
+- 默认选章：write_chapter → 第一个无正文/未 done/最后一章；编辑/回复 → 第一个有正文的 draft → 最后有正文 → 第一个无正文 → 最后一章。可传 `chapterId` 指定。
+- 响应：`{requestedAction, action, reply, draft:null|{chapterId,chapterIndex,chapterTitle,versionId,content,wordCount,action}, chapterId, chapter:{id,index,title,status,wordCount,targetWords,currentVersionId,consistencyOk,updatedAt}|null, warnings, persona:{applied,personaId,personaName,fallbackToDefault}, messages:{user,assistant}}`。`action` 为实际动作（`generate|continue|rewrite|expand|polish|reply`）；`reply` 是简短确认（可被 personaChat 口吻包装），**`draft.content` 永不经过口吻包装**；每次成功对话追加 user + assistant 两条消息到 `messages.json`。
+- 错误：空 message/未知 action 400；chapterId 不存在 404；write_chapter 无大纲/无章节 404 `OUTLINE_NOT_FOUND`；大纲未确认 409；自动连写进行中写/改类 409（纯回复仍可用）；空章 continue 自动按整章生成；空章 rewrite/expand/polish 400。
+- `GET /projects/:id/messages?limit(1..500,默认100)&offset` → `{total,offset,limit,items}`（正序；assistant 消息：草稿含 `versionId,chapterId,hasDraft:true`，纯回复 `hasDraft:false,action:'reply'`）。
+
+### 12.7 全自动连写
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /projects/:id/auto-write` | body 可 `{fromChapterId?}`；202 `{taskId,status,task,pendingChapterIds,state}`。只写「从 fromChapterId（缺省从头）起且当前无正文」的章节（幂等，已写跳过）；无待写章节也会建任务并很快 completed（result.nothingToDo=true）。前置校验：无 LLM 配置 400 `MODEL_NOT_CONFIGURED`；无大纲 404 `OUTLINE_NOT_FOUND`；collab 未确认 409 `OUTLINE_NOT_CONFIRMED`；已在连写 409 `AUTO_WRITE_IN_PROGRESS`；其它任务 409 `PROJECT_BUSY`；fromChapterId 不存在 404 |
+| `POST /projects/:id/auto-write/pause` | 在**下一章开始前**生效（当前章及写后步骤会完成）→ `{paused:true,…state}`；无活动任务 409 `AUTO_WRITE_NOT_ACTIVE` |
+| `POST /projects/:id/auto-write/resume` | 唤醒暂停 → `{paused:false,…state}` |
+| `POST /projects/:id/auto-write/cancel` | 中断当前 LLM 请求并停止；任务以 `completed` + `result.cancelled=true` 结束（**不是 failed**）→ `{cancelling:true,…state}` |
+| `GET /projects/:id/auto-write` | 当前状态（`state`，另含 `task` 简要与按当前章节重算的 `pendingChapterIds`）；服务重启/任务丢失时 GET 会把陈旧 active 收敛为 inactive + `interrupted:true` |
+
+- 每章写后（可经设置 `creation.autoConsistency / creation.autoStoryBible` 关闭，默认 true）：自动一致性自检（06；结果存 `chapter.consistency`，不自动改正文）；自动故事圣经增量更新 + 滚动摘要（一次 LLM 调用；失败或关闭时用本地截取摘要兜底并记 `warnings:[{chapterId,step,messages}]\）。自动连写不应用 personaChat。
+- 任务 result：`{projectId,writtenChapterIds[],skippedChapterIds[],cancelled,nothingToDo,totalPending,warnings[]}`；`skippedChapterIds` 为 `{chapterId,reason}` 或字符串 id（正常为 []）。SSE：任务在 `project:<id>` 频道也有进度事件（stage：`auto_write|generating|consistency|bible_update|paused|finishing`）。
+- 进行中互斥：手动改正文（generate/PUT/chat 写改/restore）、PUT outline、PUT/POST story-bible、characters/extract、PATCH/DELETE 项目均 409 `AUTO_WRITE_IN_PROGRESS`；只读查询与纯回复 chat 可用。
+
+示例：
+```js
+const r = await call(`/projects/${pid}/auto-write`, { method: 'POST', body: '{}' }); // 202 {taskId, pendingChapterIds, state}
+// 订阅或轮询任务 / 状态
+const { task } = await call(`/tasks/${r.taskId}`);
+// 暂停/继续/取消
+await call(`/projects/${pid}/auto-write/pause`, { method: 'POST', body: '{}' });
+await call(`/projects/${pid}/auto-write/resume`, { method: 'POST', body: '{}' });
+await call(`/projects/${pid}/auto-write/cancel`, { method: 'POST', body: '{}' });
+```
+
+### 12.8 故事圣经
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /projects/:id/story-bible` | `{storyBible}`（无则返回空结构并确保文件存在） |
+| `PUT /projects/:id/story-bible` | body 允许 `storyCore,mainPlot,characters,world,timeline,foreshadowing` 的任意子集（JSON ≤256KB）；characters 传完整数组（按 id 或 name 保留旧记录的 id/图片/历史/createdAt；name 必填）；追加 history `source:'manual'`；未知键/空对象 400；有活动任务 409 → `{storyBible}` |
+| `POST /projects/:id/story-bible/update` | body 可 `{chapterId?}`（缺省取最新有正文章）；用当前正文 + 圣经 + 前情 + 本章大纲一次调用模型更新人物 currentState/appearIn/plotFunction/detailed/relations、timeline、foreshadowing、world.entries 并写章节摘要（`summary.json` 的 chapterSummaries + bookSummary）→ `{storyBible,changes:[{type,target,detail}],summary,chapterId,chapterNumber,chapterSummary,endingState,warnings,model}`；无正文 400；有活动任务 409 |
+
+### 12.9 人物图鉴与形象图
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /projects/:id/characters` | `{characters:[{id,name,role,identity,traits,short,plotFunction,appearIn,hasImage,imageUrl,image:{source,model,createdAt}|null}]}` |
+| `POST /projects/:id/characters/extract` | body 必须 `{}`；07 提取/刷新人物卡（保留图片与当前状态）→ `{characters,added:[name],updated:[name],suggestions:[{character,field,newValue,quote,source}],model}`；无大纲时也能基于已写正文提取；有活动任务 409 |
+| `GET /projects/:id/characters/:cid` | `{character:{…,imageUrl,imageHistory(带 url)}, appearances:[{chapterId,index,title,excerpt}]}`；404 `CHARACTER_NOT_FOUND` |
+| `POST /projects/:id/characters/:cid/image/generate` | body 可 `{prompt?≤500(追加描述), size?(如 1024x1536), seed?(整数)}` → `{character,image,imageUrl,sizesTried}`。未配置画图 400 `IMAGE_MODEL_NOT_CONFIGURED`；默认尺寸 `imageModel.characterSize`(1024x1536)，仅上游 400 时依次尝试 1024x1536/1024x1024/768x1024/512x512（每次主模型被 400 拒绝时适配器还会用 fallbackModel 试同一尺寸一次）；全部失败 400 `MODEL_BAD_REQUEST`（details.sizesTried）；其它上游错误按模型错误原样返回；成功写入 `images/` 并更新 `character.image/imageHistory`（保留 20 张）与 history `image_generate` |
+| `POST /projects/:id/characters/:cid/image/upload` | `multipart/form-data` 字段 `file`（或首个文件），或图片原始字节（`Content-Type: image/*`）；JSON → 415；PNG/JPG/WEBP 按魔数校验（GIF/SVG/假 PNG → 400 `IMAGE_INVALID`）；空文件 400；超过 `security.maxImageBytes`（默认 8MB，最小可配 1024）→ 413 `PAYLOAD_TOO_LARGE` → `{character,image,imageUrl}`（`image.source='uploaded'`） |
+
+- `image`：`{fileName,path:'images/<fileName>',source:'generated'|'uploaded',prompt?,originalFilename?,model,requestedModel,fallbackUsed,size,seed,mime,bytes,createdAt,url}`；媒体 URL 仅由服务端拼接（无 token 参数，鉴权开启时前端自行加 `?token=`）。
+- 人物图鉴/生图不改变正文；story-bible 的 PUT 与 extract 在自动连写进行中被路由拒绝（409），生图/上传不阻塞。
+
+### 12.10 人设与口吻设置
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/v1/personas` | `{personas}`（内置 `default` 默认编辑在前，builtin:true；其余 builtin:false） |
+| `POST /api/v1/personas` | body 仅 `{name(≤40),voiceDescription(≤500),exampleTone(≤300)}`，三项必填非空 → 201 `{persona}`（id `p_…`）；未知字段/超长 400 |
+| `PUT /api/v1/personas/:id` | 三字段任意子集；`default` → 400 `PERSONA_BUILTIN`；不存在 404 `PERSONA_NOT_FOUND` → `{persona}` |
+| `DELETE /api/v1/personas/:id` | `default` → 400 `PERSONA_BUILTIN`；不存在 404；成功 `{deleted:true,id,fallbackApplied:['personaReport'|'personaChat'…]}`；仍指向该人设的口吻开关 `personaId` 自动重置 `'default'`（开关状态不变，settings.json 持久化） |
+
+- 两个独立开关在设置中：`personaReport {enabled, personaId}`（口味分析报告口吻：只包装 `profile.overall` 与全局 `summary`，保留 `overallOriginal/summaryOriginal`，写入 `personaReport:{applied,personaId,personaName,fallbackToDefault?,error?}`；style/structure/content/avoids/plot_type_profiles 等结构化字段不变；示例/真实分析均生效）、`personaChat {enabled, personaId}`（创作对话口吻：只包装 chat 的 `reply`，草稿/正文不变；自动连写不调用）。默认均为 `{enabled:false, personaId:'default'}`；`PUT /settings` 校验 enabled 为布尔、personaId 1..64 非空字符串；所配人设不存在时运行时回落默认编辑并标 `fallbackToDefault:true`。
+- 口吻包装走 09 提示词（`llm.chat`，`temperature 0.4`，`max_tokens≥4096` 给思考型模型留预算）；开关关闭时 0 次 LLM 调用；调用失败/返回空不阻断主流程（返回原文，`applied:false` + `error` 记录在包装结果/分析档案的 `personaReport` 中）。
+- `GET /books/:id/profile`、`GET /taste/global` 返回的结构中新增上述 `personaReport`（存在 personaService 时写入；关闭时 `applied:false`）与开启时的 `overallOriginal`/`summaryOriginal`。
+
+### 12.11 自动更新检查
+
+`GET /api/v1/update/check?force=0|1`（默认 false；其它值按 false 处理）→ HTTP 200 `{ok:true,data:{currentVersion, latestVersion, hasUpdate, releaseName, releaseNotes, releaseUrl, publishedAt, checkedAt, status, error?}}`：
+
+| status | 含义 |
+|---|---|
+| `ok` | 成功取得 GitHub latest release；`hasUpdate = compareVersions(latestVersion,currentVersion)>0`（版本号去 v 前缀，按数字段比较） |
+| `no_release` | GitHub 返回 404（仓库/Release 尚不存在）或版本号无法识别之外的 404；`latestVersion:null, hasUpdate:false` |
+| `offline` | 网络错误或超时（默认 8s）；`error` 说明 |
+| `error` | 非 2xx（非 404）/坏 JSON/Release 版本号无法识别；`error` 说明 |
+| `disabled` | `autoUpdateCheck=false` 且 `force` 不为 1：不联网、直接返回；`hasUpdate:false` |
+| `never` | 尚未检查过（仅初始缓存） |
+
+- 缓存 `data/update-state.json`：`force=0` 且缓存 checkedAt 在 24h 内直接返回缓存（不联网）；`force=1` 总是联网（即使开关关闭）；失败结果也缓存 checkedAt/status。
+- 定时：启动时非阻塞检查一次，此后每 24h 自动检查（缓存过期且开关开启才联网）；环境变量 `DEEPFIN_UPDATE_RELEASES_URL` 可覆盖请求地址（默认 `https://api.github.com/repos/Gen1us1337/DeepFin/releases/latest`），`DEEPFIN_DISABLE_UPDATE_CHECK=1` 关闭启动调度（接口仍可用）；请求头 `User-Agent: DeepFin/<version>`、`Accept: application/vnd.github+json`。只检查，不自动下载/覆盖。
+
+### 12.12 任务 / SSE 增补
+
+- `GET /api/v1/tasks?type&status&bookId&projectId&limit&offset` 新增 `projectId` 过滤（任务 meta.projectId 等于该值的任务）；`outline_generate`、`auto_write` 任务均带 meta.projectId。
+- `GET /api/v1/events?channel=…` 新增 `project:<projectId>` 频道（`channel` 仍支持 `global`、`book:<id>`、`task:<id>`）；带 meta.projectId 的任务事件同时发到 `project:<id>`。任务事件结构同 §2。`TaskManager.activeForProject(projectId, type?)` 供路由/服务做互斥。
+- 请求体上限：作品/大纲/chat 等 JSON 上限 128KB（故事圣经 PUT 256KB、章节正文 PUT 512KB、人设 16KB）；图片上传上限见 §12.9。
+
+### 12.13 对接示例（Node fetch / curl）
+
+```js
+const base = 'http://127.0.0.1:8787/api/v1';
+const call = async (p, { method = 'GET', body, token } = {}) => {
+  const res = await fetch(base + p, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('json')) return { res, text: await res.text() };
+  const j = await res.json(); if (!j.ok) throw new Error(`${j.error.code}: ${j.error.message}`); return { res, ...j.data };
+};
+// 1) 准备口味档案（示例，0 调用）→ 建作品 → 生成大纲（任务）
+await call('/demo/seed', { method: 'POST', body: '{}' });
+const { project } = await call('/projects', { method: 'POST', body: JSON.stringify({ title: '雾港来信', inspiration: '等一封迟到三年的回信', profileIds: ['global'], writingMode: 'original', pacing: 'collab', plannedChapters: 3, chapterLength: 800 }) });
+const { taskId } = await call(`/projects/${project.id}/outline/generate`, { method: 'POST', body: '{}' });
+for (;;) { const { task } = await call(`/tasks/${taskId}`); if (['completed', 'failed', 'interrupted'].includes(task.status)) { if (task.status !== 'completed') throw new Error(task.error?.code); break; } await new Promise((r) => setTimeout(r, 500)); }
+await call(`/projects/${project.id}/outline/confirm`, { method: 'POST', body: '{}' });
+// 2) 读大纲取章 id → 生成第 1 章 → 对话续写/润色 → 自检 → 更新圣经
+const { outline } = await call(`/projects/${project.id}/outline`);
+const cid = outline.volumes[0].chapters[0].id;
+await call(`/projects/${project.id}/chapters/${cid}/generate`, { method: 'POST', body: '{}' });
+const chat = await call(`/projects/${project.id}/chat`, { method: 'POST', body: JSON.stringify({ message: '续写一段', chapterId: cid }) });
+await call(`/projects/${project.id}/chapters/${cid}/check`, { method: 'POST', body: '{}' });
+await call(`/projects/${project.id}/story-bible/update`, { method: 'POST', body: '{}' });
+// 3) 一键自动连写剩余章节（POST body '{}'；可 pause/resume/cancel）
+await call(`/projects/${project.id}/auto-write`, { method: 'POST', body: '{}' });
+```
+
+```bash
+# 本地 curl 示例（Windows 本机对外网 curl 可能受 schannel 限制，本地回环不受影响；应用间调用推荐 Node fetch）
+curl -s http://127.0.0.1:8787/api/v1/projects
+curl -s -X POST http://127.0.0.1:8787/api/v1/projects -H "Content-Type: application/json" -d "{\"title\":\"雾港来信\",\"inspiration\":\"等一封迟到三年的回信\",\"profileIds\":[\"global\"]}"
+curl -s "http://127.0.0.1:8787/api/v1/projects/<id>/export?format=md" -o project.md
+# Token 开启后：普通请求 Bearer；SSE 与媒体可用 ?token=
+curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/v1/projects
+curl -s "http://127.0.0.1:8787/api/v1/projects/<id>/media/<file>.png?token=<token>" -o portrait.png
+```
+
+### 12.14 兼容性与行为口径（里程碑 2）
+
+- 章节 `status`：`pending`（无正文）→ 生成/编辑/手动保存/恢复 → `draft`；手动 PUT 可置 `done`；`consistency` 在正文变化的同一操作中清空；手动生成章节不会自动跑自检/圣经更新（用显式接口）；这两步只在自动连写中按 `creation.*` 设置自动执行。
+- 自动写后步骤关闭或失败时，自动连写仍会把本地截取摘要写入 `summary.json`（不写 story-bible），并把失败放入 result.warnings。
+- 取消与幂等：取消后已写章节保留；再次 `POST auto-write` 只补写剩余无正文章节；进程重启后陈旧 active 状态经 `GET auto-write`/`start` 收敛（`interrupted:true`）。
+- `POST /projects` 原创模式若带 `fanficSourceBookId` 会被忽略并置 null；同人模式必须提供存在书籍 id。
+- 模型输出质量依赖上游；`deepseek-flash` 为思考型模型，本里程碑已将 04/05/06/07/08/09/圣经更新/对话回复的 `max_tokens` 上调（4096~8192）并用 schema hint 约束 JSON 字段；章节字数/润色幅度由代码做 warnings 提示，不做硬性截断。

@@ -52,3 +52,10 @@ const up = await startMockUpstream(handler);
 - `startMockUpstream` 的 handler 异常返回 500 JSON（`{error:{message}}`）便于测重试/降级；`slow` 响应可用 `await sleep()` 在 handler 内实现。
 - 测试 helpers 关闭全局 fsync：只影响测试进程；`tests/smoke/real-api.mjs` 直接使用 `createApp`，不加载本模块。
 - `readSse` 的 `until` 回调若抛错，异常会从 `readSse` 抛出（实际使用中 `until` 只做判断）；超时返回 `{status:200, events, aborted:true}` 不抛错。
+
+## 里程碑 2 增补
+- `startTestApp`：默认把 `DEEPFIN_DISABLE_UPDATE_CHECK:'1'` 合并进 env（避免测试访问 GitHub）；调用方可用 `env` 覆盖为 `'0'`（更新检查测试）或显式传 `fetchImpl`。
+- 新增 `createCreativeMockHandler({state})`：创作引擎 mock 上游（与 `startMockUpstream` 配合，接口同 `createTasteMockHandler`）。按 system 特征识别并响应：04 大纲（按「预计 N 章」生成 N≤6 章，人物 林晚/周叙白，伏笔 3，世界观）、05 章节（含首行 `## 第 N 章 标题` 与用户要求回声）、08 编辑（续写/重写/扩写按目标字数补足/润色）、06 自检（`state.consistencyMode ∈ ok|suggest|needs|blocking`，quote 取正文首行前 16 字）、07 人物（林晚/周叙白 + 新人物沈青 + 1 条建议）、09 口吻（`【报告|对话·<人设名>】<原内容>`）、故事圣经增量（含 relations/时间线/伏笔/世界条目/摘要）、对话回复；`OK` 回复；其余 chat 提示词交给内部 taste mock 兜底（`state.tasteState`）；处理 `/v1/embeddings`、`/v1/images/generations`（`state.imageRejectSizes` 返回 400、`state.imageFail` 返回 500、否则返回 1×1 PNG b64 固定 base64）与 `/v1/models`。
+- 计数：`outlineCalls, chapterCalls, editCalls, editOps[], consistencyCalls, personaCalls, characterExtractCalls, bibleUpdateCalls, chatReplyCalls, imageCalls, imageSizes[], imageRejectSizes[], imageFail`；记录 `lastChapterPrompts / lastEditPrompts / lastPersonaPrompts`（shape `{sys,user}`）。
+- 新增 `countChatCalls(requests, systemPart)`：按 system 片段统计 mock 收到的 chat 请求数。
+- 既有 `createTasteMockHandler`、`startMockUpstream`、`modelEnv`、`waitForTask`、`waitUntil`、`readSse`、`sleep`、`SAMPLE_TXT`、EPUB 夹具等保持不变。

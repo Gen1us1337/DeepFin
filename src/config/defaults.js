@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     baseUrl: 'https://api.siliconflow.cn/v1',
     model: 'Tongyi-MAI/Z-Image-Turbo',
     fallbackModel: 'Kwai-Kolors/Kolors',
+    characterSize: '1024x1536', // 人物立绘默认尺寸（被上游拒绝时自动降级尝试其它尺寸）
     apiKey: '',
   },
   embedding: {
@@ -34,15 +35,24 @@ export const DEFAULT_SETTINGS = Object.freeze({
   apiToken: { enabled: false, token: '' },
   autoUpdateCheck: true,
   theme: 'light',
+  // 口吻开关：只影响 AI 说话口吻，不改分析数据/结论/小说正文
+  personaReport: { enabled: false, personaId: 'default' },
+  personaChat: { enabled: false, personaId: 'default' },
   market: { registryUrl: 'examples/market/registry.json' },
   analysis: {
     temperature: 0.2,
     maxMapRetries: 1,
     updateGlobalByDefault: true,
   },
+  // 创作引擎：章节写完后是否自动跑一致性自检 / 更新故事圣经与滚动摘要
+  creation: {
+    autoStoryBible: true,
+    autoConsistency: true,
+  },
   security: {
     maxImportBytes: 50 * 1024 * 1024,
     maxJsonBytes: 2 * 1024 * 1024,
+    maxImageBytes: 8 * 1024 * 1024,
   },
 });
 

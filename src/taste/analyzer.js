@@ -64,7 +64,7 @@ export class BookAnalyzer {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ bookStore, tasks, settings, llm, embedding, examplesStore, globalTaste, lock, logger, now = () => new Date() }) {
+  constructor({ bookStore, tasks, settings, llm, embedding, examplesStore, globalTaste, personaService = null, lock, logger, now = () => new Date() }) {
     this.bookStore = bookStore;
     this.tasks = tasks;
     this.settings = settings;
@@ -72,6 +72,7 @@ export class BookAnalyzer {
     this.embedding = embedding;
     this.examplesStore = examplesStore;
     this.globalTaste = globalTaste;
+    this.personaService = personaService;
     this.lock = lock;
     this.logger = logger;
     this.now = now;
@@ -329,6 +330,24 @@ export class BookAnalyzer {
       warnings: warningsAll,
       promptSources: PROMPT_SOURCES,
     };
+
+    // ---------- 报告口吻包装（personaReport 开关；只包装说明性文字 overall，结构化数据保持不变） ----------
+    if (this.personaService) {
+      try {
+        const wrapped = await this.personaService.wrap({ switchKey: 'report', content: profile.overall, maxTokens: 600, taskLabel: '口味分析报告' });
+        if (wrapped.applied) {
+          profile.overallOriginal = profile.overall;
+          profile.overall = String(wrapped.content).replace(/\s+/g, ' ').trim().slice(0, 300) || profile.overall;
+        }
+        profile.personaReport = {
+          applied: Boolean(wrapped.applied), personaId: wrapped.personaId || null, personaName: wrapped.personaName || null,
+          ...(wrapped.fallbackToDefault ? { fallbackToDefault: true } : {}), ...(wrapped.error ? { error: wrapped.error } : {}),
+        };
+      } catch (err) {
+        this.logger?.warn?.('报告口吻包装异常，保持原文', { message: err?.message });
+        profile.personaReport = { applied: false, error: { code: err?.code || 'PERSONA_FAILED', message: String(err?.message || err) } };
+      }
+    }
 
     // ---------- 保存档案与报告 ----------
     await ctrl.progress(80, 'saving', '保存口味档案与可读报告…');

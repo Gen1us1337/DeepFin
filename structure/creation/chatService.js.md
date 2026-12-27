@@ -1,0 +1,39 @@
+# src/creation/chatService.js
+
+## 职责
+对话式创作（`POST /projects/:id/chat`）：把用户消息作为最高优先级，结合 action 与 `detectIntent` 自动识别「写下一章/续写/重写/扩写/润色/自定义修改/纯咨询」；写/改章节调用 `ChapterService` 产出 reply + draft；纯咨询只回复不改正文；成功对话追加 user+assistant 两条消息；`personaChat` 只包装 reply，草稿正文永不经过口吻包装。
+
+## 导出与签名
+- `detectIntent(message) -> 'write_chapter'|'continue'|'rewrite'|'expand'|'polish'|'edit_custom'|'reply'`：
+  - 问候/感谢 → reply；问句（？/? 结尾或含怎么/如何/为什么/建议/你觉得… 等）且不以操作动词开头 → reply；
+  - 「写下一章/根据大纲写/写第 N 章」→ write_chapter；「续写」→ continue；「重写/改写」→ rewrite；「扩写/写长一点」→ expand；「润色/去 AI 腔」→ polish；
+  - 其余非问句仅当含明确编辑动词（改成/改为/让…更/加一个/删掉/去掉/写一段/调整…）才 → edit_custom（有正文→rewrite，无正文→write_chapter），否则 reply。
+- `class ChatService`
+  - `constructor({store, llm, settings, globalTaste, bookStore, chapterService, personaService, outlineService, lock, logger?, now?})`。
+  - `chat(projectId, {message, action='auto', chapterId?}) -> {requestedAction, action, reply, draft:null|{chapterId, chapterIndex, chapterTitle, versionId, content, wordCount, action}, chapterId, chapter, warnings, persona:{applied, personaId, personaName, fallbackToDefault}, messages:{user, assistant}}`。
+    - action 合法值：`auto|write_chapter|continue|rewrite|expand|polish|custom`；message 去空白 1..2000，否则 400 `VALIDATION_ERROR`；未知 action/未知 chapterId → 400/404。
+    - 默认选章：`write_chapter` → 第一个无正文/未 done/最后一章；编辑/回复 → 第一个有正文的 draft → 最后有正文 → 第一个无正文 → 最后一章。
+    - `auto`：`detectIntent` 决定；`edit_custom` 视所选章有无正文转 rewrite/write_chapter；`custom` 强制按自定义要求（有正文 rewrite、无正文 write_chapter）。
+    - 写/改：`chapterService.assertNoAutoWrite` → `chapterService.generate`（write_chapter 用 action generate；continue 遇空章由 ChapterService 转 generate，响应 action 以实际为准）；确认消息由本地模板生成（`已按大纲写好第 N 章… / 已续写… / 已重写… / 已扩写… / 已润色…`，含 warnings 提示）；`personaChat` 包装 reply；user 消息 `{action:requestedAction, chapterId}`，assistant `{action:actualAction, requestedAction, chapterId, versionId, hasDraft:true}`。
+    - 纯回复：`buildChatReplyMessages`（含最近对话与上下文）→ `llm.chat(temp 0.7, maxTokens 900, timeout 120s, retries 1)` → `personaChat` 包装 → assistant `{action:'reply', hasDraft:false}`；自动连写期间仍允许（只读）。
+  - `listMessages(projectId, {limit=100, offset=0}) -> {total, offset, limit, items}`（正序切片）。
+
+## 调用方式 / 参数 / 返回
+路由 `POST /projects/:id/chat`、`GET /projects/:id/messages`（limit 1..500）。典型消息与结果：
+`「根据大纲写下一章」→ action:'generate'`；`「续写一段」→ 'continue'`；`「让周叙白更克制」「加一个雨夜反转」「改成第一人称」→ edit_custom→'rewrite'`；`「扩写到 800 字」→ 'expand'`；`「润色一下」→ 'polish'`；`「这一章怎么样？」→ 'reply'`。
+
+## 依赖
+`../core/errors.js`、`../core/ids.js`、`./prompts.js`、`./context.js`、`../storage/projectStore.js`、`chapterService`、`personaService`、`outlineService`、`llm`、`settings`、`globalTaste`、`bookStore`、`lock`。
+
+## 数据流
+用户消息 → 选章/动作判定 →（写/改）ChapterService → 新版本 → 本地确认模板 → 口吻包装 reply → messages.json；或（纯回复）上下文 → LLM → 口吻包装 → messages.json。
+
+## 示例
+```js
+const r = await chatService.chat(pid, { message:'扩写到 800 字', chapterId: cid });
+// r.action === 'expand'; r.draft.versionId; r.persona.applied
+```
+测试：`tests/creation.test.mjs`（detectIntent 矩阵）、`tests/projects-api.test.mjs`（全部快捷指令、纯回复不改正文、消息记录、口吻只包 reply）。
+
+## 里程碑 2 真实冒烟修复
+- 纯回复 `llm.chat` 传 `thinking: false`（maxTokens 4096）；草稿生成/编辑仍走 ChapterService（保留思考模式）。

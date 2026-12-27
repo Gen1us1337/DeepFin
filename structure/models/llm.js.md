@@ -47,3 +47,12 @@ const t = await llm.testConnection(); // { ok:true, model:'deepseek-flash', repl
 
 ## 限制 / 备注
 `temperature` 默认 0.2（分析管线传设置值）；`max_tokens` 若服务端上限更小会得到 `MODEL_BAD_REQUEST`（真实冒烟中 8192 被 `deepseek-flash` 接受）；`chatStream` 的 `retries` 默认 0（避免重复生成）；流式超时为整个流的总时长；不解析/返回 `reasoning_content` 到 content（单独字段返回）；`chatJson` 要求响应为对象/数组（`parseJsonLoose` 返回标量时 → `MODEL_BAD_RESPONSE`）。不记录 prompt/响应正文到日志。
+
+
+## 里程碑 2 增补（思考型模型的 thinking 开关）
+
+- `chat()` / `_chatOnce()` / `_buildBody()` 新增可选参数 `thinking`（默认 `undefined`，行为与里程碑 1 完全一致）：传 `thinking: false` 时请求体附加 `thinking: { type: 'disabled' }`，用于关闭 `deepseek-flash` 等思考型模型的 reasoning。
+- 真实接口探测（2026-12 本机 .env.local）：`deepseek-flash` 默认返回 `reasoning_content` 且 `reasoning_tokens` 计入 `max_tokens`；`thinking:{type:'disabled'}` 被官方接口接受，reasoning 为 0、延迟明显下降（小请求约 0.4s vs 0.8s）。曾出现 06 一致性自检在 8192 预算下仍被超长 reasoning 耗尽导致 `content` 为空（502 `MODEL_BAD_RESPONSE`，约 60s）。修复：06/07/圣经更新/对话纯回复/口吻包装等**工具型调用**传 `thinking: false`（`max_tokens` 也保留 4096~8192 余量）；04 大纲、05 章节正文、08 续写/重写/扩写/润色等创作型调用保持默认思考模式以保留质量。
+- 兼容回退：若上游对 `thinking` 参数返回 400（错误信息含 thinking），`chat()` 自动去掉该参数重试一次（日志 warn）；同时若带 `response_format` 的被 400 拒绝（response_format/json_object），保留 M1 的去掉 `response_format` 重试逻辑（重试时仍带原 thinking 选择）。
+- `chatJson()` 通过 `...opts` 透传 `thinking`；流式 `chatStream` 未改动（不使用 thinking 参数）。
+- 测试：`tests/models.test.mjs` 既有用例不受影响（未传 thinking）；`tests/creation.test.mjs` / `tests/projects-api.test.mjs` 的 mock 忽略请求体额外字段，全绿；真实冒烟见 `structures.md` 与 `tests/smoke/real-creative.mjs`。

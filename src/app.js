@@ -27,6 +27,18 @@ import { ExampleSearch } from './taste/exampleSearch.js';
 import { GlobalTasteService } from './taste/globalTaste.js';
 import { BookAnalyzer } from './taste/analyzer.js';
 import { DemoSeeder } from './taste/demo.js';
+import { ProjectStore } from './storage/projectStore.js';
+import { PersonaStore } from './creation/personaStore.js';
+import { PersonaService } from './creation/personaService.js';
+import { ProjectService } from './creation/projectService.js';
+import { BibleService } from './creation/bibleService.js';
+import { OutlineService } from './creation/outlineService.js';
+import { ChapterService } from './creation/chapterService.js';
+import { ConsistencyService } from './creation/consistencyService.js';
+import { ChatService } from './creation/chatService.js';
+import { CharacterService } from './creation/characterService.js';
+import { AutoWriteService } from './creation/autoWriteService.js';
+import { UpdateChecker, DEFAULT_RELEASES_URL } from './update/updateChecker.js';
 import { registerRoutes } from './api/routes.js';
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -55,8 +67,11 @@ function bearerToken(req) {
   return m ? m[1].trim() : '';
 }
 
-function isSsePath(pathname) {
-  return pathname === '/api/v1/events' || /^\/api\/v1\/tasks\/[^/]+\/events$/.test(pathname);
+/** GET 请求允许用 ?token= 的路径：SSE（EventSource 不能设头）与受控媒体（<img> 不能设头）。 */
+function allowsQueryToken(pathname) {
+  return pathname === '/api/v1/events'
+    || /^\/api\/v1\/tasks\/[^/]+\/events$/.test(pathname)
+    || /^\/api\/v1\/projects\/[^/]+\/media\/[^/]+$/.test(pathname);
 }
 
 /**
@@ -122,14 +137,37 @@ export async function createApp(options = {}) {
   const embedding = new EmbeddingAdapter({ settings, logger, fetchImpl });
   const image = new ImageAdapter({ settings, imagesDir: dirs.images, logger, fetchImpl });
 
-  // ---------- 口味 / 例句 ----------
+  // ---------- 口味 / 例句 / 人设 ----------
+  const personaStore = new PersonaStore({ filePath: path.join(dataDir, 'personas.json'), lock, logger, now });
+  await personaStore.init();
+  const personaService = new PersonaService({ personaStore, settings, llm, logger });
   const examplesStore = new ExamplesStore({ filePath: path.join(dirs.taste, 'examples.json'), lock, logger, now });
   await examplesStore.init();
-  const globalTaste = new GlobalTasteService({ filePath: path.join(dirs.taste, 'global.json'), lock, settings, llm, bookStore, logger, now });
+  const globalTaste = new GlobalTasteService({ filePath: path.join(dirs.taste, 'global.json'), lock, settings, llm, bookStore, personaService, logger, now });
   await globalTaste.init();
   const exampleSearch = new ExampleSearch({ examplesStore, embedding, settings, logger });
-  const analyzer = new BookAnalyzer({ bookStore, tasks, settings, llm, embedding, examplesStore, globalTaste, lock, logger, now });
+  const analyzer = new BookAnalyzer({ bookStore, tasks, settings, llm, embedding, examplesStore, globalTaste, personaService, lock, logger, now });
   const demo = new DemoSeeder({ bookStore, importService, examplesStore, globalTaste, logger, now });
+
+  // ---------- 创作引擎（里程碑 2） ----------
+  const projectStore = new ProjectStore({ projectsDir: dirs.projects, lock, logger, now });
+  await projectStore.init();
+  const projectService = new ProjectService({ store: projectStore, globalTaste, bookStore, logger, now });
+  const bibleService = new BibleService({ store: projectStore, llm, settings, lock, logger, now });
+  const outlineService = new OutlineService({ store: projectStore, llm, settings, globalTaste, bookStore, bibleService, tasks, lock, logger, now });
+  const chapterService = new ChapterService({ store: projectStore, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger, now });
+  const consistencyService = new ConsistencyService({ store: projectStore, llm, globalTaste, bookStore, logger, now });
+  const chatService = new ChatService({ store: projectStore, llm, settings, globalTaste, bookStore, chapterService, personaService, outlineService, lock, logger, now });
+  const characterService = new CharacterService({ store: projectStore, llm, settings, image, lock, logger, now });
+  const autoWriteService = new AutoWriteService({ store: projectStore, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, logger, now });
+
+  // ---------- 自动更新检查（只检查，不下载/覆盖；可用环境变量关闭启动检查或改写地址） ----------
+  const updateChecker = new UpdateChecker({
+    settings, filePath: path.join(dataDir, 'update-state.json'), version,
+    releasesUrl: env.DEEPFIN_UPDATE_RELEASES_URL || DEFAULT_RELEASES_URL, fetchImpl, logger, now,
+  });
+  await updateChecker.init();
+  if (env.DEEPFIN_DISABLE_UPDATE_CHECK !== '1') updateChecker.startScheduler();
 
   const services = {
     config: { rootDir, dataDir, publicDir, dirs, version },
@@ -138,6 +176,9 @@ export async function createApp(options = {}) {
     bookStore, importService,
     llm, embedding, image,
     examplesStore, exampleSearch, globalTaste, analyzer, demo,
+    personaStore, personaService,
+    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService,
+    updateChecker,
   };
 
   // ---------- 路由 ----------
@@ -192,7 +233,7 @@ export async function createApp(options = {}) {
         const tokenCfg = settings.getEffective().apiToken || {};
         if (tokenCfg.enabled && pathname !== '/api/v1/health') {
           let provided = bearerToken(req);
-          if (!provided && method === 'GET' && isSsePath(pathname)) provided = String(query.get('token') || '');
+          if (!provided && method === 'GET' && allowsQueryToken(pathname)) provided = String(query.get('token') || '');
           if (!tokenCfg.token || !provided || !timingSafeEqualStr(provided, tokenCfg.token)) {
             sendError(res, new AppError(ErrorCodes.UNAUTHORIZED, '需要有效的 API Token（Authorization: Bearer <token>；SSE 可用 ?token=）', { status: 401 }));
             return;
@@ -266,6 +307,7 @@ export async function createApp(options = {}) {
 
   /** 优雅关闭：结束 SSE、停止监听、刷新任务持久化。 */
   async function close() {
+    updateChecker.stop();
     hub.close();
     const server = app.server;
     app.server = null;

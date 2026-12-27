@@ -1,0 +1,36 @@
+# src/api/routes.projects.js
+
+## 职责
+注册作品相关 HTTP 路由：作品 CRUD / 详情 / 导出 / 受控媒体 / 摘要；大纲生成任务 / 读取 / 编辑 / 确认；章节列表 / 详情 / 手动保存 / 生成 / 自检 / 版本列表 / 版本详情 / 恢复；对话式创作（chat/messages）；全自动连写（start/pause/resume/cancel/state）。仅做参数校验、互斥检查与响应封装，业务在 services 层。
+
+## 导出与签名
+- `registerProjectRoutes(router, services) -> void`（使用 `router.get/post/put/delete(path, handler)`；`services` 需含 `projectStore, projectService, outlineService, chapterService, consistencyService, chatService, autoWriteService, characterService, tasks`）。
+- 内部 helper：`needString`、`queryStr`、`queryInt`、`assertNoActiveTask(services, projectId)`（有 auto_write 活动任务 → 409 `AUTO_WRITE_IN_PROGRESS`；其它活动任务 → 409 `PROJECT_BUSY`）。
+- 路由一览（全部前缀 `/api/v1`）：
+  - `GET /projects?status&q&limit(1..200,默认100)&offset` → `{total,items}`
+  - `POST /projects` → 201 `{project}`；`GET /projects/:id` → `{project,stats,outline}`；`PATCH /projects/:id`（先 404 校验，有活动任务 409）→ `{project}`；`DELETE /projects/:id` → `{deleted:true,id}`
+  - `GET /projects/:id/export?format=txt|md` → 附件正文（`Content-Disposition: attachment; filename="project-<id>.<fmt>"; filename*=UTF-8''…`，`X-Export-Chapters`、`X-Export-WordCount`、`Cache-Control:no-store`）
+  - `GET /projects/:id/media/:file` → 图片字节（404 JSON；`Cache-Control: private, max-age=300`）
+  - `GET /projects/:id/summary` → `{summary}`
+  - `POST /projects/:id/outline/generate`（body 仅允许 `instructions`）→ 202 `{taskId,status,task}`
+  - `GET /projects/:id/outline` → `{outline}`；`PUT /projects/:id/outline` → `{outline}`；`POST /projects/:id/outline/confirm` → `{outline}`
+  - `GET /projects/:id/chapters` → `{total,items}`；`GET .../chapters/:cid` → `{chapter}`；`PUT .../chapters/:cid`（body ≤512KB，仅 content/title/status）→ `{chapter,version}`
+  - `POST .../chapters/:cid/generate`（body 仅 `instructions`/`action`）→ `{chapter,version,action,warnings,meta}`
+  - `POST .../chapters/:cid/check` → `{ok,issues,summary,counts,checkedAt,model,chapterId,versionId}`
+  - `GET .../chapters/:cid/versions` → `{chapterId,currentVersionId,total,items}`；`GET .../versions/:vid` → `{version}`；`POST .../versions/:vid/restore` → `{chapter,version}`
+  - `POST /projects/:id/chat`（body 仅 message/action/chapterId；message 1..2000）→ chatService 结果；`GET /projects/:id/messages?limit(1..500,默认100)&offset` → `{total,offset,limit,items}`
+  - `POST /projects/:id/auto-write`（body 仅 fromChapterId）→ 202 `{taskId,status,task,pendingChapterIds,state}`；`POST .../auto-write/pause` → `{paused:true,…state}`；`POST .../auto-write/resume` → `{paused:false,…state}`；`POST .../auto-write/cancel` → `{cancelling:true,…state}`；`GET .../auto-write` → state
+- 请求体上限：JSON 128KB（章节手动保存 512KB）；统一由路由层 `readJsonBody`；未知字段 → 400 `VALIDATION_ERROR`（details.field）。
+
+## 依赖
+`../core/errors.js`、`../core/http.js`（`readJsonBody/sendOk/parseBool/parseIntParam`）；各创作服务；注册于 `api/routes.js` 的 `registerRoutes`。
+
+## 数据流
+HTTP 请求 → app.js 鉴权/路由匹配 → 本模块参数校验 + 互斥检查 → 服务层（ProjectStore/ProjectService/OutlineService/ChapterService/ConsistencyService/ChatService/AutoWriteService）→ `sendOk(res, data[, status])`（响应信封 `{ok:true,data}`）。
+
+## 示例
+```js
+registerProjectRoutes(router, services);
+// POST /api/v1/projects/:id/outline/generate → 202 { ok:true, data:{ taskId:'t_…', status:'queued', task:{…} } }
+```
+测试：`tests/projects-api.test.mjs`（全部路由的正向/错误路径/导出头/媒体安全/互斥/Token）。

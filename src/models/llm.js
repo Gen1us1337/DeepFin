@@ -70,7 +70,7 @@ export class LLMAdapter {
     return { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json', ...extra };
   }
 
-  _buildBody(messages, { model, temperature, maxTokens, responseFormat, stream }) {
+  _buildBody(messages, { model, temperature, maxTokens, responseFormat, stream, thinking }) {
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'messages 不能为空', { status: 400, details: { field: 'messages' } });
     }
@@ -78,11 +78,14 @@ export class LLMAdapter {
     if (temperature !== undefined) body.temperature = temperature;
     if (maxTokens !== undefined) body.max_tokens = maxTokens;
     if (responseFormat) body.response_format = { type: responseFormat };
+    // 思考型模型（deepseek-flash）可用 thinking:{type:'disabled'} 关闭思考：用于 06 自检/07 提取/圣经更新/短回复/口吻等工具型调用，
+    // 避免 reasoning 占满 max_tokens 导致 content 为空，同时显著降低延迟与成本。默认（undefined）保持上游默认行为。
+    if (thinking === false) body.thinking = { type: 'disabled' };
     return body;
   }
 
-  async _chatOnce(cfg, { messages, model, temperature, maxTokens, responseFormat, timeoutMs, signal, label }) {
-    const body = this._buildBody(messages, { model, temperature, maxTokens, responseFormat, stream: false });
+  async _chatOnce(cfg, { messages, model, temperature, maxTokens, responseFormat, timeoutMs, signal, label, thinking }) {
+    const body = this._buildBody(messages, { model, temperature, maxTokens, responseFormat, stream: false, thinking });
     const url = joinUrl(cfg.baseUrl, 'chat/completions');
     const res = await fetchText(this.fetchImpl, url, {
       method: 'POST',
@@ -125,22 +128,28 @@ export class LLMAdapter {
    * @param {number} [opts.timeoutMs=120000]
    * @param {number} [opts.retries=1] 仅对超时/网络/429/5xx 重试
    * @param {AbortSignal} [opts.signal]
+   * @param {boolean} [opts.thinking] 传 false 时请求体带 thinking:{type:'disabled'}（关闭思考型模型的 reasoning；仅对支持该参数的上游生效，400 时自动回退不带该参数重试一次）；默认不传
    * @returns {Promise<{content:string, reasoningContent:string, model:string, finishReason:string|null, usage:object, latencyMs:number, raw:object}>}
    */
-  async chat({ messages, model, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型' } = {}) {
+  async chat({ messages, model, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', thinking } = {}) {
     const cfg = this._requireConfigured();
     const useModel = String(model || cfg.model);
-    const invoke = (format) => {
-      const attempt = () => this._chatOnce(cfg, { messages, model: useModel, temperature, maxTokens, responseFormat: format, timeoutMs, signal, label });
+    const invoke = (format, useThinking = thinking) => {
+      const attempt = () => this._chatOnce(cfg, { messages, model: useModel, temperature, maxTokens, responseFormat: format, timeoutMs, signal, label, thinking: useThinking });
       return withRetry(attempt, { retries, baseDelayMs: 400, onRetry: (err, n) => this.logger?.warn?.('文本模型请求重试', { attempt: n, code: err?.code }) });
     };
     try {
-      return await invoke(responseFormat);
+      return await invoke(responseFormat, thinking);
     } catch (err) {
       // 少数 OpenAI 兼容端点不支持 response_format：若上游明确因此 400，去掉后重试一次
       if (responseFormat && isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST && /response_format|json_object/i.test(err.details?.upstreamMessage || '')) {
         this.logger?.warn?.('上游不支持 response_format，改为普通输出后重试');
-        return invoke(undefined);
+        return invoke(undefined, thinking);
+      }
+      // 不支持 thinking 参数的端点：去掉 thinking 后再试一次（保持原有行为）
+      if (thinking === false && isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST && /thinking/i.test(err.details?.upstreamMessage || '')) {
+        this.logger?.warn?.('上游不支持 thinking 参数，按默认思考模式重试');
+        return invoke(responseFormat, undefined);
       }
       throw err;
     }

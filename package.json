@@ -2,7 +2,7 @@
   "name": "deepfin",
   "version": "0.1.0",
   "private": true,
-  "description": "知鱼 DeepFin — 本地优先的 AI 小说创作工作台（里程碑 1：基础层 / 数据层 / 书库 / 插件 / 模型适配 / 口味分析 / 本地 API）",
+  "description": "知鱼 DeepFin — 本地优先的 AI 小说创作工作台（里程碑 2：创作引擎 / 人物图鉴与生图 / 人设口吻 / 自动更新检查 / 本地 API）",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "engines": {
@@ -12,6 +12,7 @@
     "start": "node server.js",
     "test": "node --test --test-concurrency=1",
     "smoke:real": "node tests/smoke/real-api.mjs",
+    "smoke:creative": "node tests/smoke/real-creative.mjs",
     "build:market": "node scripts/build-market.mjs"
   }
 }

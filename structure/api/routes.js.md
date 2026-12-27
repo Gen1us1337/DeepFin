@@ -83,3 +83,9 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 - `POST /taste/rebuild` 的 `taste_rebuild` 任务 `meta.broadcastProgress=false`，因此 progress 不进入 `global` 频道（避免干扰），`task:<id>` 频道仍会收到；完成/失败仍在 `global` 广播。
 - `taste/rebuild` 的 `NO_ANALYZED_BOOKS` 检查在任务创建前（按 `meta.analysis.lastAnalyzedAt` 且非 sample）；若书籍存在但档案文件丢失，任务内 `globalTaste.update` 会按无有效报告处理并抛 `NO_ANALYZED_BOOKS`（任务 failed）。
 - `GET /api/v1/health` 的 `apiTokenRequired` 暴露 token 是否启用（非敏感）；其余接口均受保护。
+
+## 里程碑 2 增补
+- 引入并调用 `registerProjectRoutes(router, services)` 与 `registerCreationRoutes(router, services)`（在 `registerRoutes` 末尾，位于系统/书库/插件/模型/口味之后）。
+- `GET /api/v1/tasks` 增加 `projectId` 查询参数并传给 `tasks.list`。
+- `GET /api/v1/events` 的 `channel` 新增 `project:<id>`（正则 `^project:[A-Za-z0-9_-]{3,80}$`）；错误信息同步。
+- 其余既有路由（settings/books/plugins/models/taste/demo）未改动；新端点详见 `structure/api/routes.projects.js.md`、`structure/api/routes.creation.js.md` 与 `docs/API.md §12`。

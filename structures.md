@@ -1,7 +1,7 @@
 # structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**里程碑 1 完成** · 共 71 份 structure 文档，覆盖 `src/`（48 个源文件）、根文件（5）、`public/`（4）、`examples/`（2 组）、`scripts/`（1）、`tests/`（11）。
+> 当前状态：**里程碑 2 完成** · 共 91 份 structure 文档，覆盖 `src/`（65 个源文件）、根文件（5）、`public/`（4）、`examples/`（2 组）、`scripts/`（1）、`tests/`（14，含新增 3 份）。里程碑 2 新增：`src/creation/`（13）、`src/update/`（1）、`src/storage/projectStore.js`、`src/api/routes.projects.js` / `routes.creation.js`、新测试与真实创作冒烟文档。
 > 维护约定：每个新建/修改的代码、配置、脚本、测试、示例、静态资源文件都要同步更新对应 `.md`；删除/重命名文件要同步移动/删除文档并更新本索引。
 
 ## 怎么读
@@ -22,6 +22,8 @@
 | `src/models/*.js` | `structure/models/<文件名>.md` |
 | `src/retrieval/*.js` | `structure/retrieval/<文件名>.md` |
 | `src/taste/*.js` | `structure/taste/<文件名>.md` |
+| `src/creation/*.js` | `structure/creation/<文件名>.md`（里程碑 2） |
+| `src/update/*.js` | `structure/update/<文件名>.md`（里程碑 2） |
 | `src/api/*.js` | `structure/api/<文件名>.md` |
 | `src/app.js` | `structure/app/app.js.md` |
 | 根文件（server.js、package.json、.gitignore、LICENSE、start.bat） | `structure/root/<名>.md`（dotfile 去前导点） |
@@ -171,3 +173,46 @@
 - 规范同步点：`src/taste/prompts.js` 追加 `*_SCHEMA_HINT`（真实冒烟发现必需）与 03 全局补充段；`src/taste/analyzer.js` 在自动更新全局画像前先写 `lastAnalyzedAt`、`max_tokens` 提到 8192；`src/books/chapterSplitter.js` 标题正则允许「第 12 卷」空格；`src/books/epubParser.js` NCX 嵌套目录与标题覆盖规则；`src/models/*` 提供 `ensureConfigured()` 公开方法；`src/core/atomic.js` 增加测试用 fsync 开关；`src/core/errors.js` 增加 `FORMAT_INVALID/FORMAT_CONFLICT/VECTOR_INDEX_EMPTY` 并移除未用错误码。
 - 测试状态：`npm test` 55 个用例全部通过（含端到端、SSE、安全与错误路径）；`npm run smoke:real` 真实 API 冒烟（DeepSeek deepseek-flash 01→02→03 + 硅基流动 bge-m3）通过（详见 `tests/smoke/last-smoke-result.json`，不提交）。已验证项、未完成项与已知限制见交付回报与 [README.md](README.md)。
 - 维护提示：后续修改 `src/` 等文件时，请同步更新本页对应条目指向的 `.md` 及其签名/数据流小节；新增类别时在本页增加一节并更新 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md) 的映射表。
+
+---
+
+## 16. 里程碑 2 新增文档（20）
+
+### creation 创作引擎（13）
+
+- [creation/prompts.js.md](structure/creation/prompts.js.md) — 04~09 与配套提示词/schema hint/消息构建器/绘画提示词。
+- [creation/validate.js.md](structure/creation/validate.js.md) — 04/06/07/圣经增量/正文的清洗与字数、标题规范化。
+- [creation/context.js.md](structure/creation/context.js.md) — 口味档案/圣经/前情/人物/伏笔/世界观/例句/同人原书素材的上下文装配。
+- [creation/personaStore.js.md](structure/creation/personaStore.js.md) — 人设存储（内置默认编辑不可改删、自定义 CRUD、data/personas.json）。
+- [creation/personaService.js.md](structure/creation/personaService.js.md) — 两个口吻开关的包装/降级/删除后设置回退。
+- [creation/projectService.js.md](structure/creation/projectService.js.md) — 作品校验、CRUD、列表摘要、详情与 TXT/MD 导出。
+- [creation/bibleService.js.md](structure/creation/bibleService.js.md) — 故事圣经初始化/手动编辑/增量合并、滚动摘要与本地兜底。
+- [creation/outlineService.js.md](structure/creation/outlineService.js.md) — 04 大纲任务生成、读取叠加状态、PUT 编辑、确认、assertCanWrite。
+- [creation/chapterService.js.md](structure/creation/chapterService.js.md) — 05 生成、08 四操作、手动保存、版本/恢复、自动连写互斥。
+- [creation/chatService.js.md](structure/creation/chatService.js.md) — 对话式创作（detectIntent、短回复/草稿、消息记录、口吻只包 reply）。
+- [creation/consistencyService.js.md](structure/creation/consistencyService.js.md) — 06 一致性自检与 chapter.consistency 保存。
+- [creation/characterService.js.md](structure/creation/characterService.js.md) — 07 人物图鉴、形象图生成/尺寸自适应、上传校验、受控媒体。
+- [creation/autoWriteService.js.md](structure/creation/autoWriteService.js.md) — 自动连写后台任务、写后自检/圣经、pause/resume/cancel、幂等与状态收敛。
+
+### update / storage / api（4）
+
+- [update/updateChecker.js.md](structure/update/updateChecker.js.md) — 版本比较、GitHub latest 检查、24h 缓存、force/开关、调度器。
+- [storage/projectStore.js.md](structure/storage/projectStore.js.md) — data/projects/<id>/ 全部文件读写、锁、媒体路径白名单。
+- [api/routes.projects.js.md](structure/api/routes.projects.js.md) — 作品/大纲/章节/对话/自动连写/导出/媒体路由。
+- [api/routes.creation.js.md](structure/api/routes.creation.js.md) — 故事圣经/人物与上传/人设/更新检查路由。
+
+### tests（3）
+
+- [tests/creation.test.mjs.md](structure/tests/creation.test.mjs.md) — 13 个单元用例（意图/清洗/提示词/上下文/人设/项目存储/更新检查）。
+- [tests/projects-api.test.mjs.md](structure/tests/projects-api.test.mjs.md) — 11 个 API 端到端用例（全链路 + 错误路径 + 自动连写 pause/cancel + 更新检查 + Token）。
+- [tests/smoke-real-creative.md](structure/tests/smoke-real-creative.md) — 真实创作引擎冒烟脚本（约 7 次 DeepSeek + 1 张 Z-Image-Turbo）。
+
+### 同步更新的既有文档
+
+`config/defaults.js.md`、`config/settings.js.md`、`core/errors.js.md`、`core/tasks.js.md`、`taste/analyzer.js.md`、`taste/globalTaste.js.md`、`app/app.js.md`、`api/routes.js.md`、`tests/helpers.mjs.md`、`root/gitignore.md`、`root/package.json.md` 均追加「里程碑 2 增补」章节。
+
+## 本轮摘要（里程碑 2 收尾）
+
+- 新增 17 个源文件（creation 13、update 1、storage 1、api 2）、2 个测试文件、1 个真实冒烟脚本；修改 9 个源文件（defaults、settings、errors、tasks、analyzer、globalTaste、app、routes、tests/helpers）与 package.json、.gitignore。
+- 测试：`npm test` 79 个用例（55 M1 + 13 creation + 11 projects-api）全绿。真实冒烟 `smoke:creative` 13/13 步通过（DeepSeek 7 次 + 画图 HTTP 2 次/成功 1 张 Z-Image-Turbo + embedding 3 次；116.4s；摘要 `tests/smoke/last-creative-result.json` 与图片 `last-creative-image.png` 已 gitignore）。真实排障：deepseek-flash 思考预算耗尽 → 上调预算 + 工具型调用 `thinking:false`。
+- 文档：`docs/API.md` 第 12 节（全部新端点/错误码/SSE/Token/示例）、`docs/ARCHITECTURE.md` 第 16 节、`docs/DEVELOPMENT.md` 第 12 节、`README.md`、`docs/STRUCTURE_GUIDE.md` 映射表。

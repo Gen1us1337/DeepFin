@@ -13,6 +13,8 @@ npm-debug.log*
 # 测试与冒烟临时产物
 tests/.tmp/
 tests/smoke/last-smoke-result.json
+tests/smoke/last-creative-result.json
+tests/smoke/last-creative-image.*
 coverage/
 
 # 设计资料里由工具产生的浏览器缓存（不属于设计稿内容）

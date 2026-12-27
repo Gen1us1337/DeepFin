@@ -98,3 +98,56 @@
 - [ ] 实际启动 `node server.js`（或 `npm start`），访问 `/` 与 `/api/v1/health`，确认监听地址为 `127.0.0.1` 并已关闭进程。
 - [ ] 不打印、不提交任何密钥；`git status --ignored` 确认敏感路径被忽略。
 - [ ] 回报中如实写明：已验证项与证据、真实 API 冒烟结果、未完成项、已知限制、需决策问题（如有）。
+
+## 12. 里程碑 2 开发补充
+
+### 12.1 新增模块与依赖顺序
+
+- `src/creation/`：prompts → validate → context → personaStore/personaService → projectService → bibleService → outlineService → chapterService → consistencyService → chatService → characterService → autoWriteService（装配顺序见 app.js）。`src/update/updateChecker.js`、`src/storage/projectStore.js`、`src/api/routes.projects.js`、`src/api/routes.creation.js`。
+- 提示词基线：`prompts.js` 逐字采用 `research/prompts/04~09` 的模板；JSON 类提示词必须带 `*_SCHEMA_HINT`（真实接口验证必需，照 M1 经验）；修改提示词时同步 `structure/creation/prompts.js.md` 与相关测试（`tests/creation.test.mjs` 的提示词用例）。
+- 思考型模型 token 预算（重要）：`deepseek-flash` 的 `max_tokens` 同时覆盖 reasoning 与正文。JSON 任务（04/06/07/圣经更新）给 8192；05 用 `clamp(targetWords×3+2000, 4096, 8192)`；08 用 `×3+1500`（保底 4096）；回复/口吻 4096 起。调低前先跑真实冒烟（`npm.cmd run smoke:creative`），否则会出现 content 为空（`MODEL_BAD_RESPONSE`）或正文只写一半。
+- **关闭工具型调用的思考**：仅靠加大预算不够（06 自检 8192 仍可能被长 reasoning 耗尽：约 60s 后 content 为空）。官方 `deepseek-flash` 接受请求体 `thinking: {type:'disabled'}`（探测确认 reasoning_tokens=0、延迟明显下降；`enable_thinking:false`/`reasoning_effort` 无效）。因此 `LLMAdapter.chat/chatJson` 新增可选 `thinking` 参数（默认不传=原行为；传 `false` 时附加该字段；上游 400 含 thinking 时自动去掉重试）。约定：**06 一致性自检、07 人物提取、故事圣经增量更新、对话纯回复、口吻包装等工具型/结构化调用传 `thinking: false`**（max_tokens 仍保留 4096~8192 余量）；**04 大纲、05 章节正文、08 续写/重写/扩写/润色保持思考**以保留创作质量。新增类似工具调用时照此选择；mock 上游忽略多出的 `thinking` 字段，既有测试不受影响。
+
+### 12.2 锁 key 与并发约定（`KeyedLock` 不可重入）
+
+| key | 保护范围 |
+|---|---|
+| `project:<projectId>` | ProjectStore 所有写文件（project/outline/story-bible/chapters/summary/messages/autowrite/versions/images） |
+| `outline:<projectId>` | 大纲生成任务创建/活动任务检查 |
+| `chapter:<projectId>:<chapterId>` | 单章生成/编辑/保存/恢复 |
+| `characters:<projectId>` | 人物图鉴提取 |
+| `bible:<projectId>` | 故事圣经 LLM 增量更新 |
+| `autowrite:<projectId>` | 自动连写 start/pause/resume/cancel/getState 状态转换 |
+| `personas` | 人设文件读写 |
+| （沿用 M1）`taste:rebuild`、`analysis:<bookId>`、`books` 等 | 口味/书籍 |
+
+规则：**不要在持有某 key 锁时再次调用会取同一 key 的方法**。`ChapterService._commit` 先 `mutateChapters` 再 `appendVersion`（顺序取锁）；`AutoWriteService` 持有 `autowrite:<id>` 锁时只用 `_buildState`（不调用 `getState`）；ProjectStore 的 mutator 内不要调用 `appendVersion`/`mutateProject` 等同样取 `project:<id>` 的方法。新增写路径时按此检查。
+
+### 12.3 新增设置
+
+- `imageModel.characterSize`（默认 `'1024x1536'`，正则 `^\d{2,5}x\d{2,5}$`）；`security.maxImageBytes`（默认 8MB，可配 1KB~50MB）。
+- `creation.autoStoryBible` / `creation.autoConsistency`（默认 true；只控制**自动连写**中每章写后的自动步骤；手动章节生成不自动跑自检/圣经更新；手动 `POST story-bible/update` 不受此开关限制）。
+- `personaReport {enabled:false, personaId:'default'}` / `personaChat {enabled:false, personaId:'default'}`（局部校验：enabled 布尔、personaId 1..64 非空字符串；与 `autoUpdateCheck` 一样属于常开设置节，不放进秘密字段）。
+- 环境变量：`DEEPFIN_UPDATE_RELEASES_URL`（覆盖更新检查地址）、`DEEPFIN_DISABLE_UPDATE_CHECK=1`（关闭启动/定时调度；端点仍可用）。`tests/helpers.mjs` 的 `startTestApp` 默认注入 `DEEPFIN_DISABLE_UPDATE_CHECK:'1'`，避免测试访问外网；需要测启动自动检查的用例显式传 `'0'`。
+
+### 12.4 测试与冒烟
+
+- `npm.cmd test` 全量：**55（M1）+ 13（tests/creation.test.mjs）+ 11（tests/projects-api.test.mjs）= 79 个用例**（node:test，单并发）。`tests/helpers.mjs` 新增 `createCreativeMockHandler({state})`（同时处理创作 04~09/圣经更新/对话/口吻/画图 与口味 01~03 兜底；state 计数：outlineCalls/chapterCalls/editCalls/editOps/consistencyCalls/consistencyMode/personaCalls/characterExtractCalls/bibleUpdateCalls/chatReplyCalls/imageCalls/imageSizes/imageRejectSizes/imageFail 及 lastChapterPrompts/lastEditPrompts/lastPersonaPrompts）与 `countChatCalls`。
+  - 注意：mock 的创作提示词识别依赖 system 特征串（如「你是一位小说策划」「你是一位小说写手」「你是一位小说审校」「你负责把一段 AI 回复」「创作对话助手」等）；改系统提示词首句时要同步 mock。
+  - 慢速自动连写用例：在测试里给 mock 上游包一层，对「写手」提示词 `sleep(220)`，以稳定触发 pause / cancel（详见 `tests/projects-api.test.mjs`）。
+- `node tests/creation.test.mjs` / `node tests/projects-api.test.mjs` 可单独跑；新增用例后更新 `structure/tests/*.md` 与 `structures.md` 计数。
+- 真实冒烟：`npm.cmd run smoke:creative`（`node tests/smoke/real-creative.mjs`，不进 `npm test`）。固定约 7 次 DeepSeek（04/05/续写/润色/06/圣经更新/07 可选项）+ 1 张 Z-Image-Turbo（约 ¥0.1）+ 可选 embedding（免费）；结果写 `tests/smoke/last-creative-result.json`（gitignore）与 `tests/smoke/last-creative-image.<ext>`（gitignore）。失败时看结果文件 `steps[].error {code,message}`；`MODEL_BAD_RESPONSE` 空内容优先检查 max_tokens 是否被思考耗尽。
+- 回归提示：M1 的旧用例与 mock 保持兼容（persona 开关默认关闭 → 不新增 LLM 调用；旧 pipeline mock 未覆盖口吻提示词时 wrap 捕获 400 降级为原文）。
+
+### 12.5 structure 文档同步
+
+- 新增 20 份：`structure/creation/*.js.md`（13）、`structure/update/updateChecker.js.md`、`structure/storage/projectStore.js.md`、`structure/api/routes.projects.js.md`、`structure/api/routes.creation.js.md`、`structure/tests/creation.test.mjs.md`、`structure/tests/projects-api.test.mjs.md`、`structure/tests/smoke-real-creative.md`；修改文件同步更新：`config/defaults.js.md`、`config/settings.js.md`、`core/errors.js.md`、`core/tasks.js.md`、`taste/analyzer.js.md`、`taste/globalTaste.js.md`、`app/app.js.md`、`api/routes.js.md`、`tests/helpers.mjs.md`、`root/gitignore.md`、`root/package.json.md`。`structures.md` 共 91 份索引。
+- 映射：`src/creation/*.js` → `structure/creation/`；`src/update/*.js` → `structure/update/`（已写入 docs/STRUCTURE_GUIDE.md）。
+
+### 12.6 提交前检查（里程碑 2 增补）
+
+- [ ] `npm.cmd test` 全绿（79 个用例）。
+- [ ] `node tests/smoke/real-creative.mjs` 通过（或如实记录失败原因与影响）；`last-creative-*` 仍在 gitignore。
+- [ ] 真实启动 `node server.js`：`/api/v1/personas`、`/api/v1/projects`、`/api/v1/update/check` 可达；确认只监听 127.0.0.1，退出后无残留 node 进程。
+- [ ] `git status` 不包含 `.env.local`、`data/`、`tests/.tmp/`、`tests/smoke/last-*`；不在任何文件里出现密钥原文（文档中只出现 <token> / <id> 占位）。
+- [ ] `structure/` 新文件与 `structures.md` 索引已更新；不添加 git 远端、不推送。

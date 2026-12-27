@@ -40,3 +40,10 @@ cloneSettings(DEFAULT_SETTINGS).theme // 'light'
 
 ## 限制 / 备注
 `autoUpdateCheck` 只有默认值与设置校验，不触发任何网络行为（刻意为之，避免遥测/意外外联）。默认模型名来自 `.env.local` 的既有配置约定；改动默认值属于产品决策。
+
+## 里程碑 2 增补
+- 新增 `imageModel.characterSize: '1024x1536'`（人物立绘默认尺寸，被上游 400 拒绝时自动尝试其它尺寸）。
+- 新增 `personaReport: { enabled: false, personaId: 'default' }` 与 `personaChat: { enabled: false, personaId: 'default' }` 两个独立口吻开关（报告口吻 / 对话口吻）。
+- 新增 `creation: { autoStoryBible: true, autoConsistency: true }`（仅控制全自动连写每章写后的自动步骤）。
+- `security.maxImageBytes: 8 * 1024 * 1024`（形象图上传/生成落盘上限）。
+- 其余默认项不变；设置合并顺序仍为 defaults ← env ← data/settings.json。

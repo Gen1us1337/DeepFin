@@ -1,0 +1,37 @@
+# src/creation/chapterService.js
+
+## 职责
+章节正文的生成与编辑：05 整章生成（generate）、08 续写/重写/扩写/润色（作为 generate 的 action）、手动保存（PUT）、版本列表/读取/恢复；所有改正文操作新建版本（每章最多保留 200 版）；正文变化清空 `chapter.consistency`；锁 `chapter:<projectId>:<chapterId>` 串行；自动连写进行中拒绝手动写操作（409 `AUTO_WRITE_IN_PROGRESS`，internal 除外）。
+
+## 导出与签名
+- `parseLengthHint(text) -> number|null`：从「扩写到 800 字」「续写 600 字」等解析 50..20000 的目标字数。
+- `class ChapterService`
+  - `constructor({store, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger?, now?})`。
+  - `assertNoAutoWrite(projectId, {internal=false})`：读 autowrite.json，active 且非 internal → 409 `AUTO_WRITE_IN_PROGRESS`（details.taskId/currentChapterId）。
+  - `listChapters(projectId) -> {total, items}`（摘要：id/index/volumeTitle/title/goal/status/wordCount/targetWords/hasContent/currentVersionId/consistencyOk/updatedAt，无正文）；`getChapter(projectId, chapterId) -> chapter`。
+  - `generate({projectId, chapterId, instructions='', action='generate', internal=false, signal}) -> {chapter, version, action, warnings, meta, model}`：校验 action∈generate|continue|rewrite|expand|polish、instructions≤2000；`outlineService.assertCanWrite`；`generate` 或空章的 `continue` → 05（chat temp 0.85、`maxTokens=clamp(targetWords×2+1200,2000,8192)`、retries 1、timeout 240s）；其它空章 → 400；编辑走 08（continue 只输出新增部分由代码拼接为「原文 + 两换行 + 新增」；rewrite/expand/polish 输出整章清洗；润色字数>1.35× 或重写<0.4× 给 warnings；扩写目标取 parseLengthHint 否则约 1.5×）。`_commit` 写章节（status draft、wordCount、currentVersionId、consistency=null、generatedAt）并追加版本；返回实际 action（continue 遇空章 → 'generate'）。
+  - `saveManual({projectId, chapterId, patch:{content?,title?,status?}}) -> {chapter, version|null}`：正文变化才建版本（action `save`）；status 可改 `pending|draft|done`（有正文不能改回 pending）；标题同步 outline；无实际变化 version=null；空正文/未知字段 → 400。
+  - `listVersions(projectId, chapterId) -> {chapterId, currentVersionId, total, items}`（元数据 + preview≤80 + isCurrent）。
+  - `getVersion(projectId, chapterId, versionId) -> version`（404 `VERSION_NOT_FOUND`）。
+  - `restoreVersion({projectId, chapterId, versionId}) -> {chapter, version}`：把目标版本内容作为新版本（action `restore`、`restoredFrom`），不丢历史。
+- 版本结构：`{versionId:'v_...', chapterId, createdAt, action:'generate|continue|rewrite|expand|polish|save|restore', instructions, content, wordCount, model, parentVersionId, restoredFrom?, meta?}`。
+
+## 调用方式 / 参数 / 返回
+路由：`PUT /projects/:id/chapters/:cid`、`POST .../chapters/:cid/generate`、版本 `GET .../versions`、`GET .../versions/:vid`、`POST .../versions/:vid/restore`；`ChatService` 写/改时调用 `generate`；`AutoWriteService` 以 `internal:true, signal` 调用 `generate`。
+
+## 依赖
+`../core/errors.js`、`../core/ids.js`、`./prompts.js`、`./validate.js`、`./context.js`、`../storage/projectStore.js`、`outlineService`、`llm`、`settings`、`globalTaste`、`bookStore`、`exampleSearch`、`lock`。
+
+## 数据流
+章节 + 大纲 + 圣经 + 前情 + 口味 + 例句 + 原书素材 → 05/08 提示词 → LLM → 清洗 → `chapters.json` + `versions/<cid>.json`。
+注意：`_commit` 先 `mutateChapters`（project 锁）再 `appendVersion`（project 锁），顺序获取不嵌套，避免死锁。
+
+## 示例
+```js
+const r = await chapterService.generate({ projectId: pid, chapterId: cid, action:'expand', instructions:'扩写到 800 字' });
+// r.action='expand', r.version.content 为整章全文, r.chapter.wordCount 已更新
+```
+测试：`tests/creation.test.mjs`（parseLengthHint）、`tests/projects-api.test.mjs`（生成/08 操作/版本/恢复/手动保存/互斥）。
+
+## 里程碑 2 真实冒烟修复
+- 05 生成 `max_tokens = clamp(targetWords×3+2000, 4096, 8192)`、08 各操作 `×3+1500`（保底 4096），仍保持思考模式：修复真实 deepseek-flash 因 reasoning 占预算导致章节只写一半（曾目标 1000 字仅 581 字；调大后 1049 字）。

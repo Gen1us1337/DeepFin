@@ -48,3 +48,8 @@ g.summary; g.sample; g.books; g.userSupplement; g.diversity_note;
 - `seedSample` 在已有真实画像时不覆盖（返回 false）；但若用户删除/清空 global.json，示例画像可能再次写入。
 - 全局补充说明没有独立文件：无画像时 `getView().userSupplement` 仍可用；`emptyGlobal` 的 `updatedAt/generatedAt` 为 null。
 - `GLOBAL_SYSTEM` 规则要求“样本不足时在总结里加说明”；代码在 `sample_size_note` 中保底追加“（样本较少，结论待更多书确认）”，并保底 `diversity_note` 含“默认偏好/硬性限制”字样。
+
+## 里程碑 2 增补
+- 构造函数新增可选 `personaService`（app.js 注入）。
+- `update()` 在 `sanitizeGlobalProfile` 之后、组装 `next` 之前：`wrap({switchKey:'report', content: clean.summary, maxTokens:600, taskLabel:'我的口味报告'})`；applied 时保存 `summaryOriginal` 并把 `clean.summary` 替换为包装结果（≤300 字）；`next.personaReport` 记录 `{applied, personaId, personaName, fallbackToDefault?, error?}`。
+- 结构化数组（style_prefs/plot_type_prefs/content_prefs/avoids）、置信度、来源书、sample 逻辑不变；`seedSample` 不触发口吻包装（示例数据保持原样）。

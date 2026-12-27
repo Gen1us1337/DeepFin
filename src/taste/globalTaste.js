@@ -80,12 +80,13 @@ export class GlobalTasteService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ filePath, lock, settings, llm, bookStore, logger, now = () => new Date() }) {
+  constructor({ filePath, lock, settings, llm, bookStore, personaService = null, logger, now = () => new Date() }) {
     this.filePath = filePath;
     this.lock = lock;
     this.settings = settings;
     this.llm = llm;
     this.bookStore = bookStore;
+    this.personaService = personaService;
     this.logger = logger;
     this.now = now;
     this._data = null;
@@ -219,6 +220,24 @@ export class GlobalTasteService {
       });
       onProgress?.({ percent: 90, stage: 'global_saving', message: '保存「我的口味」画像…' });
       const { global: clean, warnings, degraded } = sanitizeGlobalProfile(res.data, { bookCount: reports.length });
+      // 报告口吻：只包装 summary（说明性文字），结构化偏好数组/置信度/来源书保持不变
+      let personaReport = null;
+      if (this.personaService) {
+        try {
+          const wrapped = await this.personaService.wrap({ switchKey: 'report', content: clean.summary, maxTokens: 600, taskLabel: '我的口味报告' });
+          if (wrapped.applied) {
+            clean.summaryOriginal = clean.summary;
+            clean.summary = String(wrapped.content).replace(/\s+/g, ' ').trim().slice(0, 300) || clean.summary;
+          }
+          personaReport = {
+            applied: Boolean(wrapped.applied), personaId: wrapped.personaId || null, personaName: wrapped.personaName || null,
+            ...(wrapped.fallbackToDefault ? { fallbackToDefault: true } : {}), ...(wrapped.error ? { error: wrapped.error } : {}),
+          };
+        } catch (err) {
+          this.logger?.warn?.('我的口味报告口吻包装异常，保持原文', { message: err?.message });
+          personaReport = { applied: false, error: { code: err?.code || 'PERSONA_FAILED', message: String(err?.message || err) } };
+        }
+      }
       const ts = this.now().toISOString();
       const next = {
         ...emptyGlobal(),
@@ -236,6 +255,7 @@ export class GlobalTasteService {
         userSupplement: supplementText,
         supplementUpdatedAt: this._data.supplementUpdatedAt || null,
         user_supplement_applied: Boolean(supplementText.trim()),
+        personaReport,
         model: res.model || cfg.model || null,
         sample: false,
         warnings: [

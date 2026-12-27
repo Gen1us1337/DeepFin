@@ -28,3 +28,7 @@ npm test
 npm start
 npm run smoke:real
 ```
+
+## 里程碑 2 增补
+- `description` 更新为里程碑 2 范围；新增脚本 `"smoke:creative": "node tests/smoke/real-creative.mjs"`（真实创作引擎冒烟，不进 `npm test`）。
+- `scripts` 现有：`start`、`test`（`node --test --test-concurrency=1`）、`smoke:real`、`smoke:creative`、`build:market`；仍为零依赖、`type:module`、Node ≥20、版本 0.1.0。

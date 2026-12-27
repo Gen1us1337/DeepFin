@@ -67,6 +67,7 @@ export class TaskManager {
     const payload = { taskId: task.id, taskType: task.type, status: task.status, progress: task.progress, stage: task.stage, message: task.message, ...extra };
     this.hub?.publish(`task:${task.id}`, type, payload);
     if (task.meta?.bookId) this.hub?.publish(`book:${task.meta.bookId}`, type, payload);
+    if (task.meta?.projectId) this.hub?.publish(`project:${task.meta.projectId}`, type, payload);
     if (type !== 'progress' || task.meta?.broadcastProgress !== false) this.hub?.publish('global', type, payload);
   }
 
@@ -179,11 +180,12 @@ export class TaskManager {
     return this._tasks.get(id) ?? null;
   }
 
-  list({ type, status, bookId, limit = 50, offset = 0 } = {}) {
+  list({ type, status, bookId, projectId, limit = 50, offset = 0 } = {}) {
     let items = [...this._tasks.values()];
     if (type) items = items.filter((t) => t.type === type);
     if (status) items = items.filter((t) => t.status === status);
     if (bookId) items = items.filter((t) => t.meta?.bookId === bookId);
+    if (projectId) items = items.filter((t) => t.meta?.projectId === projectId);
     items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     return { total: items.length, items: items.slice(offset, offset + limit) };
   }
@@ -192,6 +194,14 @@ export class TaskManager {
   activeForBook(bookId) {
     for (const task of this._tasks.values()) {
       if (task.meta?.bookId === bookId && !TERMINAL.has(task.status)) return task;
+    }
+    return null;
+  }
+
+  /** 某个作品当前正在运行的指定类型任务（不传 type 则任意类型）。 */
+  activeForProject(projectId, type = null) {
+    for (const task of this._tasks.values()) {
+      if (task.meta?.projectId === projectId && !TERMINAL.has(task.status) && (!type || task.type === type)) return task;
     }
     return null;
   }

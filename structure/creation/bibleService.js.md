@@ -1,0 +1,36 @@
+# src/creation/bibleService.js
+
+## 职责
+故事圣经（`story-bible.json`）与滚动摘要（`summary.json`）：由 04 大纲初始化、手动 PUT 编辑、依据最新章节自动增量更新（一次 LLM 调用，配套 JSON 提示词）、章节摘要 upsert 与本地摘要兜底。合并时保留人物图片/历史/已有状态与旧历史。
+
+## 导出与签名
+- `normalizeCharacter(raw, base=null, nowIso) -> character`：字段 `{id,name,role,identity,appearance[],traits[],motivation,flaw,speechTics,arc,relations[{with,relation}],appearIn[],source,short,detailed,currentState,plotFunction,image,imageHistory[],createdAt,updatedAt}`；缺省自动派生 short/detailed/plotFunction；name 必填否则 400。
+- `buildBibleFromOutline({projectId, outline, existingBible?, nowIso?}) -> bible`：storyCore/mainPlot 覆盖；人物来自大纲（同 id 保留图片/历史）；按章节标题/目标/事件推断 `appearIn '第 N 章'`；world 保留旧 entries；foreshadowing 初始化为 `planned`；history 追加 `outline_generate`；revision+1。
+- `mergeBibleUpdate(bible, update, {chapter, source='auto_update', nowIso}) -> {bible, changes}`：人物按 name 存在则更新 currentState/plotFunction/detailed/合并 appearance/traits/relations/appearIn，否则新增 `source:'written'`；timeline 按 event+chapter 去重；foreshadowing 按内容（去空白/包含）匹配更新状态与回收章或新增；worldEntries 按 title upsert 到 `world.entries`；history 保留最近 50 条。
+- `upsertChapterSummary(summary, {chapter, chapterSummary, endingState}) -> summary`：按 chapterId upsert，排序，`bookSummary` = 最近 6 章摘要拼接（≤1500 字）。
+- `localSummaryFromChapter(chapter) -> {chapterSummary, endingState}`：取正文开头 140 字 + 结尾 110 字（无正文返回空串）。
+- `class BibleService`
+  - `constructor({store, llm, settings, lock, logger?, now?})`。
+  - `getBible(projectId)`。
+  - `buildFromOutline(projectId, outline, existingBible)`：保存圣经（OutlineService 调用）。
+  - `updateManual(projectId, patch) -> bible`：允许 `storyCore/mainPlot/characters/world/timeline/foreshadowing`；人物按 id/name 保留旧记录（图片/历史）；追加 history `source:'manual'`；未知/空 patch → 400。
+  - `updateFromChapter(projectId, {chapterId?, signal?, source='auto_update'}) -> {storyBible, changes, summary, chapterId, chapterNumber, chapterSummary, endingState, warnings, model}`：锁 `bible:<projectId>`；缺省选最新有正文章节；无正文 → 400；`chatJson(temperature 0.2, maxTokens 3000, retries 1, signal)` → `sanitizeBibleUpdate` → 重新读取并 `store.mutateBible` 合并 + `mutateSummary` upsert。
+
+## 调用方式 / 参数 / 返回
+由 `routes.creation.js`（GET/PUT story-bible、POST story-bible/update）、`outlineService`（buildFromOutline）、`autoWriteService`（每章自动更新，失败时调用 `localSummaryFromChapter + upsertChapterSummary` 兜底）调用。
+
+## 依赖
+`../core/errors.js`、`../core/ids.js`、`./prompts.js`（`buildBibleUpdateMessages`）、`./context.js`（`buildRecap/formatStoryBibleText`）、`./validate.js`（`sanitizeBibleUpdate/toText/toStrArray/stripWhitespace`）、`../storage/projectStore.js`、`llm`、`settings`、`lock`。
+
+## 数据流
+大纲 / 手动 PATCH → mutateBible；自动更新：章节正文 + 圣经紧凑文本 + 前情 → LLM JSON → sanitize → merge → save；摘要 upsert → saveSummary。
+
+## 示例
+```js
+const r = await bibleService.updateFromChapter(pid, { source:'manual_update' });
+// r.changes = [{ type:'character_updated', target:'林晚', detail:'…' }, …]
+```
+测试：`tests/creation.test.mjs`（合并/去重/初始化）、`tests/projects-api.test.mjs`（更新/手动 PUT/自动连写后摘要）。
+
+## 里程碑 2 真实冒烟修复
+- `updateFromChapter` 的 `chatJson` 传 `thinking: false`、maxTokens 8192（结构化增量提取无需长思考，提速并防 reasoning 耗尽预算）。

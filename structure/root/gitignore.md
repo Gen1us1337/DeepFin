@@ -19,3 +19,7 @@ git；与 `docs/DEVELOPMENT.md` §1/§10、`docs/STRUCTURE_GUIDE.md` 的豁免�
 ```powershell
 git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tmp'
 ```
+
+## 里程碑 2 增补
+- 新增忽略规则：`tests/smoke/last-creative-result.json`、`tests/smoke/last-creative-image.*`（真实创作冒烟产物；与 `tests/.tmp/`、`tests/smoke/last-smoke-result.json` 一样不入库）。
+- `.env.local`、`data/`、`node_modules/` 等原有规则不变；真实密钥与用户数据始终不提交。

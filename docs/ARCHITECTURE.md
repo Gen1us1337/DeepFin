@@ -280,3 +280,88 @@ updating_global（90%→98%，可选）：
 - 第二次冒烟在 01 分块阶段失败（单块两次尝试均未产出有效结果，`ANALYSIS_FAILED`）。排查：`deepseek-flash` 在该 schema 下输出约 4400 completion tokens，`max_tokens=6000` 有截断 JSON 的风险，截断后 JSON 无法解析；同时模型输出详略波动较大。修复：01/02 的 `max_tokens` 提到 8192、03 提到 6000，schema 提示限制每层 1~5/3~6 条、单条结论 ≤50/60 字、引文 1~2 条。之后真实冒烟通过（10/10 步，约 6 次上游请求，耗时约 30s；01 单块一次通过，37 条引文全部通过校验；02 产出 6+5+5+3 条四层结论与 4 个情节类型；03 全局画像成功；31 条例句全部生成 1024 维向量，hybrid 检索 Top1 为「克制留白」）。
 - 真实模型偶有把说话人写错（如把“他说”写成“她说”）的引文：引文子串校验会把它丢弃并触发重试；仍失败则标注 degraded，不编造证据。
 - 测试方面：mock 上游不能替代真实接口验证；`npm run smoke:real` 的结果保存在 `tests/smoke/last-smoke-result.json`（已 gitignore）。
+
+## 16. 里程碑 2：创作引擎 / 人物图鉴与生图 / 人设口吻 / 自动更新检查
+
+### 16.1 模块与装配（src/app.js）
+
+- 新增创作模块（`src/creation/`）：`prompts.js`（04~09 + 配套提示词与消息构建）、`validate.js`（模型输出清洗）、`context.js`（口味/圣经/前情/人物/伏笔/例句/原书素材装配）、`projectService.js`、`bibleService.js`、`outlineService.js`、`chapterService.js`、`consistencyService.js`、`chatService.js`、`characterService.js`、`autoWriteService.js`、`personaStore.js`、`personaService.js`。
+- 新增存储：`src/storage/projectStore.js`（`data/projects/<id>/`）；更新检查：`src/update/updateChecker.js`（`data/update-state.json`）。
+- 路由：`src/api/routes.projects.js`（作品/大纲/章节/对话/自动连写/导出/媒体）、`src/api/routes.creation.js`（故事圣经/人物/人设/更新检查），由 `routes.js` 的 `registerRoutes` 注册。
+- `createApp` 装配顺序：settings → lock/hub/tasks → formats/plugins/market → bookStore → llm/embedding/image → personaStore/personaService → examples/globalTaste/exampleSearch/analyzer/demo（analyzer、globalTaste 注入 personaService）→ projectStore → projectService → bibleService → outlineService → chapterService → consistencyService → chatService → characterService → autoWriteService → updateChecker（非阻塞定时）→ 路由。`close()` 同步停止 updateChecker。
+- 鉴权：Token 开启时，`?token=` 仅对 GET 的 SSE（`/events`、`/tasks/:id/events`）与受控媒体（`/projects/:id/media/:file`）放行；其余需要 Bearer。
+
+### 16.2 项目数据布局与并发
+
+`data/projects/<projectId>/`：`project.json`、`outline.json`、`story-bible.json`、`chapters.json`、`summary.json`、`messages.json`、`autowrite.json`、`versions/<chapterId>.json`（≤200 版）、`images/<file>`（png/jpg/jpeg/webp 白名单）；全局 `data/personas.json`、`data/update-state.json`。写操作全部原子写（临时文件 + rename）。
+
+锁 key（`KeyedLock` 不可重入，顺序获取，禁止嵌套同 key）：
+- `project:<projectId>`：ProjectStore 的一切写操作；
+- `outline:<projectId>`：大纲生成任务的创建/互斥检查；
+- `chapter:<projectId>:<chapterId>`：单章生成/编辑/保存/恢复；
+- `characters:<projectId>`：人物图鉴提取；
+- `bible:<projectId>`：故事圣经 LLM 更新；
+- `autowrite:<projectId>`：自动连写 start/pause/resume/cancel/getState 的状态检查与状态转换（控制表内存对象另存每作品）；
+- `personas`：人设文件写入；`taste:rebuild` / `analysis:<bookId>` 等沿用里程碑 1。
+- 死锁规避示例：`ChapterService._commit` 先 `store.mutateChapters`（project 锁内改章节）完成后再 `store.appendVersion`（再次获取 project 锁，顺序而非嵌套）；`AutoWriteService` 在持有 `autowrite:<id>` 锁时用内部 `_buildState` 而不是 `getState`。
+
+### 16.3 上下文装配优先级（05 章节生成）
+
+按提示词顺序固定：① 用户当前要求（instructions / 对话消息，最高）→ ② 本章大纲（目标/关键事件/钩子/预计字数）→ ③ 故事圣经相关条目（出场上舞台人物卡 ≤5 人、相关伏笔、世界观规则、圣经紧凑文本）→ ④ 前情滚动摘要（`summary.bookSummary` + 最近 3 章摘要 + 上一章结尾约 800 字；构建时取章节 index 之前的）→ ⑤ 口味档案（按 `profileIds` 顺序 + 权重，≤6000 字；'global' 为全局「我的口味」，其余为单书档案；示例档案标「示例」）→ ⑥ 检索例句（`ExampleSearch.search mode:'auto' limit 2~4`，按章节标题/目标/事件/用户要求查询；失败回退 local→空；含示例档案时 includeSample=true）→ ⑦ 通用写作准则（系统提示词）。同人模式额外注入原书身份/总体口味 + 按查询 BM25 检索的原书段落组（≤1700 字）；原创模式只注入口味情节类型的风格参照（04）或不注入原书（05）。08 编辑沿用圣经/前情/口味/原书素材 + 操作边界（续写只输出新增部分；重写保持情节点；扩写不改情节只加细节；润色不改情节与信息量）。06 自检注入正文（≤12000 字）、本章大纲、圣经（≤5200 字）、前情、口味。真实模型下这些文本块均有字符上限，避免上下文溢出。
+
+### 16.4 大纲与故事圣经数据流
+
+- `OutlineService.startGenerate`（任务 `outline_generate`）→ 04 提示词 → `chatJson`（maxTokens 8192）→ `sanitizeOutline`（无效 JSON/结构缺失 → 重试 1 次）→ 生成卷/章节 id 与全局 index → 替换 `chapters.json`、清理被移除章节版本文件、保存 `outline.json`（collab: confirmedAt=null；auto: 自动确认）、`bibleService.buildFromOutline`（保留旧图片/历史；由大纲标题/目标/事件推断人物 appearIn）、重置 `summary.json`、project.status→writing。任务事件带 meta.projectId → `project:<id>` 频道。
+- `PUT outline`：volumes 校验（1..20 卷、每卷≥1 章、总章≤100），保留同 id 章节正文/版本，否则新建；collab 编辑后必须重新确认；storyCore/mainPlot/foreshadowing 同步到 story-bible 并写 history `outline_edit`。`POST outline/confirm` 写 confirmedAt。`assertCanWrite` 是章节生成与自动连写的唯一入口校验（无大纲 404、collab 未确认 409）。
+- 故事圣经结构：storyCore/mainPlot / characters（含 appearance/traits/relations/appearIn/currentState/plotFunction/short/detailed/image/imageHistory）/ world（规则/力量体系/地点/禁忌/entries）/ timeline / foreshadowing（planned→planted→advanced→resolved）/ history（≤50）。`updateFromChapter`（`bible:<pid>` 锁）：一次 LLM 调用同时产出章节摘要 + endingState + 人物增量 + 时间线 + 伏笔 + 世界观条目，`sanitizeBibleUpdate` 清洗后 `mergeBibleUpdate` 合并（人物按 name upsert；timeline 按 event+chapter 去重；foreshadowing 按内容匹配；world.entries 按 title upsert），`upsertChapterSummary` 更新 `summary.json`（chapterSummaries 按 chapterId upsert；bookSummary = 最近 6 章摘要拼接）。`PUT story-bible` 手动编辑保留旧记录 id/图片/历史，history source 'manual'。
+
+### 16.5 章节、版本与对话式创作
+
+- 05 生成：`targetWords = chapter.targetWords || project.chapterLength`；`max_tokens = clamp(targetWords×3+2000, 4096, 8192)`、temperature 0.85、timeout 240s、retries 1；`normalizeChapterContent` 去代码围栏/首行章标题/末尾「本章完」。08 编辑：continue 输出新增部分后由代码拼接（旧全文 + 空行 + 新增）；rewrite/expand/polish 输出整章；扩写目标取 instructions 中「N 字」否则约 1.5×；润色 >1.35× 或重写 <0.4× 给 warnings。所有落盘经 `_commit`：章节 content/wordCount/status='draft'/currentVersionId/consistency=null/generatedAt/updatedAt + 新版本（`v_…`，parentVersionId=上一版）→ `appendVersion`；版本上限 200。`restoreVersion` 把旧版本内容作为新版本（action restore, restoredFrom）不丢历史。手动 PUT 仅在正文变化时建版本（action save）。
+- 对话式创作：`detectIntent` 规则（写下一章/续写/重写/扩写/润色/问句-问候-评价→reply/其余仅含明确编辑动词才 edit_custom）；`auto` 使用该识别；`custom` 强制按自定义要求写/改；默认选章规则见 API 文档；写/改调用 ChapterService（有锁），纯咨询调用 `CHAT_REPLY_SYSTEM`（最近 8 条消息 + 圣经/前情/口味 + 当前章大纲）；回复由本地模板或 LLM 生成，再按 personaChat 包装；草稿正文不经过口吻；每次成功追加 user+assistant 两条消息。
+- 一致性自检：06 提示词 → chatJson（maxTokens 8192、temp 0.1）→ `sanitizeConsistency`（ok = 无阻断且无需改；仅建议仍 ok:true；quote 去空白子串校验 quoteVerified）；保存 chapter.consistency，不改正文；正文变动清空旧结果。
+
+### 16.6 全自动连写状态机
+
+- 状态持久化：`autowrite.json`（active/paused/cancelling/taskId/fromChapterId/currentChapterId/pending/written/skipped/result/warnings/lastError/interrupted）；内存控制表 `_controls: Map<projectId,{paused,cancelled,wake,abort,taskId}>`。
+- `start`（锁 `autowrite:<pid>` + 任务 `auto_write`）：校验配置/大纲确认/无活动任务 → pending = 从 fromChapterId 起无正文章节 → 先写 active 状态 → 建任务 → 回填 taskId。`_run` 逐章：重新读章节并跳过已有正文（幂等）→ 生成（internal:true，signal；AbortController 保存在 control.abort）→ 自动一致性自检（若 `creation.autoConsistency`）→ 自动故事圣经/摘要更新（若 `creation.autoStoryBible`；失败/关闭时本地摘要兜底）→ 下一章。阶段：`auto_write|generating|consistency|bible_update|paused|finishing`；进度 `3 + round(92×(i+frac)/total)`，结束前 99；完成写回 active=false、result、completedAt。异常写 lastError 并抛给 TaskManager（failed）。finally 清理控制表。
+- `pause`：置 paused 并写 autowrite.json；循环在下一章开始前 `_waitIfPaused`（阶段 paused，等待 resume/cancel 唤醒）；当前章及其写后步骤会完成。`resume`：清 paused 并唤醒。`cancel`：cancelled=true、abort 当前请求、唤醒等待；被 abort 的章节不落盘；任务以 `completed` + `result.cancelled=true` 结束。
+- 陈旧状态收敛（`_reconcileLocked`）：state.active 但无控制对象且任务非 queued/running（如进程重启）→ active=false、interrupted=true、lastError TASK_INTERRUPTED（已写章节保留，重新 start 自动跳过）。
+- 互斥：路由 `assertNoActiveTask`（PATCH/DELETE 项目、PUT outline、PUT/POST story-bible、characters/extract）抛 409 `AUTO_WRITE_IN_PROGRESS`（auto_write）或 `PROJECT_BUSY`（其它任务）；ChapterService.assertNoAutoWrite（generate/saveManual/restoreVersion，internal 除外）与 ChatService 写改类路径抛 409；只读与 chat 纯回复不拦截。
+
+### 16.7 人物图鉴与形象图
+
+- 07 提取：输入大纲摘要 + 圣经紧凑文本 + 最近 2 章已写正文（≤6000 字）；`chatJson`（maxTokens 8192、temp 0.25）→ sanitizeCharacterExtract → 合并（新人物追加；旧人物非空字段更新、数组合并去重、关系按 with 合并、保留图片/当前状态/已有详述/短介），suggestions 仅返回不自动应用；history source `characters_extract`。
+- 形象图生成：本地确定性 `buildCharacterImagePrompt`（人物卡 + 作品题材 + 立绘质量词 + 用户补充，不调用 LLM）→ ImageAdapter（temp `data/images/`、X-Enable-Watermark: 0、主模型失败用 fallbackModel 重试一次）→ 尺寸链（默认 imageModel.characterSize=1024x1536 → 1024x1536 → 1024x1024 → 768x1024 → 512x512；仅 `MODEL_BAD_REQUEST` 换下一尺寸）→ 读取临时文件 → `store.writeImage` 写入 `data/projects/<id>/images/char_<cid>_<ts36>_<hex>.<ext>` → 删临时文件 → 更新 `character.image`（最新）、`imageHistory`（保留 20 条）、history `image_generate`。未配置画图 → 400 `IMAGE_MODEL_NOT_CONFIGURED`（不发起请求）。
+- 上传：multipart（字段 file）或裸字节；上限 `security.maxImageBytes`（默认 8MB；multipart 多留 1MB 边界开销）；`sniffImageMime` 按魔数只接受 PNG/JPEG/WEBP；否则 400 IMAGE_INVALID；过大 413 PAYLOAD_TOO_LARGE；写入 images/ 并保留历史。
+- 受控媒体：`GET /api/v1/projects/:id/media/:file` 使用 `ProjectStore.resolveImagePath`（文件名白名单 + 扩展名白名单 + 解析后必须位于 images/ 内）；非法/不存在 404；Cache-Control private, max-age=300；Token 开启时允许 ?token=。
+- 详情里 appearances 由正文中人物姓名首次出现位置生成摘录（最多 12 条）；人物卡只给摘要字段，不返回详述全文/图片历史（详述走 detail）。
+
+### 16.8 人设口吻
+
+- `PersonaStore`（data/personas.json，锁 `personas`）：内置 `default`「默认编辑」始终存在且在首位、不可改删（400 PERSONA_BUILTIN）；自定义人设三字段（name≤40 / voiceDescription≤500 / exampleTone≤300）非空、id `p_…`、builtin:false；写操作整体原子写。
+- `PersonaService.wrap`：解析开关（settings.personaReport/personaChat）→ 开关关闭：零 LLM 调用、原样返回；所配人设不存在时回落 default 并标 fallbackToDefault；开启：`buildPersonaMessages`（09：只换口吻、事实/长度/信息量不变）→ `llm.chat(temp 0.4, maxTokens 4096~8192, retries 1)` → `cleanPersonaOutput`；失败/空返回原文 + `applied:false` + `error`。调用点：BookAnalyzer（profile.overall，保留 overallOriginal）、GlobalTasteService.update（summary，保留 summaryOriginal）、ChatService（只包 reply，每次对话一次；草稿正文不经过）；自动连写不调用。`fallbackAfterDelete` 把仍指向被删人设的开关 personaId 改为 'default'（经 settings.update 持久化，开关 enabled 不变）。
+- 设置：`personaReport/personaChat {enabled:boolean, personaId:'default'|p_…(1..64) }`；`settings.getPublic` 照常返回非密钥字段。
+
+### 16.9 自动更新检查
+
+- `UpdateChecker`：默认 URL `https://api.github.com/repos/Gen1us1337/DeepFin/releases/latest`（repo 尚不存在 → GitHub 404 → `no_release`）；请求头 User-Agent DeepFin/<version>、Accept application/vnd.github+json；AbortController 超时 8s；404→no_release；网络/超时→offline；其它非 2xx/坏 JSON/坏版本→error；成功→ok + 版本比较 hasUpdate。缓存 data/update-state.json；force=0 在 24h 内且非 disabled 时返回缓存；autoUpdateCheck=false 且 force!=1 → disabled 不联网；force=1 总联网。并发 check 复用 in-flight Promise。`startScheduler`：setInterval(24h, unref) + setImmediate 立即检查（cache 过期且开关开启才真正联网）；app 在 `env.DEEPFIN_DISABLE_UPDATE_CHECK !== '1'` 时启动调度，close() 停止；`DEEPFIN_UPDATE_RELEASES_URL` 覆盖地址（测试用）。只检查不下载/覆盖。
+
+### 16.10 里程碑 2 的真实接口发现与修复（记录）
+
+- **思考型模型的 token 预算**：首次真实创作冒烟中 06 一致性自检失败（502 MODEL_BAD_RESPONSE，content 为空）。`deepseek-flash` 会先输出 reasoning，`max_tokens` 同时覆盖思考与正文：3200 被思考耗尽导致 content 为空。修复：06/07/圣经更新/对话回复提到 8192、口吻包装保底 4096、05 公式提高到 `targetWords×3+2000`（保底 4096）、08 各操作 `×3+1500`（保底 4096）。后续经 thinking 修复后通过（见下条与 README 真实冒烟记录）。
+- 04 真实输出在 40s 左右（含思考），8192 预算下可完成 3 章大纲（人物 5、伏笔 5）；人物/大纲/章节名称由真实模型自由生成，清洗层只保证结构与长度。
+- 真实 05 在 4096 预算下第 1 章约 581 字（目标 1000 字，模型提前收束）；续写/润色在 8192 预算下完成且正常给出「整章合并」版本；字数偏离由 warnings 提示，不做硬性截断（已知限制）。
+- **关闭工具型调用的思考（thinking 参数）**：把 06 提到 8192 后第二次真实冒烟 06 仍在约 61s 后返回空 content（reasoning 再次耗尽预算）。直接探测 `.env.local` 的 `deepseek-flash`：请求体 `thinking:{type:'disabled'}` 被官方接口接受，`reasoning_tokens=0`、`reasoning_content` 为空、延迟下降；`enable_thinking:false`/`reasoning_effort` 无此效果；`max_tokens=16384` 亦被接受。修复：`LLMAdapter.chat` 新增可选 `thinking` 参数（`false` 时请求体带 `thinking:{type:'disabled'}`；默认不传保持原行为；若上游 400 提及 thinking 自动去掉重试一次）；06 自检、07 人物提取、故事圣经更新、对话纯回复、口吻包装传 `thinking:false` 并保留 4096~8192 预算；04/05/08 创作仍默认思考。第三次真实冒烟 13/13 步通过（116.4s）：04 大纲 36.2s（5 人物/5 伏笔）、05 第 1 章 1161 字（目标 1000，8.8s）、续写 2025 字、润色 1968 字、06 自检 6.0s（需改 2/建议 2，引文校验 2/4）、圣经更新 10.5s、07 提取 11.0s（6 人，建议 7）、画图 9.9s（HTTP 2 次：首次失败自动重试成功，最终 Z-Image-Turbo 1024x1536 PNG 1.78MB；估算 ¥0.1~0.2）、导出 2119 字符；DeepSeek 7 次 + embedding 3 次（免费）。真实自检结论会指出模型写作与大纲的偏差（本轮 2 条需改：结尾未落实“先寄出去”的决定、林晚拆钟过早），说明 06 提示词与引文校验按预期工作。
+- 真实画图：Z-Image-Turbo 1024x1536 结果与成本见真实冒烟结果（约 ¥0.1/张；若尺寸被拒自动换尺寸；400 被拒不产生图片）。图片先落临时目录再复制到项目 images/ 并删除临时文件。
+- 模拟测试中发现并修复：`inferAppearIn` 在未赋 index 的大纲章节上得到 NaN → 改用序号兜底并在 OutlineService 传入已编号 volumes；`context.js` 的 `strip` 误把 max 当文本导致口味档案显示成数字 → 修正；AutoWriteService 持锁调用 getState 的自死锁 → 改用 `_buildState`。这些均有自动化测试回归（`tests/creation.test.mjs`、`tests/projects-api.test.mjs`）。
+
+### 16.11 已知限制（里程碑 2）
+
+- 每一章的手动生成/对话改写不自动跑自检或更新圣经（需显式接口；只有自动连写按设置自动执行）。手动生成后滚动摘要可能滞后于最新正文（前情仍会带上一章结尾，故生成上下文可用）。
+- 中断恢复：进程重启后不会自动续跑自动连写（状态收敛为 interrupted，已写章节保留，需要用户再次 POST auto-write 续写）；任务进度通过 TaskManager 持久化。
+- 生成字数由模型控制，可能明显偏离目标字数（仅 warnings）；`deepseek-flash` 为思考型模型，响应较慢，长章节 max_tokens 上限 8192 可能不足 2500 字目标（会在 warnings/字数中反映）。
+- 示例口味（demo seed）被选为写作参考时会注入「示例数据」标记的偏好；不参与真实分析的聚合与注入（沿用里程碑 1 约定），但可用于创作演示/测试。
+- 图片上传只按文件头魔数与大小校验，不解码图片、不校验尺寸/完整性；没有删除图片 API（历史保留最近 20 张，旧文件仍在 images/）。
+- 模型输出 JSON 严格依赖提示词 schema hint；真实模型仍可能给出字段变体（清洗层已做 snake/camel 兼容与缺省补全），模型质量本身无法保证。
+- `personaReport` 开启后 `profile.overall`/`global.summary` 长度上限放宽到 300 字（原 60 字），结构化字段不变；书籍报告/前端展示需按文本渲染。

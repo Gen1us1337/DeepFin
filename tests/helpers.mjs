@@ -34,7 +34,9 @@ export async function makeTempDir(prefix = 'case') {
  */
 export async function startTestApp({ env = {}, dataDir, fetchImpl, rootDir = ROOT, publicDir } = {}) {
   const dir = dataDir || (await makeTempDir('app'));
-  const app = await createApp({ rootDir, dataDir: dir, publicDir, env, fetchImpl, logger: silentLogger });
+  // 默认关闭启动时的更新检查（避免测试访问外网）；需要测试时由用例显式传 DEEPFIN_DISABLE_UPDATE_CHECK:'0'
+  const mergedEnv = { DEEPFIN_DISABLE_UPDATE_CHECK: '1', ...env };
+  const app = await createApp({ rootDir, dataDir: dir, publicDir, env: mergedEnv, fetchImpl, logger: silentLogger });
   const info = await app.start({ port: 0 });
   const base = info.url;
 
@@ -474,4 +476,225 @@ export function createTasteMockHandler({ state = {} } = {}) {
     return { status: 400, body: { error: { message: 'mock: 无法识别的提示词类型' } } };
   };
   return { handler, state };
+}
+
+// ---------------------------------------------------------------------------
+// 里程碑 2：创作引擎 mock 上游（大纲 / 章节 / 编辑 / 自检 / 人物 / 口吻 / 圣经增量 / 对话 / 画图）
+// ---------------------------------------------------------------------------
+
+const MOCK_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
+
+function mockExtract(out) {
+  const m = /用户当前要求：([\s\S]*?)\n\n/.exec(out);
+  return m ? m[1].trim() : '';
+}
+
+/**
+ * 创作引擎 mock 处理器：与 createTasteMockHandler 相同接口，可被 startMockUpstream 使用。
+ * 通过系统提示词特征识别 04/05/08/06/07/09/圣经更新/对话回复/画图；不认识的 chat 提示词交给内部 taste mock 兜底
+ * （因此同一 mock 上游可同时跑口味分析与创作流程）。
+ * state 计数：outlineCalls / chapterCalls / editCalls / editOps / consistencyCalls / consistencyMode('ok'|'blocking'|'suggest'|'needs')
+ *             personaCalls / characterExtractCalls / bibleUpdateCalls / chatReplyCalls / imageCalls / imageSizes / imageRejectSizes / imageFail
+ */
+export function createCreativeMockHandler({ state = {} } = {}) {
+  Object.assign(state, {
+    outlineCalls: 0, chapterCalls: 0, editCalls: 0, editOps: [], consistencyCalls: 0,
+    personaCalls: 0, characterExtractCalls: 0, bibleUpdateCalls: 0, chatReplyCalls: 0,
+    imageCalls: 0, imageSizes: [], imageRejectSizes: state.imageRejectSizes || [], imageFail: false,
+  });
+  state.consistencyMode = state.consistencyMode || 'ok';
+  const taste = createTasteMockHandler({ state: {} });
+  state.tasteState = taste.state;
+  state.lastChapterPrompts = [];
+  state.lastEditPrompts = [];
+  state.lastPersonaPrompts = [];
+
+  const handler = async (rec) => {
+    if (rec.path === '/v1/embeddings') return taste.handler(rec);
+    if (rec.path === '/v1/models') {
+      return { status: 200, body: { object: 'list', data: [{ id: 'deepseek-flash', owned_by: 'deepseek' }, { id: 'deepseek-v4-pro', owned_by: 'deepseek' }, { id: 'image-main' }, { id: 'image-fallback' }] } };
+    }
+    if (rec.path === '/v1/images/generations') {
+      state.imageCalls++;
+      const size = rec.body?.image_size || '';
+      state.imageSizes.push(size);
+      if (state.imageFail) return { status: 500, body: { error: { message: 'mock image service down' } } };
+      if (state.imageRejectSizes.includes(size)) return { status: 400, body: { error: { message: `unsupported image_size: ${size}` } } };
+      return { status: 200, body: { model: rec.body?.model || 'image-main', data: [{ b64_json: MOCK_PNG_B64, seed: Number.isInteger(rec.body?.seed) ? rec.body.seed : 7 }] } };
+    }
+    if (rec.path !== '/v1/chat/completions') return { status: 404, body: { error: { message: 'not found' } } };
+    const messages = rec.body?.messages || [];
+    const sys = messages.find((m) => m.role === 'system')?.content || '';
+    const user = messages.find((m) => m.role === 'user')?.content || '';
+    const model = rec.body?.model || 'deepseek-flash';
+    const respondJson = (obj) => ({ status: 200, body: chatBody(JSON.stringify(obj), { model }) });
+
+    if (user.includes('请只回复两个字符：OK')) return { status: 200, body: chatBody('OK', { model }) };
+
+    // 04 大纲
+    if (sys.includes('你是一位小说策划')) {
+      state.outlineCalls++;
+      const m = /预计\s*(\d+)\s*章/.exec(user);
+      const n = Math.max(1, Math.min(6, Number(m?.[1]) || 3));
+      const titles = ['雾起旧钟', '半枚船票', '灯下回信', '渡口来人', '潮声再起', '归航'];
+      const chapters = Array.from({ length: n }, (_, i) => ({
+        chapter: i + 1, title: titles[i % titles.length],
+        goal: `第 ${i + 1} 章目标：让林晚面对一段被搁置的旧事`,
+        key_event: `林晚在旧邮局发现第 ${i + 1} 条关于周叙白的线索`,
+        end_hook: `章末：门外传来脚步声，旧钟忽然重新走动（第 ${i + 1} 章钩子）`,
+      }));
+      const data = {
+        story_core: { logline: '雾港邮局的女职员在停摆旧钟下等回一封迟到三年的信。', theme: '等待与克制地告别', hook: '旧钟重新走动的那一刻，半枚船票有了回应' },
+        characters: [
+          { name: '林晚', role: '主角', identity: '雾港邮局职员', appearance: ['腕上绕着旧橡皮筋', '总穿洗旧的蓝布围裙'], traits: ['克制', '念旧', '嘴硬心软'], motivation: '等一封迟到三年的回信', flaw: '不肯先开口', speech_tics: '“…随你。”', arc: '独自等待 → 被迫面对 → 主动投递回信', is_original: true },
+          { name: '周叙白', role: '核心配角', identity: '离开港口三年的旧友', appearance: ['旧灰大衣', '左手握着半枚船票'], traits: ['沉静', '迟疑', '固执'], motivation: '把没说完的话带回来', flaw: '习惯替别人做决定', speech_tics: '“那就从退信开始看。”', arc: '离开 → 归来 → 学会坦白', is_original: true },
+        ],
+        world: { era: '近现代港口小镇', rules: ['旧钟停摆后从未被修好', '邮局的退信必须按邮戳归档'], power_system: '', locations: ['雾港邮局', '渡口', '防波堤'], taboos: ['不直接说破心事'] },
+        main_plot: { inciting: '周叙白在雾天回到邮局', turn1: '林晚发现另外半枚船票', midpoint: '旧钟在灯下重新走动', turn2: '回信被投入写着“渡口”的邮筒', climax: '两人在渡口读完迟到的回信', ending: '旧钟照常走动，等待有了句号' },
+        foreshadowing: [
+          { setup: '第 1 章', reveal: '第 3 章', content: '停摆在七点一刻的旧钟指针' },
+          { setup: '第 1 章', reveal: '第 2 章', content: '抽屉最底层的字条与半枚船票' },
+          { setup: '第 2 章', reveal: `第 ${Math.max(3, n)} 章`, content: '没有写收信人名字的回信' },
+        ],
+        outline: [{ volume: '第一卷 雾港', chapters }],
+      };
+      return respondJson(data);
+    }
+
+    // 05 章节生成
+    if (sys.includes('你是一位小说写手')) {
+      state.chapterCalls++;
+      state.lastChapterPrompts.push({ sys, user });
+      const brief = /本章大纲：([^\n]+)/.exec(user)?.[1] || '';
+      const n = /第\s*(\d+)\s*章/.exec(brief)?.[1] || '1';
+      const title = /《([^》]+)》/.exec(brief)?.[1] || '未命名';
+      const req = mockExtract(user + '\n\n');
+      const requestLine = req && !req.startsWith('按本章大纲完成') ? `（本章按要求：${req.replace(/\s+/g, ' ').slice(0, 48)}）` : '';
+      const text = `## 第 ${n} 章 ${title}
+
+雾从港口漫上来，邮局的铜铃响了两声。林晚把退信码齐，压在旧钟下面，指针仍停在七点一刻，像一句没有说完的话。${requestLine}
+
+柜台上的信堆得很高，每一封都写着同一个名字。她抬头时，玻璃门上映出一个穿旧灰大衣的身影；手里的印章落在地上，滚了半圈。
+
+“信都还在吗？”他问。林晚低头整理信封，说：“退信都在，别的我忘了。”她没有接话，却把最上面那封推过去，指尖在信封边缘停了很久。
+
+柜台外，渡船拉响汽笛，惊起一群灰白的海鸟。旧钟的指针轻轻动了一下，又停住。第 ${n} 章的夜雾里，像有什么迟到了三年的东西，终于开始往回走。`;
+      return { status: 200, body: chatBody(text, { model }) };
+    }
+
+    // 08 编辑
+    if (sys.includes('你是一位小说编辑')) {
+      state.editCalls++;
+      state.lastEditPrompts.push({ sys, user });
+      const op = /操作：(续写|重写|扩写|润色)/.exec(user)?.[1] || '重写';
+      state.editOps.push(op);
+      const lenLine = /目标字数：([^\n]+)/.exec(user)?.[1] || '';
+      const req = mockExtract(user + '\n');
+      const idx = user.indexOf('待处理正文：\n');
+      const endIdx = user.indexOf('\n\n请执行「', idx);
+      const original = idx >= 0 ? user.slice(idx + '待处理正文：\n'.length, endIdx > idx ? endIdx : undefined).trim() : '';
+      const reqNote = req ? `（按要求：${req.replace(/\s+/g, ' ').slice(0, 48)}）` : '';
+      if (op === '续写') {
+        return { status: 200, body: chatBody(`\n\n【续写】${reqNote}她把旧钟重新拨快一刻，沿着台阶走进雾里；渡口的灯还亮着，像在等一个终于肯开口的人。`, { model }) };
+      }
+      if (op === '扩写') {
+        const target = Number(/(\d{2,5})\s*字/.exec(lenLine)?.[1]) || Math.max(300, Math.round(original.replace(/\s+/g, '').length * 1.5));
+        let out = original + (reqNote ? `\n\n${reqNote}` : '');
+        let guard = 0;
+        while (out.replace(/\s+/g, '').length < target && guard < 300) {
+          out += '\n\n雨声落在窗棂上，她把旧钟又拨快了一刻，雾里的灯塔一闪一灭，像有人在远处反复划亮火柴。';
+          guard++;
+        }
+        return { status: 200, body: chatBody(out, { model }) };
+      }
+      if (op === '润色') {
+        const polished = original.replace(/。\n/g, '。\n\n').replace(/，像/g, '，仿佛');
+        return { status: 200, body: chatBody(`${polished.trim()}\n\n${reqNote}`.trim(), { model }) };
+      }
+      // 重写
+      const rewritten = `【重写】${reqNote}${original.split('\n').slice(0, 6).join('\n')}\n\n柜台上的旧钟响了一声，林晚把半枚船票推到灯下，终于抬起头。`;
+      return { status: 200, body: chatBody(rewritten, { model }) };
+    }
+
+    // 06 一致性自检
+    if (sys.includes('你是一位小说审校')) {
+      state.consistencyCalls++;
+      const start = user.indexOf('待检正文：\n');
+      const end = user.indexOf('\n\n请做一致性自检', start);
+      const text = start >= 0 ? user.slice(start + '待检正文：\n'.length, end > start ? end : undefined) : '';
+      const line = text.split('\n').map((l) => l.trim()).find((l) => l.length >= 8) || '';
+      const quote = line.slice(0, 16);
+      const mode = state.consistencyMode || 'ok';
+      let issues = [];
+      if (mode === 'blocking') issues = [{ severity: '阻断', category: 'A', conflict: quote || '旧钟明明是停摆的', location: '第 1 段', reference: '世界规则：旧钟停摆后从未被修好', suggestion: '把旧钟恢复为停摆状态，或交代它被修好的过程', quote: quote || '旧钟明明是停摆的' }];
+      else if (mode === 'needs') issues = [{ severity: '需改', category: 'B', conflict: quote || '天色突然从白天变成深夜', location: '第 2 段', reference: '上一章结尾仍是傍晚', suggestion: '补一句时间过渡，或调整场景顺序', quote: quote || '天色突然从白天变成深夜' }];
+      else if (mode === 'suggest') issues = [{ severity: '建议', category: 'E', conflict: quote || '他很生气', location: '第 3 段', reference: '口味档案：避免情绪标签', suggestion: '改成具体动作或对话来呈现情绪', quote: quote || '他很生气' }];
+      const summary = issues.length === 0 ? '未发现设定、时间线、伏笔与大纲吻合方面的明显问题。' : `发现 ${issues.length} 个问题，其中需处理 ${issues.filter((i) => i.severity !== '建议').length} 个。`;
+      return respondJson({ issues, summary });
+    }
+
+    // 07 人物图鉴提取
+    if (sys.includes('你是一位人物图鉴整理师')) {
+      state.characterExtractCalls++;
+      const data = {
+        characters: [
+          { name: '林晚', role: '主角', identity: '雾港邮局职员', appearance: ['腕上绕着旧橡皮筋', '蓝布围裙口袋里压着退信'], traits: ['克制', '念旧', '嘴硬心软'], motivation: '等一封迟到三年的回信', flaw: '不肯先开口', speech_tics: '“…随你。”', relations: [{ with: '周叙白', relation: '旧识，彼此都未说破' }, { with: '沈青', relation: '邮局旧同事' }], arc: '独自等待 → 被迫面对 → 主动回信', appear_in: ['第 1 章', '第 2 章'], source: 'bible' },
+          { name: '周叙白', role: '核心配角', identity: '离开港口三年的旧友', appearance: ['旧灰大衣', '左手握着半枚船票'], traits: ['沉静', '迟疑', '固执'], motivation: '把没说完的话带回来', flaw: '习惯替别人做决定', speech_tics: '“那就从退信开始看。”', relations: [{ with: '林晚', relation: '旧识' }], arc: '离开 → 归来 → 坦白', appear_in: ['第 2 章'], source: 'bible' },
+          { name: '沈青', role: '对手', identity: '邮局新来的稽查员', appearance: ['袖口别着铜制笔夹', '总带着一只黑色公文包'], traits: ['精明', '强硬', '守规矩'], motivation: '清查邮局积压的退信', flaw: '只看规矩不看人', speech_tics: '“信要按规矩来。”', relations: [{ with: '林晚', relation: '同事，立场相对' }], arc: '执行规矩 → 动摇 → 选择帮林晚留下信', appear_in: ['第 1 章'], source: 'written' },
+        ],
+        bible_updates_suggested: [
+          { character: '林晚', field: 'appearance', new_value: '腕上多了一道旧钟齿轮留下的疤', quote: '旧钟指针停摆', source: '第 1 章' },
+        ],
+      };
+      return respondJson(data);
+    }
+
+    // 09 口吻包装
+    if (sys.includes('你负责把一段 AI 回复')) {
+      state.personaCalls++;
+      state.lastPersonaPrompts.push({ sys, user });
+      const voice = /口吻开关：([^\n]+)/.exec(user)?.[1] || '对话口吻';
+      const rules = /自定义口吻规则（可空）：([\s\S]*?)\n\n待包装内容：/.exec(user)?.[1] || '';
+      const name = /人设名：([^\n]+)/.exec(rules)?.[1]?.trim() || '默认编辑';
+      const cStart = user.indexOf('待包装内容：\n');
+      const cEnd = user.lastIndexOf('\n\n请只换口吻、不改内容。');
+      const content = cStart >= 0 ? user.slice(cStart + '待包装内容：\n'.length, cEnd > cStart ? cEnd : undefined) : '';
+      const tag = voice.includes('报告') ? '报告' : '对话';
+      return { status: 200, body: chatBody(`【${tag}·${name}】${content}`, { model }) };
+    }
+
+    // 故事圣经增量更新 + 章节摘要
+    if (sys.includes('故事圣经') && sys.includes('维护员')) {
+      state.bibleUpdateCalls++;
+      const n = Number(/章节：第\s*(\d+)\s*章/.exec(user)?.[1]) || 1;
+      const data = {
+        chapterSummary: `第 ${n} 章：林晚在雾港邮局整理退信，旧钟忽然重新走动；她把半枚船票收回围裙口袋，门外脚步声渐近。`,
+        endingState: `林晚把半枚船票压回抽屉，旧钟指向七点一刻，门外传来周叙白的脚步声。`,
+        characters: [
+          { name: '林晚', currentState: `第 ${n} 章后：她把半枚船票收进围裙口袋，决定不再只等回信`, appear_in: [`第 ${n} 章`], plotFunction: `在第 ${n} 章推动“回信”线索`, detailed: '林晚是雾港邮局的职员，克制念旧，把等待藏在旧钟与退信之间；她嘴硬，却记得每一个细节。', relations: [{ with: '周叙白', relation: '旧识，彼此都未说破' }], source: 'written' },
+          { name: '周叙白', currentState: `第 ${n} 章后：他站在邮局门外，手里握着另外半枚船票`, appear_in: [`第 ${n} 章`], plotFunction: '带着三年前没说完的话归来', source: 'written' },
+        ],
+        timeline: [{ time: '第 ${n} 章傍晚', event: `第 ${n} 章：林晚重新拨动旧钟，半枚船票回到灯下`, chapter: n }],
+        foreshadowing: [{ content: '停摆在七点一刻的旧钟指针', setupChapter: '第 1 章', revealChapter: `第 ${n + 1} 章`, status: n >= 2 ? 'advanced' : 'planted' }],
+        worldEntries: [{ title: '雾港邮局', content: '港口边替人存信的旧邮局，柜台上有一只停摆多年的旧钟。' }],
+      };
+      return respondJson(data);
+    }
+
+    // 对话式创作：咨询回复
+    if (sys.includes('创作对话助手')) {
+      state.chatReplyCalls++;
+      const msg = /用户消息：\n([\s\S]*?)\n\n请直接回复用户/.exec(user)?.[1]?.trim() || '';
+      return { status: 200, body: chatBody(`先抓当前章的核心冲突，再用一个具体动作把情绪写出来；不必解释设定。（回应：${msg.slice(0, 60)}）`, { model }) };
+    }
+
+    // 口味分析 01/02/03 等兜底
+    return taste.handler(rec);
+  };
+  return { handler, state };
+}
+
+/** 便于测试：查询 mock 上游收到的 chat 请求（按系统提示词片段过滤）。 */
+export function countChatCalls(requests, systemPart) {
+  return requests.filter((r) => r.path === '/v1/chat/completions' && (r.body?.messages?.[0]?.content || '').includes(systemPart)).length;
 }

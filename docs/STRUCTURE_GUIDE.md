@@ -14,6 +14,8 @@
 | `src/models/*.js` | `structure/models/<文件名>.md` | — |
 | `src/retrieval/*.js` | `structure/retrieval/<文件名>.md` | — |
 | `src/taste/*.js` | `structure/taste/<文件名>.md` | — |
+| `src/creation/*.js` | `structure/creation/<文件名>.md` | 里程碑 2：创作引擎 |
+| `src/update/*.js` | `structure/update/<文件名>.md` | 里程碑 2：更新检查 |
 | `src/api/*.js` | `structure/api/<文件名>.md` | `structure/api/routes.js.md` |
 | `src/app.js` | `structure/app/app.js.md` | — |
 | `server.js`、`package.json`、`.gitignore`、`LICENSE`、`start.bat` | `structure/root/<名>.md`；dotfile 去掉前导点 | `.gitignore` → `structure/root/gitignore.md`；`server.js` → `structure/root/server.js.md` |

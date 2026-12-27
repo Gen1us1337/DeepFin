@@ -45,3 +45,9 @@ settings.getPublic().textModel.apiKeyMasked;                  // 如 'sk-****345
 
 ## 限制 / 备注
 `getPublic()` 的 `apiKeyMasked` 对长度 ≤8 的密钥返回 `****`。`update` 只保存补丁涉及的节到 `data/settings.json`（其余仍来自 env/默认值）。`getEffective()` 的明文密钥在内存中；任何调试打印请使用 `getPublic()`。文件被外部手工改坏时，启动会备份并重置（会丢设置，需重新填写密钥）。
+
+## 里程碑 2 增补
+- 允许新设置节：`creation`、`personaReport`、`personaChat`；`imageModel` 增加 `characterSize` 校验（`^\d{2,5}x\d{2,5}$`）；`security` 增加 `maxImageBytes`（1024..50MB）。
+- 局部校验函数 `checkImageSize`、`checkPersonaSwitch(section, rawValue)`：`enabled` 必须布尔；`personaId` 为 1..64 非空字符串（`'default'` 或 `p_…`；存在性由 PersonaService 运行时解析，不存在回落默认并标 fallbackToDefault）；未知键报 `VALIDATION_ERROR`。
+- 设置更新语义（密钥省略/__KEEP__/空串清空）与公开视图（密钥掩码）不变；`personaReport/personaChat/creation` 非密钥，原样回显。
+- `autoUpdateCheck` 现在真正控制更新检查（见 `structure/update/updateChecker.js.md`）。

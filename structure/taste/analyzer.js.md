@@ -55,3 +55,9 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - 汇总阶段最多 24 块（均匀抽样）；提示词 system 含 schema 提示；`analysis.maxMapRetries` 是额外重试次数（总尝试 = 1 + 该值）。
 - 等待/重试仍可能得到降级档案（overall 存在但四层为空）——任务 completed 且 `result.degraded=true`；这是设计选择：保留可读的总体画像 + 明确降级标记（见 pipeline 测试）。
 - 向量生成/全局更新失败都不影响任务 `completed`，但会在 result/warnings/`degraded` 中体现。
+
+## 里程碑 2 增补
+- 构造函数新增可选 `personaService`（app.js 注入）；保存档案/报告之前，若存在 `personaService`：`personaService.wrap({switchKey:'report', content: profile.overall, maxTokens:600, taskLabel:'口味分析报告'})`。
+- 仅当 `wrapped.applied` 为 true 时：保存 `profile.overallOriginal = 原 overall`，`profile.overall = 包装结果（压缩单行，≤300 字）`。始终写 `profile.personaReport = { applied, personaId, personaName, fallbackToDefault?, error? }`（即使开关关闭/失败也记录）。
+- 结构化字段（style/structure/content/avoids/plot_type_profiles/stats/warnings 等）与引文校验逻辑完全不变；口吻失败不阻断分析。开关关闭时 `wrap` 不调用 LLM（0 次额外请求）。
+- 相关测试：`tests/projects-api.test.mjs`『人设 CRUD 与口吻开关』（开/关两次真实分析用同一 mock，结构化字段深比较一致）。

@@ -47,3 +47,11 @@ console.log(await res.json());
 - 本里程碑没有 CORS；Host 校验拒绝无 Host 或非回环 Host；`HEAD /api/...` 未单独实现（走路由匹配会得到 404/405）。
 - `createApp` 不读 `.env.local`（由 `server.js` 或测试显式传 env）；`createApp` 默认会创建 `dataDir` 及其子目录。
 - 关闭时若任务仍在运行，任务不会被取消（会继续到宿主进程退出；测试应先等任务终态）。
+
+## 里程碑 2 增补
+- 新 import：`ProjectStore`、`PersonaStore/PersonaService`、`ProjectService/BibleService/OutlineService/ChapterService/ConsistencyService/ChatService/CharacterService/AutoWriteService`、`UpdateChecker/DEFAULT_RELEASES_URL`。
+- 装配顺序：personaStore（data/personas.json）→ personaService → globalTaste/analyzer 注入 personaService → projectStore（dirs.projects）→ projectService → bibleService → outlineService → chapterService → consistencyService → chatService → characterService → autoWriteService → updateChecker（filePath data/update-state.json；releasesUrl=env.DEEPFIN_UPDATE_RELEASES_URL||默认；fetchImpl 共用）→ init；`env.DEEPFIN_DISABLE_UPDATE_CHECK !== '1'` 时 `updateChecker.startScheduler()`（非阻塞，立即检查一次 + 24h 定时）。
+- `services` 新增：`personaStore, personaService, projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService, updateChecker`。
+- 鉴权：`isSsePath` 改为 `allowsQueryToken(pathname)` —— GET 的 `/api/v1/events`、`/api/v1/tasks/:id/events`、`/api/v1/projects/:id/media/:file` 允许 `?token=`；其余路径 token 开启时仍需 Bearer。
+- `close()` 先 `updateChecker.stop()`，其余关闭逻辑（hub、server、tasks、plugins）不变。
+- 测试：`tests/projects-api.test.mjs`（启动自动检查、媒体 ?token、全部新路由）、`tests/creation.test.mjs`。

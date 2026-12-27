@@ -1,0 +1,30 @@
+# tests/projects-api.test.mjs
+
+## 职责
+里程碑 2 的 API 端到端测试（11 个用例，每个用 `startMockUpstream(createCreativeMockHandler())` + `startTestApp` 起真实 HTTP 服务，`fetch` 调用；全部本地 mock，不访问外网）：
+1. 项目 API：校验（必填/模式/来源书/口味档案/权重/标签/字数…）、CRUD、列表搜索/过滤、详情统计、导出 TXT/MD（附件头/仅已写章节）、任务按 `projectId` 过滤、`project:<id>` SSE 频道、删除；
+2. 大纲与章节：04 任务生成→未确认拦截（409 `OUTLINE_NOT_CONFIRMED`）→PUT 改标题/删章/加章/保留 id/非法编辑→确认→05 生成→手动保存（title/status/content/版本/同步大纲）→版本列表/读取/恢复→导出；提示词注入断言；
+3. 08 编辑 + 对话式创作：续写（整章合并）/扩写（≥1200 字）/重写/润色；「根据大纲写下一章」「续写一段」「润色一下」「让周叙白更克制」「加一个雨夜反转」「扩写到 800 字」「改成第一人称」；问句/问候只回复不改正文；`action='custom'`；`continue` 空章转 generate；空章 rewrite 400；messages 追加/分页；未知字段 400；
+4. 自检/圣经/人物/生图上传：一致性的 ok/suggest/needs/blocking 四模式与正文不变、章节保存；故事圣经自动更新/摘要/时间线去重/手动 PUT/人物保留 id；人物提取（新增沈青、更新林晚/周叙白、建议）；生图未配置 400 `IMAGE_MODEL_NOT_CONFIGURED`（清空 image key 验证）、尺寸 1024x1536 被拒→1024x1024、上游 500、提示词含外貌与补充、落盘/受控媒体/路径穿越 404；multipart PNG 上传、假 PNG/GIF/空文件 400、JSON 415、超限 413；
+5. 人设与口吻：人设 CRUD/内置保护/404/400；设置校验；chat 口吻只包 reply 不改正文、草稿不变；报告口吻：书籍口味分析开/关结构化字段深比较一致、overall 被包装且保留 overallOriginal、personaReport 标记；全局「我的口味」开/关 summary 对比；删除人设后设置引用自动回退 default 且默认编辑口吻生效；
+6. 全自动连写（完成/幂等）：先手写第 1 章→仅写 2/3 章→自动自检+圣经更新（3 章摘要 2 条自动+章节检查）→再次发起 nothingToDo、fromChapterId 无待写、非法 fromChapterId 404；关闭 `creation.autoStoryBible/autoConsistency` 时只写正文+本地摘要兜底；
+7. 全自动连写（慢速 mock）：pause 在下一章前生效（阶段 paused、不开始新章、可重复 pause、活动期间 generate/PUT/chat 改写/outline/story-bible/PATCH/DELETE/提取 409 `AUTO_WRITE_IN_PROGRESS`、只读查询与纯回复可用）、resume 完成剩余、非活动状态 pause/resume/cancel 409 `AUTO_WRITE_NOT_ACTIVE`；cancel 中断当前请求→任务 completed+`result.cancelled=true`→重新发起只写剩余章节；
+8. 错误路径：无 LLM 配置时 outline/generate 与 auto-write 400 `MODEL_NOT_CONFIGURED`、无任务创建；collab 未确认自动连写 409 `OUTLINE_NOT_CONFIRMED`；重新生成大纲替换章节并清理旧版本；
+9. 更新检查 API：启动自动检查（User-Agent/Accept）、`force=0` 用缓存、`force=1` 刷新、同版本 hasUpdate:false、404→no_release、离线→offline、500→error、关闭 autoUpdateCheck→disabled（force 仍可刷新）、缓存文件落盘；
+10. 同人续写：04/05 提示词包含原书《雾港来信（示例）》/模式「同人续写·改写」/用户要求；原创参照不注入原书；
+11. API Token：启用后无 token 401、health 公开、query token 普通接口不放行、Bearer 放行、SSE `?token=` 放行、媒体 `?token=` 放行/无 token 401/非法文件名 404。
+
+## 调用方式
+```powershell
+node --test --test-concurrency=1 tests/projects-api.test.mjs
+npm.cmd test
+```
+
+## 依赖
+`../tests/helpers.mjs`（`createCreativeMockHandler/startMockUpstream/startTestApp/modelEnv/waitForTask/waitUntil/readSse/sleep/SAMPLE_TXT`）、`node:fs/promises`、`node:path`。
+
+## 数据流
+`createCreativeMockHandler` 生成的 mock 上游（同时处理创作 04~09/圣经/对话/画图 与 口味 01~03 兜底）→ `modelEnv` 指向 mock → app；断言通过 HTTP 响应 + `state` 计数 + mock 请求记录。
+
+## 示例 / 备注
+文件头提供 `setup(preset, envExtra)`（创建 mock+app，`closeAll()` 清理）、`makeProject`、`makeOutline`、`prepare`、`newProject` 等夹具；慢速场景通过给 mock 上游包一层 handler 延迟「写手」提示词 220ms，以稳定验证 pause/cancel。

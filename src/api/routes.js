@@ -3,6 +3,8 @@ import { readJsonBody, readRawBody, parseBool, parseIntParam, sendOk } from '../
 import { parseMultipart } from '../core/multipart.js';
 import { PLUGIN_REQUIRED_FORMATS } from '../books/formatRegistry.js';
 import { summarizeProfile } from '../taste/analyzer.js';
+import { registerProjectRoutes } from './routes.projects.js';
+import { registerCreationRoutes } from './routes.creation.js';
 
 const JSON_LIMIT = 256 * 1024;
 const SMALL_JSON_LIMIT = 64 * 1024;
@@ -62,7 +64,7 @@ function registerSystemRoutes(router, services) {
   router.get('/api/v1/tasks', ({ res, query }) => {
     const limit = queryInt(query, 'limit', 50, { min: 1, max: 200 });
     const offset = queryInt(query, 'offset', 0, { min: 0 });
-    const result = services.tasks.list({ type: queryStr(query, 'type'), status: queryStr(query, 'status'), bookId: queryStr(query, 'bookId'), limit, offset });
+    const result = services.tasks.list({ type: queryStr(query, 'type'), status: queryStr(query, 'status'), bookId: queryStr(query, 'bookId'), projectId: queryStr(query, 'projectId'), limit, offset });
     sendOk(res, result);
   });
 
@@ -84,9 +86,9 @@ function registerSystemRoutes(router, services) {
 
   router.get('/api/v1/events', ({ req, res, query }) => {
     const channel = queryStr(query, 'channel') || 'global';
-    const valid = channel === 'global' || /^book:[A-Za-z0-9_-]{3,80}$/.test(channel) || /^task:[A-Za-z0-9_-]{3,80}$/.test(channel);
+    const valid = channel === 'global' || /^book:[A-Za-z0-9_-]{3,80}$/.test(channel) || /^task:[A-Za-z0-9_-]{3,80}$/.test(channel) || /^project:[A-Za-z0-9_-]{3,80}$/.test(channel);
     if (!valid) {
-      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'channel 只能是 global、book:<id> 或 task:<id>', { status: 400, details: { field: 'channel' } });
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'channel 只能是 global、book:<id>、project:<id> 或 task:<id>', { status: 400, details: { field: 'channel' } });
     }
     services.hub.subscribe(req, res, channel);
     try {
@@ -518,4 +520,6 @@ export function registerRoutes(router, services) {
   registerPluginRoutes(router, services);
   registerModelRoutes(router, services);
   registerTasteRoutes(router, services);
+  registerProjectRoutes(router, services);
+  registerCreationRoutes(router, services);
 }
