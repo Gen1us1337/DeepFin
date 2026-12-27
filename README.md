@@ -6,7 +6,15 @@
 
 知鱼 DeepFin 是一个只在本机运行的 AI 小说创作工作台：读你喜欢的书、理解你的口味，再按你的口味陪你写下去。数据只保存在本机，服务只监听 `127.0.0.1`，没有遥测，不需要登录。
 
-**当前状态：里程碑 5 已完成（画图工坊：给作品人物/自由创作出图 + 可编辑画面情节描述 + 二次元/常见画风预设 + 用户提示词优先 + 作品默认画风 + 图片库 + 插入章节 + 人物图鉴联动 + 重新打包 Windows 桌面版）。**
+> **DeepFin** (知鱼) is a local-first AI novel-writing workbench for Windows and the browser: import and analyze the books you love, build a taste profile, then plan, draft, illustrate and export your own novels. All user data stays on your machine (`127.0.0.1` only, no telemetry, no login). Released under PolyForm Noncommercial 1.0.0.
+
+**当前版本：v0.1.0（里程碑 6 · 发布准备已完成）** — 导入分析 → 口味画像 → 对话式创作 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB 的完整本地工作流；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，发布说明与校验值见 [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md)。
+
+**v0.1.0 核心能力一览**（详细见下方「功能特性」）：
+- 参考书库（TXT / EPUB 原生解析，PDF/DOCX 走插件占位）→ 单书口味分析（01/02）→ 「我的口味」全局画像（03）+ 例句库（向量/本地关键词/混合检索）。
+- 对话式创作台（`#/work/<id>`）：大纲生成/编辑/确认、对话写章与改写、章节在线编辑与选段插图、版本对比/恢复、一致性自检与按建议修、故事圣经、人物图鉴、全自动连写、单章/全书导出 TXT、MD、MD-ZIP、EPUB 3。
+- 画图工坊（`#/art`）：给作品人物或自由创作出图，AI 写可编辑画面情节描述，15 个画风预设（含 6 个二次元）+ 用户画风提示词优先 + 作品默认画风，项目图片库、插入章节、人物图鉴形象图联动。
+- 参考书 EPUB 导入插图并试读显示；插件市场；亮/暗双主题；人设口吻（只换口吻不改数据/正文）；API Token；自动更新检查（只检查不自动覆盖）。
 
 - **画图工坊（`#/art`，侧栏第 6 个主导航）**：按作品选择主要人物（来自故事圣经/人物图鉴；没有人物可一键「提取人物」）或「自由创作」；AI 先写一段约 80–200 字、**可随意修改**的「画面情节描述」（人物模式参考人物设定/外貌/作品大纲/可选参考章节/补充想法；自由创作可让 AI 把已有描述写得更具体）；**15 个画风预设**（二次元：国风二次元、日系二次元、赛璐璐、厚涂二次元、韩系半厚涂、二次元立绘；常见：水墨、国风工笔、写实摄影、水彩、油画、像素、赛博朋克、暗黑幻想、绘本），点预设填入画风提示词后可自由改写/追加，**用户自己的画风提示词优先级最高**；可把当前画风「设为当前作品默认画风」/清除，之后该作品生成自动带出；竖图 1024×1536 / 方图 1024×1024 / 横图 1536×1024；走设置里的画图模型（预设硅基流动 Z-Image-Turbo，失败自动备用 Kolors）。生成结果展示在右侧：可放大、编辑并保存图注/画面情节描述、**重画**（同描述/画风再生成一张）、复制描述、下载、删除、**插入到章节**（选章节 → 文末追加图片标记并生成新版本，之后可去章节编辑微调）。下方项目图片库含全部图片（人物图/自由创作/本地上传/人物形象图），可筛选、点开详情、上传本地图（PNG/JPG/WEBP）；记录画风/预设/用户提示词/最终 prompt/模型/宽高/时间/来源。未配置画图模型时明确引导去设置；未配置文本模型时仍可手写描述再画图。详见 [docs/FRONTEND.md §10](docs/FRONTEND.md) 与 [docs/API.md §15](docs/API.md)。
 - **人物图鉴联动**：创作台人物详情里的「生成形象图」也走新流程——可先生成/修改「画面情节描述」、选择画风预设与提示词，再出图作为该人物当前形象图并进入同一项目图片库（`source:'character'`）；「上传本地图片」保持可用。
@@ -31,21 +39,34 @@
 
 ### 方式 A：Windows 桌面版（推荐）
 
-在项目根已构建后的产物（`dist/`，已 gitignore）：
+**下载与安装（GitHub Release 附件，v0.1.0）**：发布后到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载以下三个附件中的任意一个；当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md)。
+
+| Release 附件 | 用途 | 数据目录 | 备注 |
+|---|---|---|---|
+| `知鱼 DeepFin.exe`（启动器，14 KB） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动关闭 Chromium 沙箱以兼容，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.1.0-portable.exe` 放在同一目录 |
+| `DeepFin-0.1.0-portable.exe`（免安装便携版，约 76.5 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30 秒）；旧内核请用启动器启动 |
+| `DeepFin-Setup-0.1.0.exe`（NSIS 安装包，约 83.6 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
+
+- **未签名提示**：三个 exe 均未做代码签名，Windows SmartScreen 可能提示「未知发布者」→ 点击「更多信息 → 仍要运行」；如不放心可自行核对 Release Notes 中的 SHA256。
+- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.1.0-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
+- 便携版首次启动需要解压到临时目录（本机约 30 秒），请耐心等待窗口出现；**数据**在 `data\`，`.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）。
+- 桌面版模型配置来自设置页（写入数据目录 `settings.json`）；**打包版不读取 `.env.local`**（也不会把它打进 exe）。首次使用请到「设置 → 模型 API」填写文本/画图/Embedding 的 Key，或先载入示例数据看界面。
+- 安装版卸载不会自动删除 `%APPDATA%\DeepFin\data`（避免误删作品）；如需彻底清除请手动删除该数据目录。
+
+在当前项目根已构建后的产物（`dist/`，已 gitignore）：
 
 | 入口 | 说明 | 大小（字节） |
 |---|---|---|
 | `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器（现代 Windows 原样启动便携版；旧内核如 Windows Server 2019 自动处理 Chromium 沙箱兼容） | 14 KB（14,336） |
-| `dist\DeepFin-0.1.0-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.52 MB（80,236,972） |
-| `dist\DeepFin-Setup-0.1.0.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.62 MB（87,681,750） |
+| `dist\DeepFin-0.1.0-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.54 MB（80,254,346） |
+| `dist\DeepFin-Setup-0.1.0.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.62 MB（87,682,124） |
 | `dist\win-unpacked\知鱼 DeepFin.exe` | 解包版（调试/自测用） | — |
 
-- 直接双击 `dist\知鱼 DeepFin.exe`，或运行 `start.bat`（优先已构建的桌面程序/启动器，其次开发模式 Electron）。
-- 首次启动便携版需要解压到临时目录（本机约 30 秒），请耐心等待窗口出现；**数据**在便携版为 `dist\data\`，`dist\.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）。
-- 未做代码签名：SmartScreen 可能提示未知发布者，选择「更多信息 → 仍要运行」。
-- 桌面版模型配置来自设置页（写入数据目录 `settings.json`）；**打包版不读取 `.env.local`**（也不会把它打进 exe）。首次使用请到「设置 → 模型 API」填写文本/画图/Embedding 的 Key，或导入示例数据先看界面。
+> 最终构建 SHA256（小写十六进制）：启动器 `f5ec4f76460c1b059337f7bce30bcbfd4102280b626612818530f7eb4b14f447`；便携版 `9e1236f4b8d2a064adbd083cf916ec09ac4deffeb0a8e4a9600b7b97a5039942`；安装包 `a817e68eb75a4a4f7e04f1cd29aef823c8bcf920cb64e39b8f9377732543bec2`。发布时间/构建时间 2026-12-27（安装包 17:12:26、便携版 17:17:51、启动器 17:17:54）。
 
-从源码重新构建（需要 Node.js ≥ 20 与网络下载 Electron/打包工具）：
+> 本地构建产物即上表 `dist\` 下三个 exe（`dist\` 不入库）；在项目根运行 `start.bat` 也会优先启动已构建的桌面程序/启动器，其次开发模式 Electron。
+
+从源码重新构建（需要 Node.js ≥ 20 与网络下载 Electron/打包工具；Windows 下 PowerShell 请用 `npm.cmd`）：
 
 ```powershell
 npm.cmd install
@@ -215,26 +236,66 @@ npm start                 # = node server.js
 
 ---
 
+## 常见问题（FAQ）
+
+**Q1：首次启动为什么很久才出现窗口？**
+便携版是单文件 7z 压缩包，每次启动需先解压到临时目录（本机约 30–40 秒，杀软扫描时更久）；窗口出现后数据在 exe 同目录 `data\`，缓存 `.deepfin-runtime\`。之后启动同样需要解压；不想每次解压请使用 NSIS 安装包或 `win-unpacked`。
+
+**Q2：为什么点击分析 / 生成大纲 / 写章 / 画图提示未配置模型？**
+文本、画图、Embedding 的 Key 不会打包进 exe，也没有内置额度。请到「设置 → 模型 API」填写：文本模型默认官方 DeepSeek（`https://api.deepseek.com/v1`、`deepseek-flash`）；画图默认硅基流动（`https://api.siliconflow.cn/v1`、`Tongyi-MAI/Z-Image-Turbo`，备用 `Kwai-Kolors/Kolors`）；Embedding 可用硅基流动免费 `BAAI/bge-m3` 或选择「本地关键词检索」。未配置文本模型时返回 `MODEL_NOT_CONFIGURED`、未配置画图时返回 `IMAGE_MODEL_NOT_CONFIGURED`，界面会显示去设置的引导；也可以先「载入示例数据」浏览界面（示例数据不参与真实分析/全局口味）。
+
+**Q3：端口 8787 被占用 / 数据目录在哪 / 怎么迁移或备份？**
+浏览器开发模式默认监听 `http://127.0.0.1:8787`，端口优先级 `settings.json → .env.local PORT → 8787`；桌面版若 8787 被占会自动换空闲端口（设置页「应用间通信」显示实际基地址）。数据位置：便携版 `<exe 目录>\data`、安装版 `%APPDATA%\DeepFin\data`、开发模式 `<项目根>\data`；可用 `DEEPFIN_DATA_DIR` 指定任意可写目录。备份/迁移只需复制整个 `data\` 目录；`docs/screenshots` 与测试产物不属于用户数据。
+
+**Q4：为什么 PDF / DOCX 导入提示需要插件？**
+v0.1.0 原生只解析 TXT 与 EPUB（纯代码，无 AI）。PDF/DOCX 在导入弹窗中显示「需在插件市场安装对应插件」并引导到插件市场；目前市场里 `deepfin.pdf` / `deepfin.docx` 仅为占位说明（接口已就绪、解析插件后续上架），请先用其它工具转为 TXT/EPUB 再导入。
+
+**Q5：导出的 EPUB 能通过严格校验吗？**
+EPUB 由项目内自实现打包器生成（EPUB 3 结构、mimetype 未压缩首条、XHTML/CSS/图注/nav/NCX/图片），v0.1.0 发布前用 EPUBCheck 5.4.0 对真实链路导出样本校验为「0 fatals / 0 errors / 0 warnings / 0 infos」。但打包器没有覆盖所有边界（如复杂 CSS、外部字体、固定版式、EPUB2 特性），极端内容/阅读器兼容仍请以实际阅读器为准；单章导出目前只支持 TXT，Markdown 单文件不内嵌图片（需自包含请用 MD-ZIP/EPUB）。
+
+**Q6：画图失败 / 很慢 / 画得不像怎么办？**
+画图走你配置的画图服务（默认硅基流动 Z-Image-Turbo，约 1024×1536 竖图 10–40 秒；失败会自动换尺寸/备用模型），速度与质量取决于上游和提示词。可先「生成画面情节描述」并手动修改，再选画风预设/追加你自己的画风提示词（用户自定义部分优先）；重画会再次计费。超时、400、额度、鉴权等错误会以中文提示并可重试；若多次失败请检查账户余额、模型名与网络。生成内容由模型决定，请自行核对与承担使用责任（见「使用须知」）。
+
+**Q7：模型用的是哪家？密钥会被上传或写进日志吗？**
+文本只走你在设置里配置的 OpenAI 兼容文本服务（预设官方 DeepSeek）；画图只走配置的画图服务（预设硅基流动）；Embedding 可配硅基流动/自定义或本地检索。没有自建后端或遥测；密钥仅存本机数据目录 `settings.json` 或开发模式 `.env.local`，接口只返回是否已配置/掩码，日志脱敏，不写入导出/文档/提交。请勿把 `.env.local`、`settings.json` 或含密钥的截图发给他人。
+
+**Q8：自动更新会自动下载覆盖吗？**
+不会。默认启动时非阻塞检查一次 + 每 24 小时检查 GitHub latest release（8s 超时），只展示是否有新版本、更新说明与 Release 链接，不下载、不覆盖、不修改程序；可在设置页关闭或点「立即检查」。无 Release（404）/离线会优雅显示，不报错。
+
+**Q9：Windows 提示未知发布者 / 旧系统打不开？**
+exe 未做代码签名，SmartScreen 选择「更多信息 → 仍要运行」。Windows 10 2004+/11 直接双击便携版即可；旧内核（OS build < 19041，如 Windows Server 2019）请用 `知鱼 DeepFin.exe` 启动器或 `start.bat`（仅在旧内核自动关闭子进程 Chromium 沙箱）。`%APPDATA%` 不可写的受限环境建议用便携版或设置 `DEEPFIN_DATA_DIR`。
+
+**Q10：如何反馈问题 / 从哪里了解设计与研究来源？**
+问题与发布说明见 GitHub 仓库（当前由维护者在发布时创建/推送，应用内「关于」与自动更新链接指向 `github.com/Gen1us1337/DeepFin`）；设计与提示词研究依据见 [research/README.md](research/README.md) 与 [research/sources.md](research/sources.md)（只读基线）。
+
+---
+
 ## 开发与测试
 
 ```powershell
 npm.cmd test               # 自动化测试（node:test，91 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
-npm.cmd run smoke:ui       # 正式前端浏览器 E2E（无头 Edge + CDP；33 步；截图到 docs/screenshots/；约 120s）
-npm.cmd run smoke:desktop  # 打包后 .exe 真实启动自测（启动器→便携版→Electron 窗口；8 步；约 60~90s）
-npm.cmd run smoke:art      # 画图工坊真实冒烟（deepseek-flash 1 次画面情节描述 + 1 张真实生图；会花钱，非必要不跑）
-npm.cmd run smoke:real     # 真实 API 小成本冒烟（口味分析 DeepSeek 01→02→03 + bge-m3；【里程碑 1/2 使用，本轮未跑】）
-npm.cmd run smoke:creative # 真实创作引擎冒烟（DeepSeek 04/05/08/06/07 + 1 张形象图；【里程碑 2 使用，本轮未跑】）
+npm.cmd run smoke:ui       # 正式前端浏览器 E2E（无头 Edge + CDP；33 步；截图到 docs/screenshots/；约 2 分钟）
+npm.cmd run smoke:desktop  # 打包后 .exe 真实启动自测（启动器→便携版→Electron 窗口；8 步；约 40~90s）
+npm.cmd run smoke:release  # 发布前组合真实链路冒烟（真实分析/大纲/写章/画面描述 + 1 张真实生图 + 导出；会花钱，非必要不跑）
+npm.cmd run smoke:art      # 画图工坊真实冒烟（deepseek-flash 1 次画面情节描述 + 1 张真实生图；会花钱）
+npm.cmd run smoke:real     # 真实 API 小成本冒烟（口味分析 DeepSeek 01→02→03 + bge-m3；【里程碑 1/2 使用，发布前未重跑】）
+npm.cmd run smoke:creative # 真实创作引擎冒烟（DeepSeek 04/05/08/06/07 + 1 张形象图；【里程碑 2 使用，发布前未重跑】）
 npm.cmd run build:market   # 重新打包示例插件并生成 examples/market/registry.json
 npm.cmd run build:win      # 重新打包 Windows 桌面版（图标 → 安装包/便携版 → 启动器）
+npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 data/）
 ```
 
-- **`npm test`（本轮 91 个用例，全部通过，约 50s）**：里程碑 1（55）+ 里程碑 2（24）+ 里程碑 3 `frontend-api.test.mjs`（4）+ 里程碑 4 `studio.test.mjs`（4）+ 里程碑 5 `art.test.mjs`（4：画风预设与默认画风；画面情节描述人物/自由创作/未配置与校验；出图人物/自由创作/用户画风词优先/默认画风/宽高解析/`asPortrait` 人物联动/错误路径；图库编辑·插入章节生成版本·删除·跨作品校验·JPEG/PNG 宽高解析）。全部使用 `tests/.tmp/` 临时目录与本机 mock 上游，不调用真实外网/模型。`tests/projects-api.test.mjs` 一处适配 mock 生图改为 256×256 可见图。
-- **`smoke:ui`（本轮 33/33 通过，约 120s，33 张截图）**：真实后端 + 本机 mock 模型上游 + 无头 Edge（CDP）。覆盖 M3 全部页面流程、M4 创作台全流程（大纲生成/确认、对话写章/改写、编辑章节上传与图库插图、版本对比恢复、一致性自检与修订、润色、人物详情/生图/上传、大纲编辑、圣经更新、全自动连写暂停/继续/取消/完成、导出 TXT/MD/MD-ZIP/EPUB、含图 EPUB 导入与书页插图），以及 **M5 画图工坊 4 步**：侧栏第 6 项入口 → 选作品/人物 → 生成并修改画面情节描述 → 选二次元预设「日系二次元」+ 追加自定义画风词 → 开始画图（竖图 1024x1536）→ 图库入库与字段断言；改图注/情节描述保存 → 重画（新图）→ 复制/下载 → 详情弹窗改图注 → 删除重复图；自由创作（AI 写具体 → 方图 1024x1024）→ 默认画风设置/清除/再设为国风二次元 → 图库按人物/自由创作/本地上传筛选 → 上传本地图（解析 256×256）；插入到章节文末并生成新版本（字数不变）→ 人物图鉴快捷生成（补充想法 → 生成并修改描述 → 国风二次元 + 画风词 → 作为人物形象图 `source:'character'` 进同一图库）。运行期 JS 异常 0、console.error 0、CSP 违规 0；结果写 `tests/smoke/last-ui-result.json`（gitignore）。新增截图 `{light,dark}-art-{main,gallery,detail,insert}.png`。
-- **`smoke:desktop`（本轮 8/8 通过；见 [docs/DESKTOP.md §9](docs/DESKTOP.md)）**：默认用 `dist\知鱼 DeepFin.exe` → 便携版 → Electron 窗口（CDP）：标题/品牌/侧栏、preload 只读且未暴露 `require/process`、`packaged=true`、数据目录 `dist\data`、真实导入 TXT 落盘、设置页读取且密钥不回显、**桌面窗口内载入示例数据→新建作品→进入对话式创作台**、**进入画图工坊（侧栏 6 项、15 个画风预设加载、人物空态、自由创作可输入、无画图模型时明确引导去设置且按钮禁用）**、关闭后进程退出与端口释放。截图 `desktop-exe-{library,settings,studio,art}.png`（4 张）；结果 `tests/smoke/last-desktop-result.json`（gitignore）。
-- **真实冒烟 `smoke:art`（本轮最终通过，4/4 步；如实记录）**：`node tests/smoke/real-art.mjs` 用 `.env.local` 真实配置、临时数据目录与本地写入的人物/大纲：deepseek-flash 生成画面情节描述 1 次（1501ms、224 字），硅基流动 Z-Image-Turbo 生成 1 张竖图（1024×1536、PNG 1,626,231 字节 = 1588.1KB、约 16s、`size=1024x1536`，无备用模型/无尺寸重试），并验证人物形象图联动、图片库、受控媒体访问与描述/prompt 持久化；图片复制到 `tests/smoke/last-art-image.png`、摘要 `tests/smoke/last-art-result.json`（均 gitignore）。**注意**：脚本先后因两处测试断言错误（第 1 次未传 `asPortrait` 却断言人物形象图更新；第 2 次把 `source` 断言成 `gallery` 而应为 `character`）在真实出图成功之后失败并重跑，最终第 3 次通过；**真实消耗合计 3 次短文本 + 3 张图 ≈ ¥0.3**（超出单次目标 ¥0.1 的原因）；最终结果的 JSON `image` 块因脚本漏写 `data` 为 null（已修复，下次运行会记录；实测数据见 `tests/.tmp/real-art-smoke.log` 与 [structure/tests/smoke-real-art.md](structure/tests/smoke-real-art.md)）。
+- **`npm test`（发布前 91 个用例，全部通过，约 50s）**：里程碑 1（55）+ 里程碑 2（24）+ 里程碑 3 `frontend-api.test.mjs`（4）+ 里程碑 4 `studio.test.mjs`（4）+ 里程碑 5 `art.test.mjs`（4：画风预设与默认画风；画面情节描述人物/自由创作/未配置与校验；出图人物/自由创作/用户画风词优先/默认画风/宽高解析/`asPortrait` 人物联动/错误路径；图库编辑·插入章节生成版本·删除·跨作品校验·JPEG/PNG 宽高解析；M6 追加旧图片 `width/height=null` 读取懒回填并写回索引、缺失文件保持 null）。全部使用 `tests/.tmp/` 临时目录与本机 mock 上游，不调用真实外网/模型。`tests/projects-api.test.mjs` 一处适配 mock 生图改为 256×256 可见图。
+- **`smoke:ui`（发布前 33/33 通过，约 2 分钟，33 张截图）**：真实后端 + 本机 mock 模型上游 + 无头 Edge（CDP）。覆盖 M3 全部页面流程、M4 创作台全流程（大纲生成/确认、对话写章/改写、编辑章节上传与图库插图、版本对比恢复、一致性自检与修订、润色、人物详情/生图/上传、大纲编辑、圣经更新、全自动连写暂停/继续/取消/完成、导出 TXT/MD/MD-ZIP/EPUB、含图 EPUB 导入与书页插图），以及 M5 画图工坊 4 步（侧栏入口/人物或自由创作/生成并修改情节描述/二次元预设+用户画风词/出图；改图注/描述、重画、复制、下载、详情、删除；自由创作方图、默认画风设置/清除、图库筛选、上传本地图；插入章节文末、人物图鉴新流程）。运行期 JS 异常 0、console.error 0、CSP 违规 0；结果写 `tests/smoke/last-ui-result.json`（gitignore）。
+- **`smoke:desktop`（发布前 8/8 通过，见 [docs/DESKTOP.md §10](docs/DESKTOP.md)）**：最终 exe `dist\知鱼 DeepFin.exe` → 便携版 → Electron 窗口（CDP）：标题/品牌/侧栏、preload 只读且未暴露 `require/process`、`packaged=true`、数据目录 `dist\data`、真实导入 TXT 落盘、设置页读取且密钥不回显、桌面窗口内载入示例数据→新建作品→进入对话式创作台、进入画图工坊（侧栏 6 项、15 个预设、人物空态、自由创作输入、无画图模型时引导去设置且按钮禁用）、关闭后进程退出与端口释放。截图 `desktop-exe-{library,settings,studio,art}.png`（4 张）；结果 `tests/smoke/last-desktop-result.json`（gitignore）。
+- **`smoke:release`（发布前组合真实链路，12/12 步通过，82.9s，exit 0）**：`tests/smoke/real-release.mjs` 用真实 `.env.local` 与临时数据目录走通：导入示例书 TXT（3 章/1104 字）→ 单书口味分析（01→02 + 自动 03 全局，45 条引文通过校验）→ 我的口味（全局画像来源书含本书）→ 新建原创参照作品（2 章×700 字，口味档案 global+本书）→ 生成大纲（2 章/5 人物/5 伏笔）→ 确认 → 写第 1 章（《七点一刻》1194 字）→ 画图工坊真实生成 1 次画面情节描述（205 字）→ 真实生图 1 张（Z-Image-Turbo，1024×1536 PNG 1,637,694 字节，约 9.8s，`asPortrait` 作为人物形象图）→ 插入第 1 章文末（新版本、字数不变）→ 导出单章 TXT（`第001章-七点一刻.txt`，含 `[插图：雾港回望·发布冒烟]`）/ 全书 TXT / EPUB（1,646,118 字节、8 条目、首条 mimetype 未压缩、1 章 XHTML 含 figure+figcaption、1 张图）→ 核对作品统计/人物形象图/图片库/版本。**上游 fetch 计数：LLM=6**（分析 map+reduce+自动全局 3、大纲 1、第 1 章 1、画面情节描述 1）、**Embedding=2**（例句批量向量 + 查询向量；BAAI/bge-m3 免费）、**Image=2**（1 次生成 + 1 次返回 URL 的图片下载，**实际仅 1 张图**，无重试/无备用）。费用估算约 **¥0.2–0.4**。结果 `tests/smoke/last-release-result.json`（gitignore），真实图 `tests/smoke/last-release-image.png`（gitignore），导出副本 `tests/.tmp/release-export.epub`（sha256 `89a7d12a589a6bfd3856e51b0f5f43f3e0cc012f687e90b737b592abc4739e06`）。
+- **`smoke:art`（M6 修复脚本后重跑，4/4 步通过，22.4s，exit 0）**：deepseek-flash 1 次（1802ms、191 字）+ Z-Image-Turbo 1 张（1024×1536 PNG 1,712,339 字节 = 1672.2KB、约 19.2s；Image fetch=2 = 1 生成 + 1 下载；无备用/无重试）；`tests/smoke/last-art-result.json` 现已包含完整 `image` 块，`tests/smoke/last-art-image.png` 更新（均 gitignore）。M5 时真实消耗另计 3 次文本 + 3 张图（约 ¥0.3，脚本断言错误导致重跑，详见 [structure/tests/smoke-real-art.md](structure/tests/smoke-real-art.md)）。
+- **发布前真实花费合计（M6）**：`smoke:release`（6 次 deepseek-flash + 2 次免费 bge-m3 fetch + 1 张 Z-Image-Turbo）+ `smoke:art` 重跑（1 次短文本 + 1 张 Z-Image-Turbo）= **7 次文本 + 2 张图 + 2 次免费 embedding**，估算约 **¥0.3–0.5（≤ ¥1）**；最终以服务商账单为准。`smoke:real` / `smoke:creative` 发布前未重跑（控制成本；脚本保留）。
+- **全历史密钥/数据检查（发布前）**：读取 `.env.local` 的 5 个 key 值对全部 6 个提交 `git grep -F -l` → **0 命中**；`git ls-files` 475 个文件、历史 478 个不同路径中，`.env.local`/`data/`/`dist/`/`node_modules/`/`tests/.tmp/`/`.deepfin-*`/`tests/smoke/last-*`/`_fail*`/`release/` 均为 **0**；HEAD 跟踪最大文件 2.41MB，无 >50MB 文件或历史 blob；`.git` 约 77.5MB；`design/`、`research/` 自 M4 起未改动。
+- **EPUBCheck 独立校验（通过）**：用 EPUBCheck 5.4.0（Java 27；从 Maven Central 取 `epubcheck-5.4.0.jar` 及依赖，GitHub Release zip 下载超时）校验上述真实链路导出的 EPUB：`Validating using EPUB version 3.3 rules. / No errors or warnings detected. / Messages: 0 fatals / 0 errors / 0 warnings / 0 infos`，exit 0（输出 `tests/.tmp/epubcheck-out.txt`，gitignore）。仅代表该导出样本；EPUB 打包器仍为自实现，见「已知限制」。
 - 历史真实冒烟：里程碑 2 `smoke:creative` 13/13 步通过、116.4s（DeepSeek 7 次 + 1 张 Z-Image-Turbo，详见 `docs/ARCHITECTURE.md §16.10`）；里程碑 1 `smoke:real` 记录见 `docs/ARCHITECTURE.md`。
 - 测试辅助会关闭 `fsync`（仅测试环境；仍用临时文件 + 原子 rename），避免慢磁盘拖慢测试。mock 画图返回 `build/icon.png`（256×256 可见图）以便 UI 自测与截图可见。
-- 开发规范（**每次新建/修改代码或重要文件必须同步更新 `structure/` 下对应 `.md` 与根目录 `structures.md`**、密钥/数据不入库、提示词/设计要求、结构文档写法、提交检查清单等）见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。`structure/` 共 128 份逐文件文档，`structures.md` 为总索引。
+- 开发规范（**每次新建/修改代码或重要文件必须同步更新 `structure/` 下对应 `.md` 与根目录 `structures.md`**、密钥/数据不入库、提示词/设计要求、结构文档写法、提交检查清单等）见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。`structure/` 共 129 份逐文件文档，`structures.md` 为总索引。
 
 ---
 
@@ -244,7 +305,7 @@ npm.cmd run build:win      # 重新打包 Windows 桌面版（图标 → 安装�
 DeepFin/
 ├─ server.js                  服务入口（加载 .env.local → createApp → 监听 127.0.0.1；浏览器/开发模式）
 ├─ start.bat                  Windows 启动脚本（优先已构建桌面程序/启动器，其次开发模式 Electron；保留 node server.js 说明）
-├─ package.json / package-lock.json / LICENSE / .gitignore / README.md / structures.md
+├─ package.json / package-lock.json / LICENSE / .gitignore / README.md / CHANGELOG.md / structures.md
 ├─ electron/                  桌面外壳：main.cjs（单实例/后端装配/窗口/安全/退出）、preload.cjs（最小只读标志）
 ├─ public/                    正式单页应用（原生 HTML/CSS/ES Modules，无构建、无外链）
 │  ├─ index.html / styles.css（原型基线） / styles.app.css（页面与创作台补充） / favicon.svg
@@ -269,9 +330,9 @@ DeepFin/
 ├─ examples/                  示例插件与市场注册表（example-markdown-format；deepfin.pdf/docx 占位）
 ├─ scripts/                   build-market.mjs、make-icon.mjs、run-desktop.mjs、build-launcher.mjs、launcher/DeepFinLauncher.cs
 ├─ build/                     应用图标（icon.ico 多尺寸、icon.png；由 make-icon.mjs 生成，入库）
-├─ tests/                     node:test 自动化（含 studio.test.mjs、art.test.mjs）、helpers、真实冒烟（real-api/real-creative/real-art）、ui/（cdp.mjs、real-ui.mjs、desktop-smoke.mjs）
-├─ docs/                      FRONTEND.md、DESKTOP.md、API.md、ARCHITECTURE.md、DEVELOPMENT.md、PLUGINS.md、STRUCTURE_GUIDE.md、screenshots/
-├─ structure/                 逐文件结构说明（与代码同步；见 structures.md；共 128 份）
+├─ tests/                     node:test 自动化（含 studio.test.mjs、art.test.mjs）、helpers、真实冒烟（real-api / real-creative / real-art / real-release）、ui/（cdp.mjs、real-ui.mjs、desktop-smoke.mjs）
+├─ docs/                      FRONTEND.md、DESKTOP.md、API.md、ARCHITECTURE.md、DEVELOPMENT.md、PLUGINS.md、STRUCTURE_GUIDE.md、RELEASE_NOTES_v0.1.0.md、screenshots/
+├─ structure/                 逐文件结构说明（与代码同步；见 structures.md；共 129 份）
 ├─ design/                    已审批设计资料与交互原型（只读基线，未修改）
 ├─ research/                  提示词研究草案（只读；01/02/03/04~09 已落地）
 ├─ data/                      开发/浏览器模式运行时数据（gitignore；首次启动自动创建）
@@ -307,8 +368,10 @@ data/
 - [docs/PLUGINS.md](docs/PLUGINS.md) — 插件规范、manifest、市场注册表格式、示例插件
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发规范（structure 同步、密钥/数据边界、模型通道、测试与截图约定；**§14 为里程碑 4；§15 为里程碑 5 约定**）
 - [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md) — `structure/` 文档规范与映射
-- [structures.md](structures.md) — `structure/` 总索引与总说明（124 份文档；含里程碑 4 新增/同步清单）
-- [design/README.md](design/README.md)、[research/README.md](research/README.md) — 设计与提示词研究基线（只读）
+- [structures.md](structures.md) — `structure/` 总索引与总说明（129 份文档；含里程碑 4/5/6 新增/同步清单）
+- [CHANGELOG.md](CHANGELOG.md) — 变更记录（v0.1.0 及里程碑 1–5 摘要）
+- [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md) — v0.1.0 发布说明：下载附件、校验值（SHA256）、安装/数据目录、已知限制
+- [design/README.md](design/README.md)、[research/README.md](research/README.md)、[research/sources.md](research/sources.md) — 设计与提示词研究基线（只读）
 
 ---
 
@@ -319,23 +382,32 @@ data/
 - 全局口味分析/归纳的暂停（仅取消）、并发分析队列限流；自动连写进程重启后的自动续跑（当前收敛为 interrupted，需再次发起）。
 - 独立 `epubcheck` 校验；旧 M4 图片记录（宽高为 null）的批量回填；NSIS 安装向导自动化测试。
 - 桌面的自动下载更新（当前只检查并展示 Release 链接）、代码签名、托盘/开机自启。
-- `tests/smoke/real-art.mjs` 的 `image` 结果块序列化修正后尚未再跑真实生图（下一次运行会写入完整 image 信息）；真实冒烟 `smoke:real` / `smoke:creative` 本轮未重跑。
+- 历史真实冒烟 `smoke:real` / `smoke:creative` 发布前未重跑（控制成本；其中 `smoke:creative` 依赖旧的 `characters/:cid/image/generate` 兼容接口，该接口保留且仍由 `projects-api.test.mjs` mock 覆盖；`smoke:art` 已在 M6 修复脚本后重跑通过并得到完整结果 JSON）。
+- 独立 EPUBCheck 只对真实链路导出的 1 章 + 1 图样本跑过（通过）；对其它复杂内容的 EPUB 兼容性仍以实际阅读器为准。
 
 ## 已知限制（如实说明）
 
 - **前端/桌面**：只在 Chromium/Edge 与 Windows 上验证；无 Firefox/Safari/macOS/Linux 测试。无后端分页（书库限 500、作品限 200、图片选择器一次列出全部图片）。主题不跟随系统；首次加载可能有极短亮色闪烁。便携版每次启动需解压（本机约 30 秒）。NSIS 安装包仅构建、未做真实安装/卸载自动化测试。
 - **沙箱兼容**：启动器仅在 OS build < 19041 时对子进程关闭 Chromium 沙箱（如本机 Windows Server 2019 17763，否则窗口进程启动即崩溃）；现代 Windows 10 2004+/11 保持沙箱开启。旧内核直接双击原始便携版可能无法启动，请用 `dist\知鱼 DeepFin.exe` 或 `start.bat`。
 - **桌面配置**：打包版不读取 `.env.local`；首次使用需在设置页填写模型 Key（或在数据目录预置 `settings.json`）。`%APPDATA%` 不可写的受限环境中安装版可能无法启动（改用便携版或 `DEEPFIN_DATA_DIR`）。
-- **创作台/插图**：单章导出仅 TXT；MD 单文件不内嵌图片（自包含用 MD-ZIP/EPUB）；EPUB 为自实现打包器（测试校验 ZIP 结构、首条 `mimetype` 未压缩、XML 转义、图片条目，未跑独立 epubcheck）；插图与图注不计字数；AI 重写/扩写/润色把原图标记保留到新正文末尾；插图按段落之后插入（非字符级夹注）；上传仅 PNG/JPG/WEBP 且默认 ≤8MB（GIF/SVG 拒绝）；旧 M4 图片记录 `width/height` 仍为 null（M5 起生成/上传/人物图会解析）；全自动连写轮询间隔 1.3s；创作台在 1100px 宽度下窄列可用但更窄未做单栏折叠。
+- **创作台/插图**：单章导出仅 TXT；MD 单文件不内嵌图片（自包含用 MD-ZIP/EPUB）；EPUB 为自实现打包器（测试校验 ZIP 结构、首条 `mimetype` 未压缩、XML 转义、图片条目，未跑独立 epubcheck）；插图与图注不计字数；AI 重写/扩写/润色把原图标记保留到新正文末尾；插图按段落之后插入（非字符级夹注）；上传仅 PNG/JPG/WEBP 且默认 ≤8MB（GIF/SVG 拒绝）；旧 M4 图片记录若 `width/height` 为 null，会在读取图片库时按文件头懒回填并写回索引（缺失/损坏文件保持 null；M5 起生成/上传/人物图都直接解析）；全自动连写轮询间隔 1.3s；创作台在 1100px 宽度下窄列可用但更窄未做单栏折叠。
 - **画图工坊**：仅文生图（不做图生图/参考图/局部重绘/自定义负面提示词）；画面情节描述由模型生成约 80–200 字、服务端最长 500 字不硬截断；人物模式需先选人物（无人物先提取）；「重画」按已保存的描述与画风重新计费生成，不沿用未保存的编辑；画风提示词「用户优先」通过把输入框内容中预设原文之外的追加部分排到预设之前实现——若整段改写则整段视为自定义词（预设原文仍附后）；默认画风仅在请求未带画风字段时自动套用，显式清空画风即本次不用；插入章节固定文末 + 宽度中，章节保存为草稿并生成新版本；图库筛选在前端一次取回全部图片（未分页）；图片详情/结果卡/弹窗中删除不可恢复；复制描述依赖浏览器剪贴板权限；空描述时人物弹窗点「生成形象图」会先自动写一段描述（多 1 次文本调用）；未配置画图模型时无法生成（图库/预设/默认画风仍可用），未配置文本模型时只能手写描述。
 - **画图模型与成本**：出图质量、可用尺寸与模型行为取决于你所配置的画图服务；Z-Image-Turbo 主模型失败会自动尝试备用模型并可能按尺寸链重试（增加调用与费用，响应 `meta.sizesTried`/`fallbackUsed` 可见）；真实链路本次验证为 1 次场景描述 + 1 张图，但冒烟脚本因两次断言错误重跑，实际消耗 3 次短文本 + 3 张图（约 ¥0.3）。
 - **导入/导出**：EPUB 导入不支持加密/DRM、ZIP64、非 UTF-8 OPF/正文；图片仅导入 PNG/JPG/GIF/WEBP（每本 ≤200 张、单张 ≤5MB、总 ≤30MB），SVG/远程/`data:` 图片跳过并 warning；TXT 的插图占位符为 `[插图：图注]`/`[插图]`。导入/导出均为确定性代码，不调用模型。
 - **插件**：与宿主同进程运行，`permissions` 仅声明展示，不是安全沙箱；只安装可信插件。
 - **口味分析**：分块重叠为上一块末尾固定字数（可能从句子中间开始），引文校验对照整本书；汇总分块超过 24 个时均匀抽样送入 02；全局画像自动更新在每次单书分析结束前串行执行，未做重试队列。示例数据（`sample:true`）不参与真实分析注入、03 聚合与默认例句检索。
 - **创作引擎**：手动生成/对话改写不自动跑自检或更新圣经（仅自动连写按设置执行）；`deepseek-flash` 为思考型模型、响应较慢，章节字数可能低于目标（仅 warnings 不硬截断）；滚动摘要可能滞后于手动生成的最新章。`personaReport` 开启后 `overall`/`summary` 为口吻包装文字（≤300 字），原文字保存在 `overallOriginal`/`summaryOriginal`，结构化字段不变。
-- **模型**：输出质量依赖上游；代码只保证结构清洗、引文/JSON 校验与降级标注。本轮浏览器/桌面 E2E 全部 mock（不花钱），仅 `smoke:art` 做了真实调用（3 次文本 + 3 张图，约 ¥0.3，详见「开发与测试」）；真实链路历史记录来自里程碑 1/2 的冒烟。
+- **模型**：输出质量依赖上游；代码只保证结构清洗、引文/JSON 校验与降级标注。浏览器/桌面 E2E 全部 mock（不花钱）；发布前真实调用为 `smoke:release`（6 次文本 + 2 次免费 embedding + 1 张图）与 `smoke:art` 重跑（1 次文本 + 1 张图），合计约 ¥0.3–0.5；M5 的 `smoke:art` 历史 3 次运行（3 文本 + 3 图，约 ¥0.3）详见「开发与测试」与 structure 文档。真实链路历史记录另见里程碑 1/2 的冒烟。
+- **EPUBCheck / NSIS**：EPUBCheck 5.4.0 已对真实链路导出样本通过（0 errors / 0 warnings）；NSIS 安装包静默安装/卸载冒烟**未验证**（最终安装包 3 次 `/S` 均 exit 0 约 16s 但未产生安装目录/注册表/快捷方式，无残留；详见 [docs/DESKTOP.md §10.3](docs/DESKTOP.md)）；推荐使用便携版 + 启动器；未签名导致 SmartScreen 提示属于预期。
 - **测试**：E2E 依赖 `data-*` 选择器与 mock 上游行为；自测数据为 mock 示例，不含真实密钥/用户数据。
+
+## 致谢
+
+- **研究来源**：口味分析（01/02/03）、逐章生成（04/05/08/09）、一致性自检（06）、人物图鉴（07）与创作对话口吻等提示词设计，参考了 [research/sources.md](research/sources.md) 中列出的论文、开源项目、写作教材与文章（如 Save the Cat 节拍、Scene/Sequel、Re3 递归重写、novelist / oh-story-claudecode / awesome-story-skills 等），以及 [research/README.md](research/README.md) 的方法说明；研究资料作为只读基线保留在仓库中，未在本版本中修改。
+- **设计与原型**：界面信息架构与 E 亮色 / F 暗色设计 token 来自项目 `design/` 下已审批的 `ui-prototype.html` 与 `design/README.md`（只读基线）。
+- **开源与平台**：感谢 Electron、electron-builder、Node.js 以及 DeepSeek、硅基流动等为本项目提供运行与模型能力的基础设施；各组件遵循其各自许可证。
+- **参与试用与反馈**：感谢在里程碑验收中提出需求与问题清单的用户与 Chief，包括导出增强、画图工坊与发布前检查等要求。
 
 ## 许可证
 
-[PolyForm Noncommercial License 1.0.0](LICENSE)（非商业用途）。最终开源仓库：`github.com/Gen1us1337/DeepFin`。本轮只做本地 git 提交，**未添加远端、未推送到 GitHub**。
+[PolyForm Noncommercial License 1.0.0](LICENSE)（非商业用途：允许个人非商业使用、修改与分发，**禁止商业盈利**；许可全文见 `LICENSE`）。最终开源仓库：`github.com/Gen1us1337/DeepFin`。本轮只做本地 git commit，**未添加远端、未推送到 GitHub**（建仓库、推送、发 Release 由 Chief 完成）。

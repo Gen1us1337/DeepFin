@@ -509,3 +509,28 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 测试：`tests/art.test.mjs` 4 用例（全绿）；`npm test` 91/91；`tests/ui/real-ui.mjs` 33 步/33 张截图（约 120s，零 JS/CSP/console.error）；`desktop-smoke.mjs` 8 步（含桌面窗口内进入画图工坊，新增 `desktop-exe-art.png`）；真实冒烟 `tests/smoke/real-art.mjs`：deepseek-flash 1 次画面情节描述（224 字/1.5s）+ Z-Image-Turbo 1 张（1024×1536 PNG 1,626,231 字节/约 16s，`last-art-image.png`），最终运行 exit 0（总真实消耗 3 文本 + 3 图，约 ¥0.3，多出的 2 次为冒烟脚本断言错误导致的重跑；详见 `structure/tests/smoke-real-art.md`）。
 - 取舍/限制：文生图（不做图生图/局部重绘/参考图/自定义负面词）；场景描述长度未硬截断（模型约 80–200 字，最长 500）；`insert` 固定章末 + medium；画风「自定义词」按是否包含预设原文做拆分（用户改写预设原文后整段算自定义，同时仍附预设原文）；图片库筛选在前端、无分页；复制描述依赖剪贴板权限；生成图质量由模型决定。
 - 安全/隐私：密钥不落日志；提示词只发往用户配置的文本/画图服务；记录与图片仅存本机 `data/projects/<id>/`。
+
+---
+
+## 20. 里程碑 6 / v0.1.0 发布准备（收尾验收 · 真实链路 · 发布文档 · 最终构建）
+
+### 20.1 修复与兼容
+- **旧图片记录宽高懒回填**：`ProjectImageService._backfillDimensions` 在 `list()`/`get()` 读取图片库时，对 `width/height` 为 null 的旧记录（M4 及更早）读取 `images/<file>` 头部（PNG/JPEG/WEBP/GIF）解析宽高并写回 `images.json`；文件缺失/损坏/无法解析保持 null，不阻塞列表/详情。旧人物形象图懒登记（`_syncCharacterImages`）后同样会被回填。对 API 契约无破坏（仅把原本为 null 的字段补为实际值）；测试见 `tests/art.test.mjs`（第 4 用例）。
+- 其余模块（章节/导出/画图工坊/分析/插件/桌面外壳）本里程碑未改行为；`package.json` 仅新增 `smoke:release` 脚本；`.gitignore` 增加 `tests/smoke/last-release-*`。
+
+### 20.2 发布前真实链路验证（无 mock）
+- `tests/smoke/real-release.mjs`：临时数据目录 + 真实 `.env.local`（DeepSeek deepseek-flash / 硅基流动 bge-m3 / Z-Image-Turbo）走完整链路：导入示例书 TXT → 单书分析（01→02 + 自动 03 全局：LLM 3 次；embedding 1 批）→ 我的口味（来源书含本书）→ 新建原创参照作品（2 章×700 字，global+本书档案）→ 大纲（04，1 次 LLM）→ 确认 → 第 1 章（05，1 次 LLM，1194 字）→ 画图工坊画面情节描述（1 次 LLM，205 字）→ 1 张 Z-Image-Turbo（`asPortrait`，1024×1536 PNG 1,637,694 字节）→ 插入章节文末（新版本、字数不变）→ 单章 TXT / 全书 TXT / EPUB（结构断言 + EPUBCheck）→ 核对作品统计/人物形象图/图片库/版本。**12/12 步，82.9s，一次通过**；LLM fetch=6、Embedding fetch=2（免费）、Image fetch=2（1 生成 + 1 URL 下载，实际 1 张图）。
+- `tests/smoke/real-art.mjs` 修复脚本后重跑：4/4、22.4s；1 次文本 + 1 张 1024×1536 PNG（1,712,339 字节）；Image fetch=2（1 生成 + 1 下载）。结果 JSON 的 `image` 块已完整。
+- 两脚本合计 M6 真实花费：7 次短/中文本 + 2 张图 + 2 次免费 embedding ≈ ¥0.3–0.5（≤ ¥1；以账单为准）。`smoke:real` / `smoke:creative` 本轮未重跑（成本控制；脚本保留）。
+- 结构校验：`tests/studio.test.mjs` 与 `real-release` 对 TXT/MD/MD-ZIP/EPUB 的确定性结构断言通过；导出零模型调用。
+
+### 20.3 EPUBCheck 与 NSIS
+- EPUBCheck 5.4.0（Java 27；jar 与依赖取自 Maven Central，放在已忽略的 `tests/.tmp`）校验真实链路导出的 EPUB（1 章 + 1 图）：**通过**（EPUB 3.3 规则，`No errors or warnings detected.`，0 fatals/0 errors/0 warnings/0 infos，exit 0）。项目不引入运行时 Java/epubcheck 依赖；仅真实样本通过，不外推所有边界。
+- NSIS 安装包静默安装/卸载：最终 `DeepFin-Setup-0.1.0.exe` 三次尝试（`/S /D=E:\DeepFinNsisTest`、`/S /D=E:\DeepFinNsisTest2`、`/S`）均 exit 0（约 16s）但未产生安装目录/注册表/快捷方式，无残留；判断为当前受限环境/静默模式限制，**安装版未验证**；GUI 向导未人工走查。便携版 + 启动器链路已实测，为当前推荐分发方式。细节见 `docs/DESKTOP.md §10.3`。
+
+### 20.4 发布物与仓库卫生
+- 最终 exe（`dist/`，gitignore）：启动器 14,336B、便携版 80,254,346B（76.54MB）、安装包 87,682,124B（83.62MB）；SHA256 见 README / `docs/RELEASE_NOTES_v0.1.0.md` / `docs/DESKTOP.md §10.1`。最终 exe `desktop-smoke` 8/8（37.7s）。
+- 全历史检查：5 个真实 key 值 × 6 个提交 0 命中；475 个受控文件/478 个历史路径中禁用路径（`.env.local`、`data/`、`dist/`、`node_modules/`、`tests/.tmp/`、`.deepfin-*`、`tests/smoke/last-*`、`_fail*`、`release/`）均为 0；无 >50MB 文件或历史 blob；`.git` 约 77.5MB；`design/`、`research/` 自 M4 起无改动；工作区无失败截图/temp 残留。
+- 发布文档：README 终稿（中英简介、v0.1.0 状态、Release 附件/数据目录/SmartScreen、功能特性、使用须知 9 节、FAQ 10 问、开发与测试、目录、文档、致谢、许可证）；`CHANGELOG.md`；`docs/RELEASE_NOTES_v0.1.0.md`（附件/字节/SHA256/验证摘要/已知限制）；`docs/API.md §15.9`、`docs/FRONTEND.md` M6 备注、`docs/DESKTOP.md §10`、`docs/DEVELOPMENT.md §16`、`structures.md`（129 份 + 本轮摘要）。本地 Markdown 链接检查：实际文件链接 0 缺失（代码示例里的行内标记 5 条误报）。
+- 已知遗留：NSIS 安装版未验证（受限环境）；exe 未签名；便携版首次解压 30–40s；`smoke:real`/`smoke:creative` 未重跑；EPUBCheck 仅真实样本；画图工坊仅文生图；单章导出仅 TXT；MD 单文件不内嵌图片。以上均写入 README 与 Release Notes。
+

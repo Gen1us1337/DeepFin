@@ -23,3 +23,8 @@ npm.cmd test                       # 全量（91 用例）
 
 ## 依赖 / 辅助
 `node:test`、`node:assert/strict`、`node:fs/promises`；`tests/helpers.mjs`（`startTestApp`、`startMockUpstream`、`createCreativeMockHandler`、`modelEnv`、`waitForTask`）；`src/creation/projectImages.js`（`readImageDimensions`）。`setup(envOverride)` 可传 `{}` 创建未配置模型的应用；`newProject(api, overrides, {withOutline})` 先 demo seed 再建作品，`withOutline` 时用 mock 04 生成 3 章大纲并确认，返回 `{pid,cids,outline,characters}`。图片 mock 返回 `build/icon.png`（256×256 可见 PNG），故生成图 `width/height=256`、`bytes=3421`。
+
+---
+
+## 里程碑 6 增补
+- 第 4 用例末尾新增旧记录宽高回填断言：直接用 `app.services.projectStore.mutateImageIndex` 写入两条 width/height=null 的旧记录（`img_legacy_old` 有真实 `build/icon.png` 文件；`img_legacy_missing` 文件不存在），`GET /projects/:id/images` 后：前者 width/height 回填为 256 并写回 `images.json`，再次读取保持 256；后者仍为 null 且请求不报错。

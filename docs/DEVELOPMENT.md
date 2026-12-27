@@ -251,3 +251,38 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 - 真实冒烟超出单次预算（3 张图 ≈ ¥0.3，脚本断言错误所致）；后续改 `real-art.mjs` 后先做语法/字段核对再运行。
 - 画图工坊仅文生图；没有图生图/参考图/局部重绘/自定义负面词；场景描述长度不硬截断；图库筛选在前端无分页；插入固定章末+medium；旧 M4 图片记录宽高仍 null。
 - 桌面冒烟在无模型 Key 的干净环境验证画图工坊入口/预设/人物空态/自由创作输入与未配置引导；真实出图在浏览器 mock E2E 与真实冒烟中验证。
+
+---
+
+## 16. 里程碑 6 / v0.1.0 收尾开发补充
+
+### 16.1 收尾修补
+- **旧图片宽高懒回填**：`ProjectImageService._backfillDimensions`（`list()`/`get()` 在 `_syncCharacterImages` 后调用）对 `width/height` 为 null 的旧记录读文件头（`readImageDimensions`）并写回 `images.json`；缺失/损坏文件保持 null 不报错。`tests/art.test.mjs` 第 4 用例新增两条旧记录（有文件/缺文件）断言；`tests/art.test.mjs.md` / `creation/projectImages.js.md` 已追加“里程碑 6 增补”。
+- **`tests/smoke/real-art.mjs` 修复后重跑**：补上图片步骤返回 `data: imageInfo`，`source` 断言按 `asPortrait` 期望 `'character'`；Image fetch 计数说明改为“1 张图 = 1 次生成 + 可能 1 次 url 下载”（不是重试）。重跑 4/4、22.4s，`last-art-result.json` 的 `image` 块完整。
+- **清理**：删除 `docs/screenshots` 下 `_fail.png`/`_desktop-fail.png` 等失败产物；测试后手动清理 `dist\data`、`dist\.deepfin-runtime` 与 NSIS 临时目录；`tests/.tmp`（含 EPUBCheck、真实冒烟临时文件）保持 gitignore 不入库。
+
+### 16.2 真实冒烟脚本与真实消耗（2026-12-27）
+- `tests/smoke/real-release.mjs`（新增，`npm run smoke:release`）：真实链路 12 步（导入 TXT → 分析 → 我的口味 → 新建原创作品 2 章×700 字 → 大纲 → 确认 → 写第 1 章 → 场景描述 → 1 张 Z-Image-Turbo（asPortrait）→ 插章 → 单章/全书 TXT + EPUB → 核对）。**第一次运行即 12/12 通过、82.9s、exit 0**；LLM fetch=6（分析 3 + 大纲 1 + 第 1 章 1 + 场景描述 1）、Embedding fetch=2（批量向量 1 + 查询向量 1；bge-m3 免费）、Image fetch=2（1 次生成 + 1 次 URL 下载；实际 1 张图 1024×1536 PNG 1,637,694 字节，约 9.8s，无备用/无尺寸重试）；EPUB 1,646,118 字节 / 8 条目，sha256 `89a7d12a589a6bfd3856e51b0f5f43f3e0cc012f687e90b737b592abc4739e06`；导出零模型调用。结果 `tests/smoke/last-release-result.json`（含 exports/image/verify）。
+- `tests/smoke/real-art.mjs` 重跑：4/4、22.4s；LLM=1、Image fetch=2（1 张图：1024×1536 PNG 1,712,339 字节 / 1672.2KB，约 19.2s）。
+- **M6 真实花费合计**：7 次短/中文本（deepseek-flash）+ 2 张 Z-Image-Turbo + 2 次免费 embedding ≈ **¥0.3–0.5（≤ ¥1）**；M5 时的 3 文本 + 3 图约 ¥0.3 另计。`smoke:real` / `smoke:creative` 未重跑（控制成本）；脚本保留，静态兼容检查：`characterService.generateImage` 兼容接口未改语义且 `projects-api.test.mjs` mock 覆盖。
+
+### 16.3 EPUBCheck 5.4.0 独立校验（通过）
+- Java 27 可用；官方 GitHub Release zip 下载三次 60s 超时 → 改用 Maven Central 的 `org.w3c:epubcheck:5.4.0` jar + 递归解析 pom 下载依赖到 `tests/.tmp/epubcheck-lib`（icu4j 77.1 14.6MB 首下超时后单独补下；twelvemonkeys imageio-jpeg/core/metadata/common-lang/io/image 3.12.0 以解决 `JPEGImageReaderSpi`/`Validate` 缺失）。说明：这是为本次一次性校验临时拼装的 classpath，未引入项目依赖/运行时依赖，`.gitignore` 的 tests/.tmp 不入库。
+- 校验对象：`tests/.tmp/release-export.epub`（真实链路导出，1 章 + 1 图，1,646,118 字节）。
+- 命令：`java -cp "tests/.tmp/epubcheck-5.4.0.jar;tests/.tmp/epubcheck-lib/*" com.adobe.epubcheck.tool.Checker tests/.tmp/release-export.epub` → **exit 0**；输出：`Validating using EPUB version 3.3 rules. / No errors or warnings detected. / Messages: 0 fatals / 0 errors / 0 warnings / 0 infos / EPUBCheck completed`（`tests/.tmp/epubcheck-out.txt`）。
+- 结论：EPUB 导出纯 Node 标准库打包器对真实样本通过独立校验；不外推为所有边界（复杂 CSS/字体/EPUB2）都通过；项目仍不引入运行时 epubcheck。
+
+### 16.4 NSIS 安装包静默安装/卸载冒烟（尝试 3 次，未验证）
+- 最终 `dist/DeepFin-Setup-0.1.0.exe`：`/S /D=E:\DeepFinNsisTest`、`/S /D=E:\DeepFinNsisTest2`、仅 `/S`（默认目录）三次均 **exit 0**（约 16s），但安装目录未创建、`%LOCALAPPDATA%\Programs` 无 DeepFin/知鱼、`%APPDATA%\DeepFin` 仅旧 `write-test.txt`、HKCU Uninstall 无条目、开始菜单/桌面无快捷方式；`E:\DeepFinNsisTest*` 不存在，无残留。判断为当前受限环境/静默安装模式下安装未实际落盘（原因未进一步定位）。**因此安装版未验证**；便携版 + 启动器已实测通过并作为推荐分发方式。详见 `docs/DESKTOP.md §10.3`。
+
+### 16.5 最终验证与打包（2026-12-27）
+- `npm test` → **91/91**（约 60s，mock）；`node tests/ui/real-ui.mjs` → **33/33**（109.0s，33 张截图，JS/CSP/console.error 均为 0）；`node tests/ui/desktop-smoke.mjs`（最终 exe）→ **8/8**（37.7s，4 张桌面截图）；`smoke:release` 12/12；`smoke:art` 4/4。
+- 最终打包：`npm.cmd run build:win`（安装包 17:12:26、便携版 17:17:51、启动器 17:17:54）。产物与 SHA256 见 `docs/DESKTOP.md §10.1`、`docs/RELEASE_NOTES_v0.1.0.md`、README 快速开始表。
+- 全历史密钥/数据检查：`.env.local` 的 5 个 key 值 × 6 个提交 `git grep -F -l` → **0 命中**；`git ls-files` 475 个文件，禁用路径（`.env.local`/`data/`/`dist/`/`node_modules/`/`tests/.tmp/`/`.deepfin-*`/`tests/smoke/last-*`/`docs/screenshots/_*`/`release/`）**0 个**；历史 478 个不同路径中禁用路径 **0 个**；HEAD 跟踪最大文件 `design/_tools/candidates/A_zimage_2048_native.png` 2.41 MB，无 >50MB 文件/历史 blob；`.git` 约 77.5 MB；`design/`、`research/` 自 M4 起无改动。工作区根目录无 `_fail`/`.deepfin*`/`.tmp` 残留。
+- 文档：README 终稿（中英简介、v0.1.0 状态、Release 附件与数据目录、功能特性、使用须知 9 节、FAQ 10 问、开发与测试、目录结构、文档/致谢/许可证）；`CHANGELOG.md`；`docs/RELEASE_NOTES_v0.1.0.md`（下载表+SHA256+验证摘要+已知限制）；`docs/API.md §15.9`；`docs/ARCHITECTURE.md §20`（见下）；`docs/FRONTEND.md` M6 备注；`docs/DESKTOP.md §10`；`structures.md` 129 份 + 本轮摘要；本地链接检查（README/CHANGELOG/structures/docs）实际文件链接 0 缺失（5 条代码示例行内标记误报，非文件链接）。
+
+### 16.6 遗留 minor 限制（发布说明同步）
+- NSIS 安装版未验证（见 16.4）；未签名；便携首次解压 30–40s；旧内核需启动器。
+- `smoke:real` / `smoke:creative` 未重跑；EPUBCheck 仅覆盖 1 章 + 1 图真实样本；画图工坊仅文生图；单章导出仅 TXT；MD 单文件不内嵌图片；旧图片宽高在读取时回填（缺失文件保持 null）。
+- 真实图片/结果与 EPUBCheck 依赖、导出 EPUB 均在 `tests/.tmp` 或 `tests/smoke/last-*`，均不入库；如需复核 EPUBCheck 需重新下载依赖（Maven Central 路径已记录于 16.3）。
+

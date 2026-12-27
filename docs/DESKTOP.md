@@ -180,3 +180,40 @@ npm.cmd run build:win
 - 仍未做：NSIS 安装向导真实安装/卸载自动化、代码签名、旧内核真实旧机验证、自动下载更新；`dist\data` 清理由测试后手动执行（脚本未自动删除）。
 - 便携版首次解压约 29–42s；旧内核/受限环境请用 `dist\知鱼 DeepFin.exe` 启动。
 
+
+---
+
+## 10. 里程碑 6 / v0.1.0 最终打包与实测（2026-12-27）
+
+### 10.1 最终构建
+- 命令：清除 `ELECTRON_RUN_AS_NODE` 与代理环境变量后 `npm.cmd run build:win`（`CSC_IDENTITY_AUTO_DISCOVERY=false`；Electron/electron-builder 镜像指向 npmmirror）。流程：`make-icon` → electron-builder（nsis + portable）→ `build-launcher`；无代码签名（跳过）。构建内容包含 M6 的旧图片宽高懒回填（`src/creation/projectImages.js`）及所有 M5 前端/后端改动；白名单仍不包含 `.env.local`、`data/`、`tests/`、`design/`、`research/`、`structure/`、`docs/`。
+- 产物（`dist/`，gitignore）：
+
+| 文件 | 字节数 | 大小 | 构建时间 | SHA256 |
+|---|---:|---:|---|---|
+| `E:\idea project\dsh\DeepFin\dist\知鱼 DeepFin.exe` | 14,336 | 14 KB | 2026-12-27 17:17:54 | `f5ec4f76460c1b059337f7bce30bcbfd4102280b626612818530f7eb4b14f447` |
+| `E:\idea project\dsh\DeepFin\dist\DeepFin-0.1.0-portable.exe` | 80,254,346 | 76.54 MB | 2026-12-27 17:17:51 | `9e1236f4b8d2a064adbd083cf916ec09ac4deffeb0a8e4a9600b7b97a5039942` |
+| `E:\idea project\dsh\DeepFin\dist\DeepFin-Setup-0.1.0.exe` | 87,682,124 | 83.62 MB | 2026-12-27 17:12:26 | `a817e68eb75a4a4f7e04f1cd29aef823c8bcf920cb64e39b8f9377732543bec2` |
+| `dist\DeepFin-Setup-0.1.0.exe.blockmap` | 91,910 | 0.09 MB | 2026-12-27 17:12:43 | `978d8f2213ac77ff320abd804d0245147b5350808f7cefdbb6e60f3417947dd7` |
+| `dist\win-unpacked\知鱼 DeepFin.exe` | — | — | — | 解包版（调试/自测用，不随 Release 分发） |
+
+SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转为小写）。便携版 7z（`-mx=9`）压缩耗时约 5 分钟（17:12→17:17）。
+
+### 10.2 最终 exe 桌面自测（`node tests/ui/desktop-smoke.mjs`，8 步，通过）
+- **8/8 步通过，耗时 37.7s**（最终 exe；首次启动/便携解压 25.9s）。结果 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 步骤：启动器→便携版→Electron 窗口（标题/品牌/preload 只读/未暴露 require·process/JS·CSP 错误 0）→运行信息（`packaged=true`、`portableMode=true`、仅 `127.0.0.1:8787`、数据目录 `dist\data`）→真实导入 TXT 落盘→设置页读取且密钥不回显→桌面窗口内载入示例数据+新建作品进入创作台并落盘→**进入画图工坊**（侧栏 6 项、作品自动选中、15 个预设、人物空态与提取引导、自由创作可输入、无画图模型时显示「画图模型未配置」「去设置配置画图模型」且生成按钮禁用、JS/CSP 错误 0）→关闭窗口（进程退出 code=0、8787 释放）。
+- 截图（4 张，已重新生成）：`docs/screenshots/desktop-exe-{library,settings,studio,art}.png`。
+- 测试后已手动清理 `dist\data` 与 `dist\.deepfin-runtime`，无残留 Electron 进程、8787 端口空闲。
+
+### 10.3 NSIS 安装包静默安装/卸载冒烟（已尝试，未通过/未验证——如实记录）
+- 尝试 3 次（均针对最终 `DeepFin-Setup-0.1.0.exe`）：
+  1. `Start-Process -ArgumentList '/S', '/D=E:\DeepFinNsisTest' -Wait` → exit 0，约 16s；目录未创建、HKCU Uninstall 无 DeepFin 条目、无开始菜单/桌面快捷方式。
+  2. 单个参数字符串 `"/S /D=E:\DeepFinNsisTest2"` → exit 0，16.2s；同样无任何安装结果。
+  3. 仅 `/S`（默认目录）→ exit 0，16.3s；`%LOCALAPPDATA%\Programs` 下无 DeepFin/知鱼目录、`%APPDATA%\DeepFin` 仅有旧的 `write-test.txt`、HKCU Uninstall 无条目、无快捷方式；`E:\DeepFinNsisTest*` 均不存在。
+- 检查过 `%LOCALAPPDATA%`、`%APPDATA%`、`E:\` 最近修改目录、桌面与开始菜单快捷方式、HKCU Uninstall 注册表项（安装前后均为 0 条 DeepFin/知鱼相关）；未发现残留，已清理测试目录。**结论：在当前受限环境中 NSIS 静默安装会以 exit 0 结束但不产生安装文件/注册表/快捷方式（环境/权限或 electron-builder 静默模式限制，原因未进一步定位），因此「安装后程序可用 + 卸载清理」未得到验证；GUI 交互安装向导也未人工走查。** 便携版 + 启动器链路已实测通过，作为当前推荐分发方式；有正常桌面权限的用户可手动运行 `DeepFin-Setup-0.1.0.exe` 走安装向导（未自动化验证）。
+- 局限：`%APPDATA%`/用户安装目录在此环境受限（M3 已记录 Chromium 沙箱/受限 %APPDATA% 问题）；建议后续在普通 Windows 10/11 桌面环境补一次真实安装/卸载验收。
+
+### 10.4 其它发布前校验（与桌面相关）
+- 便携版/安装包/启动器未代码签名（SmartScreen 预期提示）；旧内核仍需启动器；打包版不读 `.env.local`，首次使用到设置页填 Key。
+- 真实 EPUBCheck 5.4.0 校验在真实链路（`tests/smoke/real-release.mjs`）导出的 EPUB 上通过（见 README / CHANGELOG / RELEASE_NOTES）。
+

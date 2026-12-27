@@ -1,3 +1,4 @@
+import fsp from 'node:fs/promises';
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { newId } from '../core/ids.js';
 import { sniffImageMime } from '../models/image.js';
@@ -155,9 +156,37 @@ export class ProjectImageService {
     });
   }
 
-  /** 图片库列表（按创建时间倒序；含旧人物形象图懒登记）。 */
+  /**
+   * 里程碑 6：旧记录（M4 及更早）的 width/height 为 null 时，在读取图片库时按文件头懒回填并写回 images.json。
+   * 只处理有文件且可解析出宽高的记录；文件缺失/损坏静默跳过（不阻塞列表/详情）。
+   */
+  async _backfillDimensions(projectId) {
+    const idx = await this.store.getImageIndex(projectId);
+    const pending = (idx.images || []).filter((x) => x && x.file && (x.width == null || x.height == null));
+    if (pending.length === 0) return;
+    const updates = [];
+    for (const rec of pending) {
+      try {
+        const abs = this.store.resolveImagePath(projectId, rec.file);
+        if (!abs) continue;
+        const buf = await fsp.readFile(abs);
+        const dims = readImageDimensions(buf, rec.mime || '');
+        if (dims.width && dims.height) updates.push([rec.id, dims.width, dims.height]);
+      } catch { /* 文件缺失/不可读：保持 null，不阻塞读取 */ }
+    }
+    if (updates.length === 0) return;
+    await this.store.mutateImageIndex(projectId, (ix) => {
+      for (const [id, width, height] of updates) {
+        const rec = ix.images.find((x) => x.id === id);
+        if (rec) { rec.width = width; rec.height = height; }
+      }
+    });
+  }
+
+  /** 图片库列表（按创建时间倒序；含旧人物形象图懒登记与旧记录宽高懒回填）。 */
   async list(projectId) {
     await this._syncCharacterImages(projectId);
+    await this._backfillDimensions(projectId);
     const idx = await this.store.getImageIndex(projectId);
     const items = idx.images.slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     return { items: items.map((x) => this._view(projectId, x)) };
@@ -172,6 +201,7 @@ export class ProjectImageService {
 
   async get(projectId, imageId) {
     await this._syncCharacterImages(projectId);
+    await this._backfillDimensions(projectId);
     const idx = await this.store.getImageIndex(projectId);
     const found = idx.images.find((x) => x.id === imageId);
     if (!found) throw new AppError(ErrorCodes.IMAGE_NOT_FOUND, '图片不存在', { status: 404, details: { imageId } });

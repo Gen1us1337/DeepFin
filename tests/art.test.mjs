@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
+import path from 'node:path';
 import {
   startTestApp, startMockUpstream, createCreativeMockHandler, modelEnv, waitForTask,
 } from './helpers.mjs';
@@ -420,6 +421,26 @@ test('画图工坊 · 图库编辑/插入章节/删除与宽高解析：图注�
     assert.equal(uj.sceneDescription, '');
     const upPatch = await api(`/api/v1/projects/${pid}/images/${uj.id}`, { method: 'PATCH', body: { sceneDescription: '给上传图补一段情节描述' } });
     assert.equal(upPatch.status, 200); assert.equal(upPatch.body.data.image.sceneDescription, '给上传图补一段情节描述');
+
+    // 里程碑 6：旧记录（width/height 为 null）读取时按文件头懒回填并写回 images.json；缺失文件的旧记录保持 null 不报错
+    const legacyFile = 'img_legacy_old.png';
+    await fsp.writeFile(path.join(t.dataDir, 'projects', pid, 'images', legacyFile), icon);
+    await t.app.services.projectStore.mutateImageIndex(pid, (idx) => {
+      idx.images.push({ id: 'img_legacy_old', type: 'uploaded', file: legacyFile, mime: 'image/png', bytes: icon.length, characterId: null, caption: '旧记录', width: null, height: null, createdAt: '2025-01-01T00:00:00.000Z', source: 'library-upload' });
+      idx.images.push({ id: 'img_legacy_missing', type: 'uploaded', file: 'img_missing_file.png', mime: 'image/png', bytes: 0, characterId: null, caption: '缺失文件旧记录', width: null, height: null, createdAt: '2025-01-02T00:00:00.000Z', source: 'library-upload' });
+    });
+    const legacyList = (await api(`/api/v1/projects/${pid}/images`)).body.data.items;
+    const filled = legacyList.find((x) => x.id === 'img_legacy_old');
+    assert.equal(filled.width, 256, '旧图片记录读取时应回填宽度'); assert.equal(filled.height, 256, '旧图片记录读取时应回填高度');
+    const missingLegacy = legacyList.find((x) => x.id === 'img_legacy_missing');
+    assert.equal(missingLegacy.width, null); assert.equal(missingLegacy.height, null);
+    const storedIdx = JSON.parse(await fsp.readFile(path.join(t.dataDir, 'projects', pid, 'images.json'), 'utf8'));
+    assert.equal(storedIdx.images.find((x) => x.id === 'img_legacy_old').width, 256, '回填的宽高应写回 images.json');
+    assert.equal(storedIdx.images.find((x) => x.id === 'img_legacy_old').height, 256);
+    // 再次读取图片库：已回填的记录保持宽高，缺失文件记录仍为 null，不抛错
+    const legacyList2 = (await api(`/api/v1/projects/${pid}/images`)).body.data.items;
+    assert.equal(legacyList2.find((x) => x.id === 'img_legacy_old').width, 256);
+    assert.equal(legacyList2.find((x) => x.id === 'img_legacy_missing').width, null);
 
     // 头解析纯函数
     assert.deepEqual(readImageDimensions(icon, 'image/png'), { width: 256, height: 256 });

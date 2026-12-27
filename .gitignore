@@ -23,6 +23,9 @@ tests/smoke/last-ui-result.json
 tests/smoke/last-desktop-result.json
 tests/smoke/last-art-result.json
 tests/smoke/last-art-image.*
+tests/smoke/last-release-result.json
+tests/smoke/last-release-image.*
+tests/smoke/last-release-export.*
 docs/screenshots/_fail.png
 docs/screenshots/_desktop-fail.png
 coverage/

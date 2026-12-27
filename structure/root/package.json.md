@@ -56,3 +56,8 @@ npm run smoke:real
 
 ## 里程碑 5 增补
 - `scripts` 新增 `"smoke:art": "node tests/smoke/real-art.mjs"`（真实画图工坊冒烟：1 次 deepseek-flash 画面情节描述 + 1 张硅基流动真实生图；不进 `npm test`）。`electron-builder` 的 `build.files` 已包含 `public/**` 与 `src/**`，新前端模块与 `src/creation/artService.js` 自动入包，无需改打包配置；devDependencies/版本不变。
+
+---
+
+## 里程碑 6 增补
+- `scripts` 新增 `"smoke:release": "node tests/smoke/real-release.mjs"`（发布前组合真实链路冒烟：真实分析/大纲/写章/场景描述 + 1 张真实生图 + 导出，非必要不跑；不进 `npm test`）。其余依赖/打包配置不变。

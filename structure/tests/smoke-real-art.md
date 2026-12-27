@@ -23,3 +23,8 @@ node tests/smoke/real-art.mjs     # 或 npm.cmd run smoke:art
 - 产物：`tests/smoke/last-art-result.json`（gitignore）、`tests/smoke/last-art-image.png`（gitignore；真实生成图，供人工查看）；临时目录 `tests/.tmp/smoke-art-*` 运行后删除。
 - 依赖：`src/config/env.js`（parseEnvText）、`src/app.js`（createApp）、`src/core/logger.js`；真实配置键 `LLM_API_KEY/LLM_BASE_URL/LLM_MODEL`、`IMAGE_API_KEY/IMAGE_BASE_URL/IMAGE_MODEL`（可选 `IMAGE_MODEL_FALLBACK`）。
 - 安全：只打印 host 与模型名，不打印 key；结果 JSON 只保留脱敏摘要；不会调用 `git add`/远端。
+
+---
+
+## 里程碑 6 补充（脚本修复后重跑）
+- 2026-12-27 里程碑 6 在修复 `data: imageInfo` 与 `source==="character"` 断言后重跑：**4/4 步通过，22.4s，exit 0**；文本 1802ms / 191 字；Z-Image-Turbo 1 张 1024×1536 PNG 1,712,339 字节（1672.2KB，约 19.2s），Image fetch=2（1 生成 + 1 次 url 下载），LLM fetch=1；`tests/smoke/last-art-result.json` 现已包含完整 `image` 块（`ok:true`），图片更新为 `tests/smoke/last-art-image.png`。历史 3 次运行记录保留在上文，用于说明真实消耗（M5 3 文本 + 3 图；M6 重跑 1 文本 + 1 图）。

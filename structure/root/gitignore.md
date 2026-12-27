@@ -34,3 +34,8 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 ## 里程碑 5 增补
 - 新增忽略：`tests/smoke/last-art-result.json`、`tests/smoke/last-art-image.*`（`npm run smoke:art` 的真实冒烟结果与真实生成图片，仅本机查看，不入库）。`docs/screenshots/` 仍只入库 mock 截图（M5 共 37 张：33 张浏览器 + 4 张桌面 exe）；真实冒烟图不放进 docs。
 
+
+---
+
+## 里程碑 6 增补
+- 新增忽略：`tests/smoke/last-release-result.json`、`tests/smoke/last-release-image.*`、`tests/smoke/last-release-export.*`（`npm run smoke:release` 组合真实冒烟的结果与真实图片；真实导出 EPUB 副本放在已忽略的 `tests/.tmp/release-export.epub`）。

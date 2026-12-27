@@ -1,7 +1,8 @@
 # structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**里程碑 5 完成（画图工坊：人物/自由创作出图 + 画面情节描述 + 画风预设 + 默认画风 + 图库 + 插入章节 + 人物图鉴联动 + 重新打包 exe）** · 共 **128** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 4、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 21（含 ui 3）、update 1。
+> 当前状态：**里程碑 6 / v0.1.0 发布准备完成（收尾验收 + 真实组合链路冒烟 + 旧图片宽高回填 + EPUBCheck + 发布文档 + 最终打包）** · 共 **129** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 4、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 22（含 ui 3）、update 1。
+> 里程碑 6 新增：`tests/smoke/real-release.mjs`（文档 `tests/smoke-real-release.md`）共 1 份。同步更新（“里程碑 6 增补”）：`creation/projectImages.js.md`（`_backfillDimensions` 旧记录宽高懒回填）、`tests/art.test.mjs.md`（回填断言）、`tests/smoke-real-art.md`（修复后重跑记录）、`root/package.json.md`（`smoke:release`）、`root/gitignore.md`（`last-release-*`）；文档：README 终稿（v0.1.0、FAQ、致谢、Release 附件说明）、`CHANGELOG.md`、`docs/RELEASE_NOTES_v0.1.0.md`、`docs/DESKTOP.md §10`（最终打包/SHA256/NSIS 冒烟）、`docs/DEVELOPMENT.md §16`、`docs/API.md §15.9`（M6 备注）。
 > 里程碑 5 新增：`src/creation/artService.js`、`public/js/pages/art.js`、`tests/art.test.mjs`、`tests/smoke/real-art.mjs`（文档 `tests/smoke-real-art.md`）共 4 份。同步更新（“里程碑 5 增补”）：creation 的 projectImages/characterService/projectService/prompts，app/app.js，api/routes.projects.js，public 的 app.js/router.js/pages/work.js（人物图鉴新流程）/styles.app.css，tests/helpers.mjs、tests/projects-api.test.mjs、tests/ui/real-ui.mjs（33 步/33 图）、tests/ui/desktop-smoke.mjs（8 步）、root/package.json（smoke:art 脚本）；docs 更新 README、API §15、ARCHITECTURE §19、FRONTEND §10、DEVELOPMENT §15、DESKTOP §9。
 > 里程碑 4 历史：新增 `contentMarkdown.js`、`projectImages.js`、`exporter.js`、`public/js/{content,download,imagePicker}.js`、`tests/studio.test.mjs`（7）；同步更新 20 份既有文档；docs 更新 API §14、ARCHITECTURE §18、FRONTEND §9、DEVELOPMENT §14、DESKTOP §8、README。
 > 里程碑 3 历史：正式前端 `public/` 17 文件（index/styles.app/favicon + `js/*` 9 + `js/pages/*` 7）、`electron/`（2）、`scripts/`（make-icon / run-desktop / build-launcher）、`src/taste/profileEditor.js`、`tests/frontend-api.test.mjs`、`tests/ui/`（cdp / real-ui / desktop-smoke）。
@@ -177,10 +178,11 @@
 - [run-desktop.mjs](structure/scripts/run-desktop.mjs.md) — `npm run desktop` 包装：清除 `ELECTRON_RUN_AS_NODE` 后启动 Electron 开发窗口。
 - [build-launcher.mjs](structure/scripts/build-launcher.mjs.md) — 用系统 csc.exe 编译 `dist/知鱼 DeepFin.exe` 启动器（含 `scripts/launcher/DeepFinLauncher.cs` 的入口/参数/退出码/旧内核沙箱兼容说明）。
 
-## 15. tests 测试（21）
+## 15. tests 测试（22）
 
-- [art.test.mjs](structure/tests/art.test.mjs.md) — 里程碑 5：画风预设/默认画风、画面情节描述（人物/自由创作/未配置/校验）、出图（人物/自由创作/画风优先/默认画风/宽高/`asPortrait` 联动/错误路径）、图库编辑·插入章节·删除·宽高解析（4 用例；npm test 共 91）。
-- [smoke-real-art.md](structure/tests/smoke-real-art.md) — 里程碑 5 真实冒烟脚本 `tests/smoke/real-art.mjs`（deepseek-flash 1 次画面情节描述 + 硅基流动 1 张真实生图；运行方式/结果/成本/脚本修复记录）。
+- [art.test.mjs](structure/tests/art.test.mjs.md) — 里程碑 5：画风预设/默认画风、画面情节描述（人物/自由创作/未配置/校验）、出图（人物/自由创作/画风优先/默认画风/宽高/`asPortrait` 联动/错误路径）、图库编辑·插入章节·删除·宽高解析（4 用例；M6 追加旧图片宽高懒回填断言；npm test 共 91）。
+- [smoke-real-art.md](structure/tests/smoke-real-art.md) — 里程碑 5 真实冒烟脚本 `tests/smoke/real-art.mjs`（deepseek-flash 1 次画面情节描述 + 硅基流动 1 张真实生图；运行方式/结果/成本/脚本修复记录；M6 修复后重跑通过）。
+- [smoke-real-release.md](structure/tests/smoke-real-release.md) — 里程碑 6 发布前组合真实链路冒烟 `tests/smoke/real-release.mjs`（导入→分析→我的口味→原创作品→大纲→写第 1 章→场景描述→1 张真实生图→插章→单章/全书 TXT+EPUB 导出→核对；真实调用次数/费用/结果/EPUBCheck 说明）。
 - [studio.test.mjs](structure/tests/studio.test.mjs.md) — 里程碑 4：插图标记纯函数、图片库+章节插图、导出四格式（TXT/MD/MD-ZIP/EPUB）、含图 EPUB 导入与文本隔离（4 用例）。
 - [frontend-api.test.mjs](structure/tests/frontend-api.test.mjs.md) — 里程碑 3：手动编辑档案 API、`applyManualProfileEdit`、取消分析/重建任务、TaskManager 取消语义（4 用例）。
 - [ui/cdp.mjs](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（无头 Edge 启动、表达式求值、文件输入、截图、错误/CSP 采集）。
@@ -202,7 +204,9 @@
 
 ## 文档索引（不属于 structure/ 的文档）
 
-- [README.md](README.md) — 项目介绍、快速开始、配置、测试、目录结构、已知限制。
+- [README.md](README.md) — v0.1.0 终稿：中英简介、功能特性、Release 附件/下载与安装、配置、使用须知与注意事项（9 节）、常见问题（FAQ 10 问）、开发与测试、测试/验证结果、目录结构、文档、致谢、许可证、已知限制。
+- [CHANGELOG.md](CHANGELOG.md) — 变更记录（v0.1.0 新增/修复/验证摘要/已知限制 + 里程碑 1–6 历史）。
+- [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md) — v0.1.0 发布说明（附件文件名/字节/SHA256、下载与数据目录、验证摘要、已知限制、构建与发布说明）。
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发规范（硬性规则、技术约定、配置/密钥、模型通道、持久化、测试、structure 同步、安全、Git/许可证）。
 - [docs/FRONTEND.md](docs/FRONTEND.md) — 正式前端工作台（路由/模块/数据流/交互约定/浏览器 E2E/截图/限制）。
 - [docs/DESKTOP.md](docs/DESKTOP.md) — Windows 桌面版（Electron 架构、数据目录、构建与排障、沙箱兼容、exe 实测、限制）。
@@ -373,4 +377,31 @@
 - 产物（`dist/`，gitignore）：重新打包后的 `知鱼 DeepFin.exe`、`DeepFin-0.1.0-portable.exe`、`DeepFin-Setup-0.1.0.exe`（字节数/时间见 `docs/DESKTOP.md §9` 与最终回报）。
 - 已知取舍/限制：仅文生图（无图生图/局部重绘/参考图/自定义负面词）；场景描述约 80–200 字由模型决定（最长 500）；插入固定章末+medium、章节保存为 draft；空画风时默认画风才自动套用，显式传空即不用默认；图片库筛选在前端、未分页；复制依赖剪贴板权限；旧 M4 图片记录宽高仍为 null；NSIS 安装向导未自动化；未签名；便携版首次解压较慢。
 - 维护提示：改画风预设/提示词拼装只改 `src/creation/artService.js`（前端预设来自 `GET /art/style-presets`，不要在前端硬编码名称）；改场景提示词改 `prompts.js` 的 `SCENE_DESCRIPTION_SYSTEM/buildSceneDescriptionMessages` 并同步 `tests/helpers.mjs` 的 mock 分支；改图片库字段时同步 `projectImages._view`、`tests/art.test.mjs`、`tests/studio.test.mjs`、`public/js/pages/art.js` 与 `work.js` 人物弹窗；改 `public/`/`src/` 后重新 `npm.cmd run build:win`，跑 `smoke:ui` / `smoke:desktop`；真实冒烟 `npm.cmd run smoke:art` 会花钱，非必要不跑。
+
+
+---
+
+## 20. 里程碑 6 新增文档（1）
+
+### tests（1）
+
+- [tests/smoke-real-release.md](structure/tests/smoke-real-release.md) — 发布前组合真实链路冒烟 `tests/smoke/real-release.mjs`（导入→分析→我的口味→原创作品→大纲→第 1 章→场景描述→1 张真实生图→插章→单章/全书 TXT+EPUB→核对；12 步、LLM 6/Embedding 2/Image fetch 2、费用估算、EPUBCheck 对象与结果）。
+
+### 同步更新的既有文档（“里程碑 6 增补”）
+
+- 后端：`creation/projectImages.js.md`（`_backfillDimensions` 旧记录宽高懒回填，list/get 调用；缺失文件保持 null）、`tests/art.test.mjs.md`（第 4 用例回填断言）。
+- 测试/配置：`tests/smoke-real-art.md`（脚本修复后 M6 重跑 4/4、22.4s、完整 image 结果块）、`root/package.json.md`（`smoke:release`）、`root/gitignore.md`（`tests/smoke/last-release-*`）。
+- 文档：`docs/API.md §15.9`（M6 备注：懒回填、无新增端点/错误码、EPUBCheck 结论）、`docs/FRONTEND.md` M6 备注、`docs/DESKTOP.md §10`（最终打包/SHA256、desktop-smoke 8/8、NSIS 尝试记录）、`docs/DEVELOPMENT.md §16`（M6 修补/真实冒烟/EPUBCheck/NSIS/全历史检查/打包/遗留）、`docs/ARCHITECTURE.md §20`（发布前验证与仓库卫生）、README 终稿、`CHANGELOG.md`、`docs/RELEASE_NOTES_v0.1.0.md`。
+
+## 本轮摘要（里程碑 6 / v0.1.0 收尾）
+
+- 修补：`ProjectImageService._backfillDimensions` 读取图片库时为旧记录（width/height=null）按文件头懒回填宽高并写回 `images.json`（缺失/损坏文件保持 null）；`tests/art.test.mjs` 增补断言；`tests/smoke/real-art.mjs` 修复后重跑并得到完整结果 JSON；清理失败截图与桌面测试数据；`tests/.tmp` 保持 gitignore。
+- 真实验证（2026-12-27）：`tests/smoke/real-release.mjs` **12/12 步、82.9s、一次通过**（导入 TXT→分析 01→02+自动 03→我的口味→原创作品 2 章×700 字→大纲→确认→第 1 章 1194 字→场景描述 205 字→Z-Image-Turbo 1 张 1024×1536 PNG 1,637,694B/asPortrait→插章新版本→单章 TXT `第001章-七点一刻.txt`/全书 TXT/EPUB 1,646,118B 8 条目→核对）；**LLM fetch=6、Embedding fetch=2（免费 bge-m3）、Image fetch=2（1 生成+1 URL 下载，实际 1 张图，无重试/无备用）**；`tests/smoke/real-art.mjs` 重跑 **4/4、22.4s**（1 文本+1 图 1,712,339B）；M6 真实花费 ≈ **¥0.3–0.5**（7 次文本 + 2 张图 + 2 次免费 embedding，≤ ¥1）；`smoke:real`/`smoke:creative` 未重跑（控制成本）。
+- EPUBCheck 5.4.0：用 Java 27 + Maven Central 的 epubcheck jar 及临时依赖（`tests/.tmp`，不入库）校验真实链路导出 EPUB → **通过**（EPUB 3.3 规则，0 fatals / 0 errors / 0 warnings / 0 infos，exit 0）。
+- NSIS：最终安装包 3 次静默安装（`/S /D=...`×2、`/S`）均 exit 0（约 16s）但无安装目录/注册表/快捷方式/残留 → **未验证**（受限环境/静默模式限制，原因未定位）；便携版 + 启动器链路实测通过，推荐分发方式；GUI 安装向导未人工走查。
+- 全历史检查：5 个 key 值 × 6 个提交 0 命中；475 个受控文件/478 个历史路径中禁用路径 0；无 >50MB 文件/历史 blob；HEAD 最大 2.41MB；`.git` 约 77.5MB；`design/`、`research/` 自 M4 起无改动；无失败截图/temp 残留。
+- 最终验证：`npm test` **91/91**（约 60s）；`real-ui.mjs` **33/33**（109.0s，33 截图，JS/CSP/console.error 均 0）；`desktop-smoke.mjs`（最终 exe）**8/8**（37.7s，4 张桌面截图）；链接检查实际文件链接 0 缺失（5 条代码示例误报）。
+- 最终构建（`dist/`，gitignore）：`知鱼 DeepFin.exe` 14,336B / SHA256 `f5ec4f76460c1b059337f7bce30bcbfd4102280b626612818530f7eb4b14f447`；`DeepFin-0.1.0-portable.exe` 80,254,346B（76.54MB）/ `9e1236f4b8d2a064adbd083cf916ec09ac4deffeb0a8e4a9600b7b97a5039942`；`DeepFin-Setup-0.1.0.exe` 87,682,124B（83.62MB）/ `a817e68eb75a4a4f7e04f1cd29aef823c8bcf920cb64e39b8f9377732543bec2`；构建时间 17:12–17:17（2026-12-27）。
+- 发布文档：README 终稿（中英简介、v0.1.0 状态、Release 附件/数据目录/SmartScreen、功能特性、使用须知 9 节、FAQ 10 问、开发与测试、目录、文档、致谢、许可证）、`CHANGELOG.md`、`docs/RELEASE_NOTES_v0.1.0.md`（附件+字节+SHA256+验证摘要+已知限制）。structure 文档 **129** 份（新增 `tests/smoke-real-release.md`；`smoke-real-art.md` 不新增，沿用原文档 + M6 补充；M6 共修改 5 份既有文档）。
+- 遗留 minor：NSIS 安装版未验证；exe 未签名；便携首次解压 30–40s；`smoke:real`/`smoke:creative` 未重跑；EPUBCheck 仅 1 章+1 图真实样本；画图工坊仅文生图；单章导出仅 TXT；MD 单文件不内嵌图；旧图片宽高读取时懒回填。最终本地 commit 由本轮收尾创建（不推 GitHub、未加远端）。
 

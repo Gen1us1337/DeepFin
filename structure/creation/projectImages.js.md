@@ -50,3 +50,10 @@ await projectImages.remove(pid, img.id);
 - 新增 `registerGenerated(projectId, input)`：写入 `images/<fileName>` 后向索引追加 `type:'generated'` 记录（字段 `characterId, caption, sceneDescription, style, styleName, stylePrompt, stylePresetId, prompt, model, requestedModel, fallbackUsed, size, aspect, freeform, width, height, source, createdAt`）；文件名由调用方生成并校验 `^[A-Za-z0-9_.-]{1,120}$`；返回 `_view`。供 `ArtService.generateImage` 使用。
 - `update(projectId, imageId, patch)`：允许字段扩展为 `caption`（≤300）与 `sceneDescription`（≤1200），至少一项；未知字段/类型/超长 → 400；`{ image }` 返回完整视图。`remove()` 逻辑不变（会同时解除人物引用，人物 `image.libraryId` 也能匹配）。
 - 依赖新增无（仍仅 `core/errors`、`core/ids`、`models/image.sniffImageMime`）。
+
+---
+
+## 里程碑 6 增补
+- 新增私有 `_backfillDimensions(projectId)`：读取图片库索引，对 `width/height` 为 null 的旧记录（M4 及更早）按 `store.resolveImagePath(projectId, file)` 读文件、`readImageDimensions(buf, mime)` 解析宽高，成功则 `mutateImageIndex` 写回 `images.json`；文件缺失/损坏/不可解析时保持 null、静默跳过，不阻塞列表/详情。
+- `list()` 与 `get()` 在 `_syncCharacterImages` 之后调用 `_backfillDimensions`（懒登记旧人物形象图后也会顺手回填宽高）；不改变已有宽高；不修改 `createdAt`/其他字段。
+- 测试：`tests/art.test.mjs` 第 4 用例新增「旧记录（width/height=null）读取回填并写回索引；缺失文件保持 null」断言。

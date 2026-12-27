@@ -1,0 +1,102 @@
+# Changelog · 知鱼 DeepFin
+
+本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
+
+## [0.1.0] — 2026-12-27
+
+首个公开准备版本（里程碑 1–6 收尾）。本地优先的 AI 小说创作工作台，Windows 桌面应用 + 本地 Web 开发模式；数据仅存本机 `127.0.0.1`，无遥测、无登录；许可证 PolyForm Noncommercial 1.0.0（非商业）。
+
+### 新增（按能力）
+
+**参考书库与解析**
+- 导入 TXT（编码识别、章节切分、元信息嗅探）与 EPUB（纯 Node 标准库解 ZIP + `container.xml`/OPF/spine/nav/NCX；含图 EPUB 解析光栅插图并保存为书籍资产，单书页章节试读显示原书插图；口味分析只用文字）。
+- 单书章节预览、书籍统计、分析状态、示例数据（标注「示例」）。
+- PDF / DOCX 不做原生解析：导入时提示需插件并引导插件市场（市场条目为占位说明）。
+
+**口味分析 / 我的口味 / 例句库**
+- 单书分析管线（research 01/02/03）：6–10k 分块 → 分块抽取 → 汇总 → 单书 `profile.json` + 可读报告；结论逐字引用原文证据并校验（重试/降级标注）；情节类型标签与偏好例句；补充说明最高优先；任务进度（SSE/轮询）、取消/重跑。
+- 手动编辑档案（总体画像、各层要点/标签、雷点、补充；引文按同名标签继承；无变化不写盘）。
+- 全局「我的口味」：由已分析书籍 + 全局补充生成/更新，自动注入新书分析；`POST /taste/rebuild` 可重新归纳（可取消）。
+- 例句库与检索：embedding（硅基流动 `BAAI/bge-m3` 或自定义 OpenAI 兼容）与本地 BM25（中文二元组 + 停用词）/vector/auto 混合检索；向量缓存与补建。
+- 人设口吻：内置「默认编辑」+ 自定义人设；口味分析报告口吻与创作对话口吻两个独立开关，只换口吻不改数据/正文（原文保留）。
+
+**对话式创作台（`#/work/<id>`）**
+- 三栏布局：章节目录（按卷、状态筛选、字数、可收起）、对话式创作（快捷指令、草稿卡、typing、错误重试）、右栏人物图鉴/大纲/故事圣经。
+- 写作模式（原创参照｜同人续写·改写）与创作节奏（人机协作｜全自动连写）分段保存；同人模式必须选来源原书；切换提示影响，不自动改已有内容。
+- 大纲生成（04，SSE 进度）、查看、编辑（故事设定/主线节拍/卷章增删改/目标字数校验）、确认；未确认时人机协作不可写章。
+- 对话式创作（09 意图识别）：写下一章/续写/重写/扩写/润色/改人称/自定义；08 改写严格保留/改变边界；消息持久化。
+- 章节生成（05）与 AI 操作（生成本章/续写/重写/扩写/润色，可填额外要求）；手动编辑保存生成新版本。
+- 版本历史：每次生成/改写/保存/恢复生成版本；并排对比、恢复不删除历史；每章保留最近 200 版。
+- 一致性自检（06）：问题类型/严重度（阻断/需改/建议）/位置/证据/建议；可「让 AI 按建议修」并保存新版本。
+- 故事圣经（人物/世界/时间线/伏笔）编辑保存、根据最新章节增量更新（含变更记录与滚动摘要）；人物图鉴（提取/刷新、详情、出场情节、形象图生成/上传/历史）。
+- 全自动连写：后台逐章生成并自动自检/更新圣经/摘要；暂停（当前章后生效）/继续/取消；幂等跳过已有正文；重启收敛为 interrupted。
+- 章节插图：扩展 Markdown 图片标记 `![图注](img:<id>){width=small|medium|large}`；在线编辑（文字块 + 图片块：图注/宽度/上下移/删除）；从项目图片库选择或上传本地图（PNG/JPG/WEBP，魔数 + 8MB 上限）；插图与图注不计字数；LLM 上下文/自检/圣经/摘要/口味分析只用纯文本。
+
+**AI 画图工坊（`#/art`，侧栏第 6 项）**
+- 选作品 → 人物画图（主要人物来自故事圣经/人物图鉴；无人物可一键提取）或自由创作；画风预设 15 个（二次元：国风二次元/日系二次元/赛璐璐/厚涂二次元/韩系半厚涂/二次元立绘；常见：水墨/国风工笔/写实摄影/水彩/油画/像素/赛博朋克/暗黑幻想/绘本）。
+- 画面情节描述（AI 基于人物设定/外貌/大纲/参考章节/补充想法生成，可编辑；自由创作可让 AI 写得更具体）；用户自定义画风提示词排在预设之前（用户优先）；作品默认画风（设为/清除，自动带出）。
+- 出图走设置里的画图模型（预设硅基流动：`Tongyi-MAI/Z-Image-Turbo` 主模型，`Kwai-Kolors/Kolors` 备用；竖图 1024×1536 / 方图 1024×1024 / 横图 1536×1024，尺寸被拒自动重试）。
+- 生成结果可放大、编辑并保存图注/画面情节描述、重画（同描述/画风）、复制描述、下载、删除、插入到章节（选章节 → 文末追加图片标记并生成版本）。
+- 项目图片库：全部/人物图/自由创作/本地上传筛选；详情弹窗；上传本地图；记录 `type/source/characterId/caption/sceneDescription/style/styleName/stylePrompt/stylePresetId/prompt/model/requestedModel/fallbackUsed/size/aspect/freeform/width/height/createdAt`；PNG/JPEG/WEBP/GIF 头解析像素宽高。
+- 人物图鉴联动：人物详情内「生成画面情节描述」+ 画风 → 「生成形象图」走 `POST /images/generate {asPortrait:true}`，更新人物当前/历史形象图并进入同一图库；旧人物生成接口保留兼容；上传本地图保留。
+- 未配置模型引导：未配置画图模型时禁用画图并引导去设置；未配置文本模型时仍可手写描述再画图。
+
+**导出（确定性代码，不调用 AI）**
+- 单章 TXT：`GET /projects/:id/chapters/:cid/export?format=txt`，文件名 `第NNN章-标题.txt`，插图占位 `[插图：图注]`。
+- 全书导出 `GET /projects/:id/export?format=txt|md|mdzip|epub`（仅已写章节）：
+  - TXT（书名/卷章标题；插图占位）；Markdown（单文件，图片链接 `images/<file>`）；Markdown + 图片 ZIP（`.md` + `images/`）；EPUB 3（自实现打包器：首条未压缩 `mimetype`、`container.xml`、`content.opf`、`nav.xhtml`、`toc.ncx`、CSS、逐章 XHTML、`<figure>/<figcaption>`、图片；缺失图退化占位）。
+- 导出响应头 `Content-Disposition`（UTF-8 文件名）与 `X-Export-Format/Chapters/WordCount/Images`。
+- 导出 EPUB 通过 EPUBCheck 5.4.0 校验（真实链路导出样本：0 fatals / 0 errors / 0 warnings / 0 infos）。
+
+**插件 / 模型 / 安全 / 更新**
+- 插件框架：`manifest.json` 规范、同进程 ESM 加载、`registerBookFormat`、启停/卸载/回滚、ZIP 安装校验、本地/HTTP 市场注册表、示例插件 `example-markdown-format`；PDF/DOCX 占位条目。
+- 模型适配器：LLM（官方 DeepSeek OpenAI 兼容；流式/非流式/JSON/超时/重试/错误归一化/测试连接/拉取模型/`thinking:false` 工具型调用）；Embedding（/embeddings、本地）；Image（/images/generations，硅基流动参数 `image_size`、`X-Enable-Watermark:0`、url/b64_json）。
+- 设置：默认值 ← `.env.local`（开发模式）← `settings.json`（界面优先）；密钥只写入不回显（掩码/已配置标记、`__KEEP__` 语义、清除）；日志脱敏。
+- 本地 API：REST + SSE，统一响应/错误码；可选 API Token（Bearer；SSE/媒体/导出/资产允许 `?token=`）；Host/Origin 校验、安全头/CSP、静态防路径穿越。
+- 自动更新检查：`GET /update/check?force=0|1`，启动非阻塞 + 每 24h（可关），GitHub latest release，8s 超时、24h 缓存，404/离线优雅返回；只检查提示，不下载不覆盖。
+
+**桌面版 / 前端**
+- Electron 桌面版（Windows x64）：单实例、同进程启动后端、127.0.0.1、端口自动避让；`contextIsolation:true`/`nodeIntegration:false`/最小 preload；禁止外部导航与新窗口（外链交系统浏览器）；退出关闭后端释放端口。
+- 便携版（数据 `<exe 目录>\data`）、NSIS 安装包（数据 `%APPDATA%\DeepFin\data`）、启动器 `知鱼 DeepFin.exe`（旧内核 OS build < 19041 自动沙箱兼容）；应用图标由代码生成；`start.bat` 启动桌面版。
+- 正式单页应用（原生 HTML/CSS/ES Modules，无构建、无外链/外部字体/图片）：hash 路由、亮/暗双主题（E/F token、`localStorage`、`?theme=`）、统一 API 客户端、toast/确认框/模态框焦点管理、加载/错误/空态、CSP 兼容；页面：参考书库、单书口味报告、我的口味、我的作品、新建作品、对话式创作台、画图工坊、设置六区、插件市场。
+- 文档：README、docs（API/ARCHITECTURE/FRONTEND/DESKTOP/DEVELOPMENT/PLUGINS/STRUCTURE_GUIDE/RELEASE_NOTES）、逐文件 structure 文档 129 份 + structures.md 总索引；测试与截图。
+
+### 变更 / 修复（收尾阶段）
+- 里程碑 6：旧图片记录 `width/height` 为 null 时在读取图片库时按文件头懒回填并写回 `images.json`（缺失/损坏文件保持 null，不阻塞读取）；`tests/art.test.mjs` 增补回填断言。
+- 里程碑 6：修复 `tests/smoke/real-art.mjs` 的 `image` 结果块序列化遗漏与 `source` 断言，重跑通过并得到完整结果 JSON。
+- 里程碑 5 修复：出图时把输入框里与预设重复的预设文本剥离，只把用户追加部分作为「自定义画风提示词」排到预设之前，避免最终提示词重复；AI 改写保留原插图标记到末尾；自动连写界面全部写完后正确显示「全部章节已写完」。
+- 里程碑 4 修复：章节读取/保存/版本/导出统一清理失效图片标记；人物形象图与项目图片库共用并懒登记旧图；`downloadWithAuth` 自动补 `/api/v1` 前缀。
+- 里程碑 3 修复：分析取消后状态稳定恢复、任务 `cancelled` 终态与 `TASK_CANCELLED` 语义；手动编辑档案按同名标签继承引文；旧内核沙箱兼容启动器。
+- 测试辅助：mock 画图由 1×1 透明图改为 `build/icon.png`（256×256 可见图）以便 UI 自测/截图；相关旧断言适配。
+
+### 验证摘要（v0.1.0 发布前）
+- `npm test`：**91/91** 通过（全 mock，不访问外网/模型）。
+- `node tests/ui/real-ui.mjs`：**33/33 步**，约 2 分钟，33 张浏览器截图，JS 异常 0 / console.error 0 / CSP 违规 0。
+- `node tests/ui/desktop-smoke.mjs`：**8/8 步**（最终 exe，见 [docs/DESKTOP.md §10](docs/DESKTOP.md)）。
+- `node tests/smoke/real-release.mjs`：**12/12 步**通过，82.9s；真实 LLM 6 次（deepseek-flash）、Embedding 2 次 fetch（bge-m3 免费）、Image 1 张（Z-Image-Turbo 1024×1536）；约 ¥0.2–0.4。
+- `node tests/smoke/real-art.mjs`（修复后重跑）：**4/4 步**通过，22.4s；真实 LLM 1 次 + 1 张 Z-Image-Turbo；约 ¥0.1–0.2。
+- EPUBCheck 5.4.0：真实链路导出 EPUB 通过（0 fatals / 0 errors / 0 warnings / 0 infos）。
+- NSIS 安装包静默安装/卸载冒烟：**已尝试但未验证**（3 次 `/S` 均 exit 0 约 16s 但不产生安装目录/注册表/快捷方式，判断为受限环境/静默模式限制；无残留；GUI 安装未走查；详见 docs/DESKTOP.md §10.3）。
+- 全历史密钥/数据检查：5 个 key 值 × 6 个提交 0 命中；受控 475 文件/历史 478 路径中禁用路径 0；无 >50MB 文件/对象；.git 约 77.5MB；design/research 未改。
+- 真实花费合计（M6）：7 次短/中文本调用 + 2 张 Z-Image-Turbo + 2 次免费 embedding，估算约 ¥0.3–0.5（≤ ¥1）；以服务商账单为准。M5 的 `smoke:art` 历史消耗另计 3 文本 + 3 图 ≈ ¥0.3。
+
+### 已知限制（v0.1.0，如实说明）
+- **EPUB 导出**：自实现打包器（未引入运行时 epubcheck）；已用 EPUBCheck 5.4.0 验证真实链路导出样本通过，但未穷尽复杂 CSS/字体/EPUB2 特性；缺失图片退化为占位；`format=md` 单文件不内嵌图片（自包含请用 `mdzip`/`epub`）。
+- **单章导出**：目前仅支持 TXT（`format=txt`）；全书导出支持 TXT/MD/MD-ZIP/EPUB。
+- **桌面版**：exe 未代码签名（SmartScreen 提示）；NSIS 安装包静默安装/卸载冒烟**未验证**（受限环境 3 次 `/S` 均 exit 0 但未落盘/无注册表项，无残留；详见 docs/DESKTOP.md §10.3；推荐使用便携版+启动器）；便携版每次启动需解压（约 30–40 秒）；旧内核（<19041）需经启动器；打包版不读取 `.env.local`，需在设置页填 Key。
+- **画图工坊**：仅文生图（无图生图/参考图/局部重绘/自定义负面词/批量生成）；场景描述 80–200 字由模型决定，最长 500 字不硬截；「重画」按已保存描述/画风再次计费；插入章节固定文末 + 宽度 medium，并保存为草稿版本；图库筛选在前端、无分页；复制依赖剪贴板权限。
+- **旧 M4 图片记录**：`width/height` 为 null 的会在读取图片库时懒回填；文件缺失/损坏的保持 null。
+- **PDF / DOCX**：无原生解析，仅插件占位（解析插件未上架）。
+- **插件**：与宿主同进程运行，`permissions` 仅声明展示，不是安全沙箱；只安装可信插件。
+- **口味分析 / 创作引擎**：分块重叠从上一块末尾固定字数（可能从句子中间开始）；汇总分块 >24 时均匀抽样；示例数据不参与真实分析注入/03 聚合/默认例句检索；手动生成/对话改写不自动自检或更新圣经（自动连写按设置执行）；`deepseek-flash` 为思考型模型，章节字数可能低于目标（仅 warnings）；滚动摘要可能滞后；`personaReport` 开启后 `overall/summary` 为口吻包装文字（原文保留在 `overallOriginal/summaryOriginal`）。
+- **跨平台**：仅在 Windows（Server 2019 17763 / 现代 Windows 10/11）与 Chromium/Edge 上验证；无 macOS/Linux/Firefox/Safari 测试；无后端分页（书库 500 / 作品 200 / 图片库一次取回）。
+- **真实冒烟**：`smoke:real` / `smoke:creative` 发布前未重跑（控制成本；脚本保留）；`smoke:art`、`smoke:release` 已跑；结果文件与真实图片均 gitignore，不入库。
+
+## 里程碑历史（0.1.0 之前，无独立版本号）
+
+- **里程碑 1**（提交 `7b55475` 之后的初版）：后端骨架、书库 TXT/EPUB 解析、插件框架与市场、LLM/Embedding/Image 适配器、口味分析 01–03、例句库/检索、本地 API/Token/安全、测试与冒烟。
+- **里程碑 2**（`7b55475`）：创作引擎后端（作品/大纲/故事圣经/逐章生成/对话式创作/版本/一致性/全自动连写）、人物图鉴与形象图、人设口吻、自动更新检查、API 文档与测试。
+- **里程碑 3**（`993b67f`）：正式前端工作台（原生 ES Modules、亮暗主题、书库/报告/口味/作品/设置/插件市场）、Electron Windows 桌面版（便携版 + NSIS 安装包 + 启动器）、任务取消/手动编辑档案 API。
+- **里程碑 4**（`7796484`）：对话式创作台（`#/work/:id`）、章节在线编辑与选段插图、项目图片库、版本并排对比/恢复、一致性自检与修订、人物图鉴生图/上传、故事圣经编辑更新、全自动连写 UI、单章/全书 TXT/MD/MD-ZIP/EPUB 导出、含图 EPUB 导入与原书插图试读、重新打包 exe。
+- **里程碑 5**（`7a613a3`）：画图工坊（`#/art`）、15 个画风预设（含 6 个二次元）、可编辑画面情节描述、用户画风提示词优先、作品默认画风、真实图片宽高解析、人物图鉴新流程联动、插入章节、重新打包 exe。
+- **里程碑 6**（本版本收尾）：发布前真实组合链路冒烟、旧图片宽高懒回填、EPUBCheck 校验、NSIS 安装冒烟、全历史密钥/数据检查、README 终稿/CHANGELOG/发布说明、最终打包与 SHA256、最终提交。

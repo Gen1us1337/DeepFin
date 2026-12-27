@@ -1405,3 +1405,10 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 - 生成图片宽高解析只读图片头，不验证图片可完整解码；旧 M4 记录与懒登记的旧人物图的 `width/height` 仍为 `null`。
 - `insert` 固定插入章末、宽度 `medium`；不提供位置偏移参数（可在创作台章节编辑器里移动/改宽度）。
 - 画图工坊不提供“参考图/图生图/局部重绘/负面提示词自定义”，仅文生图；生成内容由模型决定，请遵守 [README](../README.md) 的使用须知与注意事项。
+
+### 15.9 里程碑 6 备注（无新增端点）
+
+- **旧图片宽高懒回填**：`GET /api/v1/projects/:id/images` 现在会对 `width/height` 为 `null` 的旧记录（M4 及更早）在读取时按图片文件头解析并写回 `images.json`（PNG/JPEG/WEBP/GIF）；文件缺失/损坏/无法解析时保持 `null` 且不报错。`GET /projects/:id/images/:imageId` 并不存在（只支持列表、PATCH、DELETE；需要单张读取用列表或媒体路由）。生成/上传/人物图接口不受影响。
+- **字段/行为**：无新增请求字段或错误码；`registerGenerated`、`update`、`insert` 等同 §15.3–§15.6。
+- **导出**：真实链路导出样本（1 章 + 1 图）通过 EPUBCheck 5.4.0（EPUB 3.3 规则：0 fatals / 0 errors / 0 warnings / 0 infos）；结构自检断言仍保留在 `tests/studio.test.mjs` 与 `tests/smoke/real-release.mjs`。
+- **版本**：`GET /api/v1/health` 返回 `version: "0.1.0"`（来自 package.json）；本轮未改 API 语义。
