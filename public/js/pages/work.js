@@ -659,23 +659,34 @@ export async function renderWork(container, ctx) {
 
   function openCharacterModal(characterId) {
     let el = null; let detail = null; let err = ''; let busy = null; let promptText = ''; let loadErr = '';
+    // 里程碑 5：人物形象图统一走画图工坊流程 —— 画面情节描述（可改）+ 画风 → 作为该人物形象图并进入同一图库
+    let sceneText = ''; let sceneBusy = false;
+    let stylePresetId = st.project?.artStyle?.presetId || '';
+    let stylePrompt = st.project?.artStyle?.stylePrompt || '';
+    const artPresets = []; let presetsLoaded = false;
     const html = () => {
       if (loadErr) return `<div class="modal-head"><div><h2 class="modal-title">人物详情</h2></div><button type="button" class="icon-btn" data-char-action="close" aria-label="关闭">${icon('x')}</button></div><div class="modal-body"><div class="import-error" role="alert">${icon('info')}<div><b>加载失败</b><div>${esc(loadErr)}</div></div></div><div class="row wrap justify-center"><button type="button" class="btn secondary" data-char-action="reload">${icon('refresh')} 重试</button></div></div>`;
       if (!detail) return '<div class="modal-loading"><span class="spinner"></span> 正在读取人物详情…</div>';
       const c = detail.character; const apps = asArray(detail.appearances); const hist = asArray(c.imageHistory);
       const img = c.imageUrl ? `<img class="char-portrait" src="${esc(api.mediaUrl(c.imageUrl))}" alt="${esc(c.name)} 的形象图">` : `<div class="char-portrait char-portrait-empty"><span class="char-avatar char-initial lg">${esc(charInitial(c.name))}</span><span class="tiny muted">还没有形象图</span></div>`;
-      return `<div class="modal-head"><div><h2 class="modal-title">${esc(c.name)} <span class="tag">${esc(c.role || '人物')}</span></h2><p class="modal-sub">${esc(c.identity || '')} ${c.short ? `· ${esc(c.short)}` : ''}</p></div><button type="button" class="icon-btn" data-char-action="close" aria-label="关闭" ${busy ? 'disabled' : ''}>${icon('x')}</button></div>
+      const disabled = busy ? 'disabled' : '';
+      const styleOptions = `<option value="">不选预设（只用自定义提示词）</option>${artPresets.map((p) => `<option value="${esc(p.id)}" ${stylePresetId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}`;
+      return `<div class="modal-head"><div><h2 class="modal-title">${esc(c.name)} <span class="tag">${esc(c.role || '人物')}</span></h2><p class="modal-sub">${esc(c.identity || '')} ${c.short ? `· ${esc(c.short)}` : ''}</p></div><button type="button" class="icon-btn" data-char-action="close" aria-label="关闭" ${disabled}>${icon('x')}</button></div>
         <div class="modal-body char-detail-grid">
           <div class="char-portrait-col">
             ${img}
             ${err ? `<div class="import-error" role="alert">${icon('info')}<div>${esc(err)}</div></div>` : ''}
-            <div class="field u-mt8"><label class="f-label" for="charPrompt">形象图追加描述 <span class="opt">可选 · ≤500 字</span></label><textarea id="charPrompt" class="input" rows="2" maxlength="500" placeholder="例如：站在雾港码头，灰蓝大衣，回头看向镜头" ${busy ? 'disabled' : ''}>${esc(promptText)}</textarea></div>
+            <div class="field u-mt8"><label class="f-label" for="charPrompt">补充想法 <span class="opt">可选 · ≤500 字（用于生成画面情节描述）</span></label><textarea id="charPrompt" class="input" rows="2" maxlength="500" placeholder="例如：站在雾港码头，灰蓝大衣，回头看向镜头" ${disabled}>${esc(promptText)}</textarea></div>
+            <div class="row gap-6 wrap align-center"><button type="button" class="btn secondary sm" data-char-action="gen-scene" ${busy || sceneBusy ? 'disabled' : ''}>${sceneBusy ? '<span class="spinner sm"></span> 生成中…' : `${icon('sparkles')} 生成画面情节描述`}</button><span class="tiny muted">基于人物设定 + 补充想法，生成后可修改</span></div>
+            <div class="field u-mt8"><label class="f-label" for="charScene">画面情节描述 <span class="opt">可编辑 · 留空时生成形象图会自动先写一段</span></label><textarea id="charScene" class="input" rows="3" maxlength="1200" placeholder="例如：林晚站在雾港邮局柜台后，午后斜阳落在旧钟上，神情克制" ${disabled}>${esc(sceneText)}</textarea></div>
+            <div class="field"><label class="f-label" for="charStylePreset">画风预设</label><select id="charStylePreset" class="input" ${disabled}>${styleOptions}</select></div>
+            <div class="field"><label class="f-label" for="charStylePrompt">画风提示词 <span class="opt">可选 · 用户提示词优先级最高</span></label><input id="charStylePrompt" class="input" type="text" maxlength="500" value="${esc(stylePrompt)}" placeholder="可自由改写/追加画风提示词（如：国风二次元，青蓝色调）" ${disabled}></div>
             <div class="row gap-6 wrap">
-              <button type="button" class="btn primary sm" data-char-action="generate" ${busy ? 'disabled' : ''}>${busy === 'generate' ? '<span class="spinner sm"></span> 正在生成形象图…' : `${icon('sparkles')} 生成形象图`}</button>
-              <input type="file" id="charUpload" accept="image/png,image/jpeg,image/webp" hidden ${busy ? 'disabled' : ''}>
-              <button type="button" class="btn secondary sm" data-char-action="pick-upload" ${busy ? 'disabled' : ''}>${busy === 'upload' ? '<span class="spinner sm"></span> 上传中…' : `${icon('upload')} 上传本地图片`}</button>
+              <button type="button" class="btn primary sm" data-char-action="generate" ${disabled}>${busy === 'generate' ? '<span class="spinner sm"></span> 正在生成形象图…' : `${icon('sparkles')} 生成形象图`}</button>
+              <input type="file" id="charUpload" accept="image/png,image/jpeg,image/webp" hidden ${disabled}>
+              <button type="button" class="btn secondary sm" data-char-action="pick-upload" ${disabled}>${busy === 'upload' ? '<span class="spinner sm"></span> 上传中…' : `${icon('upload')} 上传本地图片`}</button>
             </div>
-            <div class="field-note">形象图走「设置 → 画图模型」配置（硅基流动预设）；上传仅支持 PNG/JPG/WEBP。生成或上传的图片会自动进入本项目图片库，可在章节插图中直接选用。</div>
+            <div class="field-note">「生成形象图」按上面可编辑的画面情节描述 + 画风，通过画图模型（设置 → 画图模型，预设硅基流动）生成；结果会设为该人物当前形象图并进入同一项目图片库。上传仅支持 PNG/JPG/WEBP。默认画风可在「画图工坊」设置。</div>
             ${hist.length > 1 ? `<div class="f-label u-mt8">历史形象图（${hist.length}）</div><div class="char-history">${hist.slice().reverse().map((h) => `<img src="${esc(api.mediaUrl(h.url || `/api/v1/projects/${encodeURIComponent(pid)}/media/${encodeURIComponent(h.fileName || '')}`))}" alt="历史形象图" loading="lazy">`).join('')}</div>` : ''}
           </div>
           <div class="char-info-col">
@@ -686,20 +697,29 @@ export async function renderWork(container, ctx) {
             ${apps.length === 0 ? '<div class="tiny muted">还没有在已写章节中出场。</div>' : apps.map((a) => `<div class="char-appear"><b>第 ${(Number(a.index) || 0) + 1} 章 ${esc(a.title || '')}</b><p>${esc(a.excerpt || '')}</p></div>`).join('')}
           </div>
         </div>
-        <div class="modal-foot"><button type="button" class="btn ghost" data-char-action="close" ${busy ? 'disabled' : ''}>关闭</button></div>`;
+        <div class="modal-foot"><button type="button" class="btn ghost" data-char-action="close" ${disabled}>关闭</button></div>`;
     };
     const paint = () => { if (el) el.innerHTML = html(); };
     const load = async () => {
       loadErr = '';
       try { detail = await api.get(`${base}/characters/${encodeURIComponent(characterId)}`); } catch (e) { loadErr = errorText(e); }
+      if (!presetsLoaded) {
+        try { const p = await api.get('/art/style-presets'); presetsLoaded = true; for (const x of asArray(p?.presets)) artPresets.push(x); } catch { /* 预设加载失败不影响手写提示词 */ }
+      }
       paint();
     };
     openModal({
       className: 'modal-wide modal-character', ariaLabel: '人物详情', html: '<div class="modal-loading"><span class="spinner"></span> 正在读取人物详情…</div>',
       onMount(node) {
         el = node;
-        node.addEventListener('input', (ev) => { if (ev.target.id === 'charPrompt') promptText = ev.target.value; });
+        node.addEventListener('input', (ev) => {
+          const id = ev.target.id;
+          if (id === 'charPrompt') promptText = ev.target.value;
+          else if (id === 'charScene') sceneText = ev.target.value;
+          else if (id === 'charStylePrompt') stylePrompt = ev.target.value;
+        });
         node.addEventListener('change', async (ev) => {
+          if (ev.target.id === 'charStylePreset') { stylePresetId = ev.target.value; return; }
           if (ev.target.id !== 'charUpload') return;
           const file = ev.target.files?.[0]; ev.target.value = '';
           if (!file || busy) return;
@@ -717,13 +737,34 @@ export async function renderWork(container, ctx) {
           if (action === 'close') { if (!busy) closeModal(); return; }
           if (action === 'reload') { load(); return; }
           if (action === 'pick-upload') { el?.querySelector('#charUpload')?.click(); return; }
+          if (action === 'gen-scene') {
+            if (busy || sceneBusy) return;
+            sceneBusy = true; err = ''; paint();
+            try {
+              const payload = { characterId, ...(promptText.trim() ? { hint: promptText.trim().slice(0, 900) } : {}) };
+              const r = await api.post(`${base}/scene-description`, payload);
+              sceneText = r.sceneDescription || '';
+              sceneBusy = false; paint();
+              toast('画面情节描述已生成，可修改后再点「生成形象图」', 'success');
+            } catch (e) { sceneBusy = false; err = errorText(e); paint(); toast(err, 'error'); }
+            return;
+          }
           if (action === 'generate') {
             if (busy) return; busy = 'generate'; err = ''; paint();
             try {
-              const payload = promptText.trim() ? { prompt: promptText.trim().slice(0, 500) } : {};
-              await api.post(`${base}/characters/${encodeURIComponent(characterId)}/image/generate`, payload);
+              // 没有画面情节描述时：先让文本模型写一段（随后即可作为可编辑描述出图）
+              if (!sceneText.trim()) {
+                const payload = { characterId, ...(promptText.trim() ? { hint: promptText.trim().slice(0, 900) } : {}) };
+                const r = await api.post(`${base}/scene-description`, payload);
+                sceneText = r.sceneDescription || '';
+              }
+              await api.post(`${base}/images/generate`, {
+                characterId, asPortrait: true, sceneDescription: sceneText.trim(),
+                stylePreset: stylePresetId || null, stylePrompt: String(stylePrompt || '').trim(), aspect: 'portrait',
+              });
               await Promise.all([reloadCharacters(), reloadImages()]);
-              busy = null; await load(); renderRight(); toast('形象图已生成并保存（已进入项目图片库）', 'success');
+              busy = null; await load(); renderRight();
+              toast('形象图已生成并设为人物形象图（已进入项目图片库）', 'success');
             } catch (e) { busy = null; err = errorText(e); paint(); toast(err, 'error'); }
           }
         });

@@ -28,3 +28,8 @@ npm.cmd test
 
 ## 示例 / 备注
 文件头提供 `setup(preset, envExtra)`（创建 mock+app，`closeAll()` 清理）、`makeProject`、`makeOutline`、`prepare`、`newProject` 等夹具；慢速场景通过给 mock 上游包一层 handler 延迟「写手」提示词 220ms，以稳定验证 pause/cancel。
+
+---
+
+## 里程碑 5 增补
+- 仅一处适配：mock 画图返回图由 1×1（68 字节）改为 `build/icon.png`（256×256，3421 字节）后，旧人物生图步骤的 `img.bytes === PNG_1X1.length` 改为 `img.bytes > PNG_1X1.length`（仍验证 media 路由与字节落盘）；其余 M2 用例不变。

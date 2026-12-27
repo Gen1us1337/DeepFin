@@ -16,6 +16,7 @@
     "test": "node --test --test-concurrency=1",
     "smoke:real": "node tests/smoke/real-api.mjs",
     "smoke:creative": "node tests/smoke/real-creative.mjs",
+    "smoke:art": "node tests/smoke/real-art.mjs",
     "build:market": "node scripts/build-market.mjs",
     "desktop": "node scripts/run-desktop.mjs",
     "pack": "electron-builder --win --x64 --dir",

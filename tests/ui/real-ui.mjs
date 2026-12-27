@@ -118,8 +118,8 @@ async function setTheme(t) {
   await page.waitForExpression(`document.documentElement.dataset.theme === ${js(t)}`, { label: '主题切换 ' + t });
   await sleep(120);
 }
-async function shot(name) {
-  await ev(`(() => { window.scrollTo(0, 0); const m = document.getElementById('main'); if (m) m.scrollTop = 0; return true; })()`);
+async function shot(name, { keepScroll = false } = {}) {
+  if (!keepScroll) await ev(`(() => { window.scrollTo(0, 0); const m = document.getElementById('main'); if (m) m.scrollTop = 0; return true; })()`);
   await sleep(180);
   const file = path.join(SHOT_DIR, name);
   await page.screenshot(file);
@@ -686,6 +686,258 @@ try {
     return { summary: '含 2 张插图的 EPUB 导入成功（imageCount=2）；单书页展开首章显示 2 张实际加载的原书插图与图注' };
   });
 
+  // ============================================================ 4.6 画图工坊（里程碑 5）
+  await step('画图工坊：侧栏第 6 项入口 → 选作品/人物 → 生成画面情节描述并修改 → 二次元预设+自定义画风 → 开始画图', async () => {
+    const sceneBase = state.sceneCalls; const imgBase = state.imageCalls;
+    const navItems = await ev(`Array.from(document.querySelectorAll('.sidebar .nav .nav-item')).map(a => a.innerText.trim())`);
+    assert(navItems.length === 6 && navItems.includes('画图工坊'), `侧栏应新增第 6 个主导航「画图工坊」：${navItems.join('/')}`);
+    await click('.sidebar .nav .nav-item[href="#/art"]');
+    await page.waitForExpression(`location.hash === '#/art' && document.querySelector('.art-page .art-setup')`, { timeoutMs: 15000, label: '画图工坊加载' });
+    const artText = await textOf('.art-page');
+    assert(artText.includes('画图工坊') && artText.includes('人物画图') && artText.includes('自由创作') && artText.includes('画面情节描述') && artText.includes('你的画风提示词优先级最高'), '画图工坊页面内容不完整');
+    assert((await ev(`document.querySelectorAll('.style-chip').length`)) === 15, '应渲染 15 个画风预设 chips');
+    const presetNames = await ev(`Array.from(document.querySelectorAll('.style-chip')).map(b => b.innerText.trim())`);
+    for (const n of ['国风二次元', '日系二次元', '赛璐璐', '厚涂二次元', '韩系半厚涂', '二次元立绘', '水墨', '写实摄影', '水彩', '油画', '像素', '赛博朋克']) assert(presetNames.includes(n), `缺少画风预设：${n}`);
+    // 选作品（UI 测试作品）
+    const afterSelect = await waitFor(async () => {
+      if ((await ev(`document.querySelectorAll('.art-char').length`)) >= 2) return true;
+      await fill('#artProject', uiProjectId);
+      await sleep(200);
+      return (await ev(`document.querySelectorAll('.art-char').length`)) >= 2 ? true : false;
+    }, { timeoutMs: 8000, intervalMs: 250, label: '画图工坊选中作品并加载人物' });
+    assert(afterSelect, '选定作品后应显示人物');
+    const chars = (await api(`/api/v1/projects/${uiProjectId}/characters`)).body.data.characters;
+    const firstChar = chars[0];
+    await click(`.art-char[data-id="${firstChar.id}"]`);
+    await page.waitForExpression(`document.querySelector('.art-char.active')?.dataset.id === ${JSON.stringify(firstChar.id)}`, { timeoutMs: 3000, label: '选中人物' });
+    assert((await textOf('.art-page')).includes('已选人物：'), '应显示已选人物提示');
+    // 参考章节 + 补充想法 → 生成画面情节描述
+    const chs = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
+    const refCh = chs.find((c) => c.hasContent);
+    await fill('#artChapter', refCh.id);
+    const hint = '站在雾港码头回望，手里捏着一封泛黄退信';
+    await fill('#artHint', hint);
+    await click('[data-art-action="gen-scene"]');
+    await page.waitForExpression(`document.querySelector('#artScene')?.value.length > 40 && !document.querySelector('[data-art-action="gen-scene"] .spinner')`, { timeoutMs: 10000, label: '画面情节描述已生成' });
+    assert(state.sceneCalls === sceneBase + 1, '生成画面情节描述应调用 1 次文本模型（mock）');
+    const scenePrompt = state.lastScenePrompts[state.lastScenePrompts.length - 1].user;
+    assert(scenePrompt.includes(firstChar.name) && scenePrompt.includes(hint) && scenePrompt.includes('参考章节') && (scenePrompt.includes('分章大纲') || scenePrompt.includes('核心卖点')), '场景描述提示词应包含人物/补充想法/参考章节/大纲');
+    assert(scenePrompt.includes('旧灰大衣') || scenePrompt.includes('橡皮筋') || scenePrompt.includes('蓝布围裙'), '场景描述提示词应带人物外貌设定');
+    const generatedScene = await ev(`document.querySelector('#artScene').value`);
+    // 用户修改描述 + 点二次元预设 + 追加自定义画风词
+    const editedScene = `${generatedScene}——她抬头看向远处的灯塔。`;
+    await fill('#artScene', editedScene);
+    await click('.style-chip[data-id="anime-jp"]');
+    await page.waitForExpression(`document.querySelector('#artStylePrompt')?.value.includes('日系二次元动画风格')`, { timeoutMs: 3000, label: '预设填入画风提示词' });
+    await fill('#artStylePrompt', `${await ev(`document.querySelector('#artStylePrompt').value`)}，青蓝色调，胶片颗粒`);
+    // 开始画图（竖图默认）
+    await click('[data-art-action="generate"]');
+    await page.waitForExpression(`document.querySelector('.art-result-img img') && !document.querySelector('[data-art-action="generate"] .spinner')`, { timeoutMs: 15000, label: '画图完成并显示结果' });
+    await page.waitForExpression(`document.querySelector('.art-result-img img').complete && document.querySelector('.art-result-img img').naturalWidth > 0`, { timeoutMs: 6000 });
+    assert(state.imageCalls === imgBase + 1, '开始画图应调用 1 次画图模型（mock）');
+    assert(state.imageSizes[state.imageSizes.length - 1] === '1024x1536', '默认竖图应请求 1024x1536');
+    const imgs = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
+    const latest = imgs[0];
+    assert(latest.type === 'generated' && latest.source === 'gallery' && latest.characterId === firstChar.id, '生成图应入库为 gallery 人物图');
+    assert(latest.sceneDescription.includes('她抬头看向远处的灯塔'), '生成图应记录用户修改后的画面情节描述');
+    assert(latest.styleName === '日系二次元' && latest.stylePresetId === 'anime-jp' && latest.stylePrompt.includes('青蓝色调'), '应记录预设名 + 自定义画风提示词');
+    assert(latest.width > 0 && latest.height > 0, '应解析并记录图片宽高');
+    assert(latest.prompt.includes('她抬头看向远处的灯塔') && latest.prompt.includes('青蓝色调'), '最终提示词应包含画面描述与自定义画风');
+    assert(latest.prompt.indexOf('青蓝色调') < latest.prompt.indexOf('日系二次元动画风格'), '用户自定义画风词应排在预设画风之前（用户优先）');
+    assert((await ev(`document.querySelectorAll('.art-card').length`)) >= 1, '图库应出现新图卡片');
+    const resultText = await textOf('.art-result');
+    assert(resultText.includes('人物图') && resultText.includes('日系二次元') && resultText.includes('插入到章节') && resultText.includes('重画'), '结果卡操作不完整');
+    return { summary: `场景描述 ${state.sceneCalls - sceneBase} 次 + 画图 ${state.imageCalls - imgBase} 次（1024x1536）；记录预设/自定义画风/用户修改描述/宽高 ${latest.width}×${latest.height}；结果与图库显示正常` };
+  });
+
+  await step('画图工坊：改图注与情节描述 → 重画 → 复制/下载 → 详情弹窗改图注 → 删除重复图', async () => {
+    const imgsBefore = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
+    const firstId = imgsBefore[0].id;
+    await fill('#artResCaption', '雾港回望·图注');
+    const curScene = await ev(`document.querySelector('#artResScene').value`);
+    await fill('#artResScene', `${curScene}（已编辑情节描述）`);
+    await click('[data-art-action="save-result"]');
+    await waitFor(async () => { const im = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items[0]; return im.caption === '雾港回望·图注' && im.sceneDescription.endsWith('（已编辑情节描述）'); }, { timeoutMs: 6000, label: '图注与情节描述保存' });
+    await page.waitForExpression(`!document.querySelector('[data-art-action="save-result"]')?.disabled`, { timeoutMs: 4000 });
+    // 重画
+    const imgCalls0 = state.imageCalls;
+    await click('[data-art-action="redraw"]');
+    await page.waitForExpression(`document.querySelector('.art-result')?.dataset.resultId !== ${JSON.stringify(firstId)} && !document.querySelector('[data-art-action="generate"] .spinner')`, { timeoutMs: 15000, label: '重画完成（新图）' });
+    const newId = await ev(`document.querySelector('.art-result')?.dataset.resultId`);
+    assert(newId && newId !== firstId, '重画应生成新图片');
+    assert(state.imageCalls === imgCalls0 + 1, '重画应调用 1 次画图模型');
+    const afterRedraw = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
+    assert(afterRedraw.length === imgsBefore.length + 1, '重画应新增一张并保留旧图');
+    const redrawn = afterRedraw[0];
+    assert(redrawn.id === newId && redrawn.sceneDescription.endsWith('（已编辑情节描述）') && redrawn.styleName === '日系二次元', '重画应沿用已保存的描述与画风');
+    await page.waitForExpression(`document.querySelector('.art-result')?.dataset.resultId === ${JSON.stringify(newId)} && document.querySelector('#artResCaption')?.value === '雾港回望·图注'`, { timeoutMs: 5000, label: '重画结果展示' });
+    // 复制描述
+    await click('[data-art-action="copy-scene"]');
+    await page.waitForExpression(`/复制/.test(document.querySelector('#toastRoot')?.innerText || '')`, { timeoutMs: 5000, label: '复制描述提示（成功或手动复制引导）' });
+    // 下载
+    await click('[data-art-action="download-image"]');
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已开始下载')`, { timeoutMs: 6000, label: '下载图片提示' });
+    const dl = await textOf('#toastRoot');
+    assert(dl.includes('.png'), '下载文件名应为图片');
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 9000 }).catch(() => {});
+    // 详情弹窗：打开重画的新图 → 改图注保存
+    await click(`.art-card[data-id="${newId}"]`);
+    await page.waitForExpression(`document.querySelector('.modal-art-detail .art-detail-img img')`, { timeoutMs: 6000, label: '图片详情弹窗' });
+    const detailText = await textOf('.modal-art-detail');
+    assert(detailText.includes('图注') && detailText.includes('画面情节描述') && detailText.includes('插入到章节') && detailText.includes('重画'), '图片详情内容不完整');
+    assert((await ev(`document.querySelector('.modal-art-detail .art-prompt-details') !== null`)), '详情应可查看最终提示词');
+    await fill('#artDetailCaption', '详情里改的图注');
+    await click('.modal-art-detail [data-art-detail="save"]');
+    await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items.find((x) => x.id === newId)?.caption === '详情里改的图注', { timeoutMs: 6000, label: '详情弹窗保存图注' });
+    await click('.modal-art-detail [data-art-detail="close"]');
+    await page.waitForExpression(`!document.querySelector('.modal-art-detail')`, { timeoutMs: 4000 });
+    assert((await ev(`Array.from(document.querySelectorAll('.art-card')).some(c => c.innerText.includes('详情里改的图注'))`)), '图库卡片应显示新图注');
+    // 删除旧图（重复的那张）：打开旧图详情 → 删除 → 确认
+    await click(`.art-card[data-id="${firstId}"]`);
+    await page.waitForExpression(`document.querySelector('.modal-art-detail')`, { timeoutMs: 5000 });
+    await click('.modal-art-detail [data-art-detail="delete"]');
+    await page.waitForExpression(`document.querySelector('[data-confirm="yes"]')`, { timeoutMs: 4000, label: '删除图片确认框' });
+    await click('[data-confirm="yes"]');
+    await waitFor(async () => !(await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items.some((x) => x.id === firstId), { timeoutMs: 6000, label: '图片已删除' });
+    await page.waitForExpression(`!document.querySelector('.modal-art-detail') && !document.querySelector('.art-card[data-id="${firstId}"]')`, { timeoutMs: 6000, label: '删除后图库刷新' });
+    return { summary: `改图注/描述已保存；重画新增 1 张并沿用描述与画风；复制/下载提示正常；详情弹窗改图注成功；旧图删除后图库刷新（剩 ${afterRedraw.length - 1} 张）` };
+  });
+
+  await step('画图工坊：自由创作（AI 写具体→方图）→ 作品默认画风设置/清除/再设置 → 图库筛选 → 上传本地图', async () => {
+    const sceneBase = state.sceneCalls; const imgBase = state.imageCalls;
+    await click('[data-art-action="set-mode"][data-value="freeform"]');
+    await page.waitForExpression(`document.querySelector('[data-art-action="gen-scene"]')?.innerText.includes('写得更具体')`, { timeoutMs: 3000, label: '自由创作模式' });
+    assert((await ev(`document.querySelectorAll('.art-char').length`)) === 0, '自由创作不显示人物列表');
+    const freeDesc = '雨夜霓虹下的少女撑着透明的伞，校服被风吹起';
+    await fill('#artScene', freeDesc);
+    await page.waitForExpression(`!document.querySelector('[data-art-action="gen-scene"]')?.disabled`, { timeoutMs: 2000, label: '润色按钮可用' });
+    await click('[data-art-action="gen-scene"]');
+    await page.waitForExpression(`document.querySelector('#artScene')?.value.length > ${freeDesc.length + 10} && !document.querySelector('[data-art-action="gen-scene"] .spinner')`, { timeoutMs: 10000, label: '自由创作描述被写得更具体' });
+    assert(state.sceneCalls === sceneBase + 1, '自由创作润色应调用 1 次文本模型');
+    const freePrompt = state.lastScenePrompts[state.lastScenePrompts.length - 1].user;
+    assert(freePrompt.includes('自由创作') && freePrompt.includes(freeDesc) && !freePrompt.includes('【人物设定】'), '自由创作提示词应只基于用户描述');
+    const specific = await ev(`document.querySelector('#artScene').value`);
+    assert(specific.includes('雨夜霓虹下的少女'), '润色后应保留用户描述核心');
+    await fill('#artScene', `${specific}，镜头从低处仰拍`);
+    await click('.style-chip[data-id="cyber"]');
+    await page.waitForExpression(`document.querySelector('#artStylePrompt')?.value.includes('赛博朋克风格')`, { timeoutMs: 3000, label: '赛博朋克预设' });
+    await fill('#artStylePrompt', `${await ev(`document.querySelector('#artStylePrompt').value`)}，银色反光`);
+    await click('[data-art-action="set-aspect"][data-value="square"]');
+    await click('[data-art-action="generate"]');
+    await page.waitForExpression(`!document.querySelector('[data-art-action="generate"] .spinner') && document.querySelector('.art-result-img img')`, { timeoutMs: 15000, label: '自由创作画图完成' });
+    await page.waitForExpression(`document.querySelector('.art-result')?.innerText.includes('自由创作')`, { timeoutMs: 5000, label: '自由创作结果显示' });
+    assert(state.imageCalls === imgBase + 1, '自由创作用应只调用 1 次画图模型');
+    assert(state.imageSizes[state.imageSizes.length - 1] === '1024x1024', '方图应请求 1024x1024');
+    const freeImg = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items[0];
+    assert(freeImg.characterId === null && freeImg.freeform === true && freeImg.source === 'gallery', '自由创作图片不应关联人物');
+    assert(freeImg.styleName === '赛博朋克' && freeImg.stylePrompt.includes('银色反光') && freeImg.aspect === 'square', '自由创作应记录画风/画幅');
+    assert(freeImg.sceneDescription.includes('镜头从低处仰拍') && freeImg.prompt.includes('自由创作') === false, '自由创作描述与最终提示词应正确保存');
+    assert(!freeImg.prompt.includes('人物设定：'), '自由创作最终提示词不应带人物设定');
+    // 设为当前作品默认画风 → 清除 → 再设为国风二次元
+    await click('[data-art-action="save-default-style"]');
+    await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.artStyle?.presetId === 'cyber', { timeoutMs: 6000, label: '保存默认画风' });
+    await page.waitForExpression(`document.querySelector('.art-default-style')?.innerText.includes('当前作品默认画风') && document.querySelector('[data-art-action="clear-default-style"]')`, { timeoutMs: 5000, label: '默认画风展示' });
+    await click('[data-art-action="clear-default-style"]');
+    await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.artStyle === null, { timeoutMs: 6000, label: '清除默认画风' });
+    await page.waitForExpression(`!document.querySelector('[data-art-action="clear-default-style"]')`, { timeoutMs: 4000 });
+    await click('.style-chip[data-id="anime-guofeng"]');
+    await click('[data-art-action="save-default-style"]');
+    await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.artStyle?.presetId === 'anime-guofeng', { timeoutMs: 6000, label: '再次保存默认画风' });
+    await page.waitForExpression(`!document.querySelector('[data-art-action="save-default-style"]')?.disabled && document.querySelector('.art-default-style')?.innerText.includes('国风二次元')`, { timeoutMs: 5000 });
+    // 图库筛选
+    const allImgs = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
+    const expectCounts = { all: allImgs.length, character: allImgs.filter((x) => x.type !== 'uploaded' && x.characterId).length, freeform: allImgs.filter((x) => x.type !== 'uploaded' && !x.characterId).length, upload: allImgs.filter((x) => x.type === 'uploaded').length };
+    assert(expectCounts.freeform >= 1 && expectCounts.character >= 1, '应同时存在人物图与自由创作图');
+    for (const f of ['freeform', 'character', 'upload']) {
+      await click(`[data-art-action="filter-gallery"][data-value="${f}"]`);
+      const expect = expectCounts[f];
+      if (expect === 0) await page.waitForExpression(`document.querySelector('.art-gallery-empty') && document.querySelectorAll('.art-card').length === 0`, { timeoutMs: 4000, label: `图库筛选 ${f} 空态` });
+      else await page.waitForExpression(`document.querySelectorAll('.art-card').length === ${expect}`, { timeoutMs: 4000, label: `图库筛选 ${f}` });
+      const badges = await ev(`Array.from(document.querySelectorAll('.art-card .art-card-badge:not(.right)')).map(b => b.innerText.trim())`);
+      assert(badges.every((b) => b === (f === 'freeform' ? '自由创作' : f === 'character' ? '人物图' : '本地上传')), `筛选 ${f} 卡片类型应一致：${badges.join('/')}`);
+    }
+    await click('[data-art-action="filter-gallery"][data-value="all"]');
+    // 上传本地图
+    await page.setFileInput('#artUpload', [ART_FILE]);
+    await ev(`document.querySelector('#artUpload')?.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items.some((x) => x.type === 'uploaded' && x.width === 256 && x.height === 256), { timeoutMs: 8000, label: '上传本地图并解析宽高' });
+    await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items.length === allImgs.length + 1, { timeoutMs: 6000, label: '上传入库' });
+    await page.waitForExpression(`document.querySelectorAll('.art-card').length === ${allImgs.length + 1}`, { timeoutMs: 6000, label: '图库刷新含上传图' });
+    await click('[data-art-action="filter-gallery"][data-value="upload"]');
+    await page.waitForExpression(`document.querySelectorAll('.art-card').length === ${expectCounts.upload + 1}`, { timeoutMs: 4000, label: '上传筛选显示新上传图' });
+    const upBadges = await ev(`Array.from(document.querySelectorAll('.art-card .art-card-badge:not(.right)')).map(b => b.innerText.trim())`);
+    assert(upBadges.every((b) => b === '本地上传'), '上传筛选卡片应全部标为「本地上传」');
+    await click('[data-art-action="filter-gallery"][data-value="all"]');
+    return { summary: `自由创作：AI 写具体 ${state.sceneCalls - sceneBase} 次 + 方图 1024x1024 生成；默认画风保存/清除/再保存（国风二次元）；图库筛选计数 ${JSON.stringify(expectCounts)}；本地上传 256×256 入库` };
+  });
+
+  await step('画图工坊：插入到章节文末（生成版本、正文含图片标记）→ 人物图鉴快捷生成走新流程（描述+画风→形象图+同图库）', async () => {
+    const imgs = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
+    const resultImg = imgs.find((x) => x.freeform && x.type === 'generated');
+    assert(resultImg, '应有自由创作生成图');
+    // 选一个有正文的章节作为插入目标
+    const chs = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
+    const target = chs.filter((c) => c.hasContent).slice(-1)[0] || chs[0];
+    const beforeCh = (await api(`/api/v1/projects/${uiProjectId}/chapters/${target.id}`)).body.data.chapter;
+    const beforeVers = (await api(`/api/v1/projects/${uiProjectId}/chapters/${target.id}/versions`)).body.data.items.length;
+    await page.waitForExpression(`document.querySelector('.art-result')?.innerText.includes('自由创作')`, { timeoutMs: 5000, label: '自由创作结果卡就绪' });
+    await click('.art-result [data-art-action="open-insert"]');
+    await page.waitForExpression(`document.querySelector('.modal-art-insert #artInsertChapter')`, { timeoutMs: 6000, label: '插入章节弹窗' });
+    const insText = await textOf('.modal-art-insert');
+    assert(insText.includes('插入位置') && insText.includes('本章文末') && insText.includes('目标章节'), '插入弹窗应说明目标章节与位置');
+    await fill('#artInsertChapter', target.id);
+    await click('.modal-art-insert [data-insert-action="confirm"]');
+    await page.waitForExpression(`!document.querySelector('.modal-art-insert')`, { timeoutMs: 8000, label: '插入完成关闭弹窗' });
+    const afterCh = (await api(`/api/v1/projects/${uiProjectId}/chapters/${target.id}`)).body.data.chapter;
+    const expectedMarker = `![${resultImg.caption || resultImg.sceneDescription.slice(0, 120)}](img:${resultImg.id}){width=medium}`;
+    assert(afterCh.content.endsWith(expectedMarker), `章节文末应追加图片标记（期望结尾：${expectedMarker.slice(0, 50)}…）`);
+    assert(afterCh.wordCount === beforeCh.wordCount, '插入图片不应改变章节字数');
+    const afterVers = (await api(`/api/v1/projects/${uiProjectId}/chapters/${target.id}/versions`)).body.data.items;
+    assert(afterVers.length === beforeVers + 1, '插入应生成一个新版本');
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已插入到') || true`, { timeoutMs: 1500 }).catch(() => {});
+    const toastText = await textOf('#toastRoot');
+    assert(toastText.includes('插入') || toastText.includes('版本'), '应有插入结果提示');
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 9000 }).catch(() => {});
+
+    // 人物图鉴快捷生成：走画面情节描述 + 画风 → 作为该人物形象图并进同一图库
+    await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
+    await page.waitForExpression(`document.querySelector('#studioRight [data-studio-action="right-tab"][data-tab="characters"]')`, { timeoutMs: 8000 });
+    await click('#studioRight [data-studio-action="right-tab"][data-tab="characters"]');
+    await page.waitForExpression(`document.querySelector('#studioRight .char-card')`, { timeoutMs: 6000 });
+    const chars = (await api(`/api/v1/projects/${uiProjectId}/characters`)).body.data.characters;
+    const char = chars[0];
+    await click(`#studioRight .char-card[data-id="${char.id}"]`);
+    await page.waitForExpression(`document.querySelector('.modal-character .char-detail-grid') && document.querySelector('#charScene') && document.querySelector('#charStylePreset')`, { timeoutMs: 8000, label: '人物详情（新流程）' });
+    const modalTxt = await textOf('.modal-character');
+    assert(modalTxt.includes('画面情节描述') && modalTxt.includes('画风预设') && modalTxt.includes('画风提示词') && modalTxt.includes('生成画面情节描述'), '人物详情应包含画面情节描述与画风');
+    assert((await ev(`document.querySelectorAll('#charStylePreset option').length`)) >= 15, '人物弹窗应提供画风预设选项');
+    const sceneCalls0 = state.sceneCalls; const imgCalls0 = state.imageCalls;
+    await fill('#charPrompt', '站在邮局柜台后，午后斜阳');
+    await click('.modal-character [data-char-action="gen-scene"]');
+    await page.waitForExpression(`document.querySelector('#charScene')?.value.length > 30 && !document.querySelector('.modal-character [data-char-action="gen-scene"] .spinner')`, { timeoutMs: 10000, label: '人物画面情节描述生成' });
+    assert(state.sceneCalls === sceneCalls0 + 1, '人物图鉴生成画面情节描述应调用文本模型 1 次');
+    await fill('#charScene', `${await ev(`document.querySelector('#charScene').value`)}——侧脸特写。`);
+    await fill('#charStylePreset', 'anime-guofeng');
+    await fill('#charStylePrompt', '青蓝调，柔光，工笔细节');
+    const libBefore = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items.length;
+    await click('.modal-character [data-char-action="generate"]');
+    await page.waitForExpression(`!document.querySelector('.modal-character [data-char-action="generate"]')?.disabled && !document.querySelector('.modal-character [data-char-action="generate"] .spinner')`, { timeoutMs: 15000, label: '人物形象图生成完成' });
+    assert(state.imageCalls === imgCalls0 + 1, '人物形象图应调用画图模型 1 次');
+    const lib = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
+    assert(lib.length === libBefore + 1, '人物形象图应新增进同一图片库');
+    const portrait = lib[0];
+    assert(portrait.source === 'character' && portrait.characterId === char.id && portrait.styleName === '国风二次元' && portrait.stylePrompt.includes('青蓝调'), '形象图应记录画风并标记 source=character');
+    assert(portrait.sceneDescription.includes('侧脸特写') && portrait.caption.includes('形象图'), '形象图应保留可编辑情节描述与默认图注');
+    const detail = (await api(`/api/v1/projects/${uiProjectId}/characters/${char.id}`)).body.data;
+    assert(detail.character.image.fileName === portrait.file, '人物当前形象图应更新为新图');
+    assert(detail.character.image.libraryId === portrait.id, '人物形象图应引用图片库记录');
+    assert(await ev(`document.querySelector('.modal-character img.char-portrait') !== null`), '弹窗应显示新形象图');
+    await click('.modal-character [data-char-action="close"]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelector('#studioRight .char-card[data-id="${char.id}"] img.char-avatar') !== null`, { timeoutMs: 6000, label: '人物卡显示最新形象图' });
+    return { summary: `插入图 ${resultImg.id} 到第 ${(Number(target.index) || 0) + 1} 章文末并生成版本（${beforeVers}→${afterVers.length}）；人物「${char.name}」图鉴快捷生成：画面描述可改+国风二次元画风→形象图（source=character）并纳入同一图库（共 ${lib.length} 张）` };
+  });
+
   await step('我的作品：列表/筛选渲染 + 删除二次确认（新建第二部作品并删除）', async () => {
     // 通过 API 再建一部原创作品，用于作品列表与删除测试
     const extra = await api('/api/v1/projects', { method: 'POST', body: { title: '待删除的原创作品', inspiration: '用来验证删除二次确认。', profileIds: ['global'], writingMode: 'original', pacing: 'collab', plannedChapters: 3, chapterLength: 1500 } });
@@ -983,9 +1235,32 @@ try {
       await shot(`${theme}-studio-export.png`);
       await click('[data-studio-action="toggle-export"]');
       await sleep(120);
+
+      // 画图工坊截图：主页、图库、图片详情、插入弹窗
+      await go('/art', '.art-page .art-setup');
+      await page.waitForExpression(`document.querySelectorAll('.art-char').length >= 2 && document.querySelectorAll('.art-card').length >= 2 && document.querySelectorAll('.style-chip').length === 15`, { timeoutMs: 9000, label: '画图工坊截图就绪' });
+      await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 9000 }).catch(() => {});
+      await sleep(260);
+      await shot(`${theme}-art-main.png`);
+      await ev(`(() => { const el = document.getElementById('artGallery'); const m = document.getElementById('main'); if (el && m) m.scrollTop = el.offsetTop - 12; return true; })()`);
+      await page.waitForExpression(`document.querySelector('.art-card img') && Array.from(document.querySelectorAll('.art-card img')).every(i => i.complete && i.naturalWidth > 0)`, { timeoutMs: 6000 }).catch(() => {});
+      await sleep(260);
+      await shot(`${theme}-art-gallery.png`, { keepScroll: true });
+      await ev(`(() => { document.querySelector('.art-card')?.click(); return true; })()`);
+      await page.waitForExpression(`document.querySelector('.modal-art-detail .art-detail-img img')`, { timeoutMs: 6000, label: '画图工坊详情截图就绪' });
+      await page.waitForExpression(`document.querySelector('.modal-art-detail .art-detail-img img').complete && document.querySelector('.modal-art-detail .art-detail-img img').naturalWidth > 0`, { timeoutMs: 5000 }).catch(() => {});
+      await sleep(300);
+      await shot(`${theme}-art-detail.png`);
+      await click('.modal-art-detail [data-art-detail="insert"]');
+      await page.waitForExpression(`document.querySelector('.modal-art-insert #artInsertChapter')`, { timeoutMs: 6000, label: '画图工坊插入弹窗截图就绪' });
+      await sleep(240);
+      await shot(`${theme}-art-insert.png`);
+      await click('.modal-art-insert [data-insert-action="cancel"]');
+      await page.waitForExpression(`!document.querySelector('.modal-art-insert')`, { timeoutMs: 4000 });
+      await sleep(120);
     }
     await setTheme('light');
-    return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+创作台 5 视角`).join(' / ')}）` };
+    return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+创作台 5 视角+画图工坊 4 视角`).join(' / ')}）` };
   });
 
   // ============================================================ 8. 路由直链 / 刷新 / ?theme= / 键盘 Esc / 无报错汇总

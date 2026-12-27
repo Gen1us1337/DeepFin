@@ -6,6 +6,7 @@ import { sanitizeCharacterExtract, toText, stripWhitespace } from './validate.js
 import { formatStoryBibleText } from './context.js';
 import { normalizeCharacter } from './bibleService.js';
 import { sniffImageMime } from '../models/image.js';
+import { readImageDimensions } from './projectImages.js';
 
 const ALLOWED_UPLOAD_MIME = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const EXT_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
@@ -186,7 +187,7 @@ export class CharacterService {
     });
   }
 
-  async _appendImage(projectId, characterId, image) {
+  async _appendImage(projectId, characterId, image, { skipLibrary = false } = {}) {
     const nowIso = this.now().toISOString();
     const bible = await this.store.mutateBible(projectId, (b) => {
       const c = (b.characters || []).find((x) => x.id === characterId);
@@ -210,7 +211,7 @@ export class CharacterService {
     const outImage = imageView(projectId, image);
     // 同一张人物形象图登记进项目图片库（章节插图/画图工坊与人物图鉴共用；同 file 去重）
     let libraryImage = null;
-    if (this.imageLibrary) {
+    if (this.imageLibrary && !skipLibrary) {
       try { libraryImage = await this.imageLibrary.registerCharacterImage(projectId, characterId, c?.name || '', image); } catch (err) { this.logger?.warn?.('人物形象图登记图片库失败（不影响人物图鉴）', { projectId, message: err?.message }); }
     }
     return {
@@ -279,10 +280,12 @@ export class CharacterService {
     const buffer = await fsp.readFile(img.absolutePath);
     await this.store.writeImage(projectId, fileName, buffer);
     await fsp.rm(img.absolutePath, { force: true }).catch(() => {});
+    const dims = readImageDimensions(buffer, img.mime);
     const image = {
       fileName, path: `images/${fileName}`, source: 'generated', prompt: fullPrompt,
       model: result.model || null, requestedModel: result.requestedModel || null, fallbackUsed: Boolean(result.fallbackUsed),
-      size: usedSize, seed: img.seed ?? null, mime: img.mime, bytes: buffer.length, createdAt: this.now().toISOString(),
+      size: usedSize, seed: img.seed ?? null, mime: img.mime, bytes: buffer.length,
+      width: dims.width, height: dims.height, createdAt: this.now().toISOString(),
     };
     const out = await this._appendImage(projectId, characterId, image);
     this.logger?.info?.('人物形象图已生成', { projectId, characterId, fileName, model: image.model, size: usedSize, fallbackUsed: image.fallbackUsed });
@@ -313,9 +316,10 @@ export class CharacterService {
     const fileName = `char_${characterId}_${Date.now().toString(36)}_${randomToken(3)}.${ext}`;
     await this.store.writeImage(projectId, fileName, file.buffer);
     const originalFilename = String(file.filename || '').replace(/[\\/]/g, '_').slice(0, 120);
+    const dims = readImageDimensions(file.buffer, mime);
     const image = {
       fileName, path: `images/${fileName}`, source: 'uploaded', prompt: null, model: null,
-      originalFilename, mime, bytes: file.buffer.length, createdAt: this.now().toISOString(),
+      originalFilename, mime, bytes: file.buffer.length, width: dims.width, height: dims.height, createdAt: this.now().toISOString(),
     };
     const out = await this._appendImage(projectId, characterId, image);
     this.logger?.info?.('人物形象图已上传', { projectId, characterId, fileName, bytes: image.bytes });

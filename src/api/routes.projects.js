@@ -42,6 +42,11 @@ function assertNoActiveTask(services, projectId) {
  * 详细请求/响应见 docs/API.md。
  */
 export function registerProjectRoutes(router, services) {
+  // ------------------------------ 画图工坊：画风预设（不依赖具体作品） ------------------------------
+  router.get('/api/v1/art/style-presets', async ({ res }) => {
+    sendOk(res, services.artService.getStylePresets());
+  });
+
   // ------------------------------ 作品 ------------------------------
   router.get('/api/v1/projects', async ({ res, query }) => {
     const limit = queryInt(query, 'limit', 100, { min: 1, max: 200 });
@@ -142,6 +147,39 @@ export function registerProjectRoutes(router, services) {
     }
     const result = await services.imageLibrary.upload(params.id, { buffer, filename, caption });
     sendOk(res, result, 201);
+  });
+
+  // 画图工坊：AI 生成图片（人物图 / 自由创作 / 人物形象图 asPortrait）；上游为设置里的画图模型（硅基流动预设）
+  router.post('/api/v1/projects/:id/images/generate', async ({ req, res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    const result = await services.artService.generateImage(params.id, body);
+    sendOk(res, result, 201);
+  });
+
+  // 画图工坊：插入图片到章节文末（追加图片标记并生成新版本；自动连写进行中禁止写入）
+  router.post('/api/v1/projects/:id/images/:imageId/insert', async ({ req, res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    assertNoActiveTask(services, params.id);
+    const result = await services.artService.insertIntoChapter(params.id, params.imageId, body);
+    sendOk(res, result);
+  });
+
+  // 画图工坊：画面情节描述（官方 LLM 轻量调用；freeform=true 时只把用户描述写得更具体）
+  router.post('/api/v1/projects/:id/scene-description', async ({ req, res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    const result = await services.artService.generateSceneDescription(params.id, body);
+    sendOk(res, result);
+  });
+
+  // 画图工坊：作品默认画风（project.artStyle；传空/清除即取消默认）
+  router.put('/api/v1/projects/:id/art-style', async ({ req, res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    const result = await services.artService.setDefaultStyle(params.id, body);
+    sendOk(res, result);
   });
 
   router.patch('/api/v1/projects/:id/images/:imageId', async ({ req, res, params }) => {

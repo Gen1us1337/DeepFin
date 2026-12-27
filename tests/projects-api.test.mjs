@@ -792,7 +792,7 @@ test('自检/圣经/人物/生图/上传与媒体安全', async () => {
     assert.equal(r.body.data.image.source, 'generated');
     assert.equal(r.body.data.image.model, 'image-main');
     assert.equal(r.body.data.image.fallbackUsed, false);
-    assert.equal(r.body.data.image.bytes, PNG_1X1.length);
+    assert.ok(r.body.data.image.bytes > PNG_1X1.length, 'mock 生图返回可见 PNG（build/icon.png，256×256）');
     assert.equal(r.body.data.image.prompt.includes('站在邮局柜台后，侧光'), true);
     assert.ok(r.body.data.imageUrl.startsWith(`/api/v1/projects/${pid}/media/`));
     assert.equal(r.body.data.character.imageUrl, r.body.data.imageUrl);
@@ -810,12 +810,14 @@ test('自检/圣经/人物/生图/上传与媒体安全', async () => {
     // 落盘在 data/projects/<id>/images/
     const fileName = decodeURIComponent(r.body.data.imageUrl.split('/').pop());
     const disk = path.join(env.dataDir, 'projects', pid, 'images', fileName);
-    assert.deepEqual(await fsp.readFile(disk), PNG_1X1);
+    // mock 生图返回 build/icon.png（256×256 可见 PNG；1×1 透明图不便于 UI 自测），落盘内容应与之一致
+    const mockGeneratedPng = await fsp.readFile(path.join(process.cwd(), 'build', 'icon.png'));
+    assert.deepEqual(await fsp.readFile(disk), mockGeneratedPng);
     // 受控媒体访问 + 禁止穿越
     const media = await fetch(env.base + r.body.data.imageUrl);
     assert.equal(media.status, 200);
     assert.equal(media.headers.get('content-type'), 'image/png');
-    assert.deepEqual(Buffer.from(await media.arrayBuffer()), PNG_1X1);
+    assert.deepEqual(Buffer.from(await media.arrayBuffer()), mockGeneratedPng);
     let bad = await api(`/api/v1/projects/${pid}/media/..%2Fproject.json`);
     assert.equal(bad.status, 404);
     bad = await api(`/api/v1/projects/${pid}/media/project.json`);

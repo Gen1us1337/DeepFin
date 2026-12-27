@@ -42,3 +42,13 @@ registerProjectRoutes(router, services);
 - 新增 `GET /projects/:id/chapters/:cid/export`（仅 `format=txt`，否则 400；`chapter-<cid>.txt` + `filename*=UTF-8''第NNN章-标题.txt`；`X-Export-Chapters:1`、WordCount、Images、Format）。
 - 新增图片库路由：`GET /projects/:id/images` → `{items,total}`；`POST /projects/:id/images`（multipart `file`+`caption` 或 raw 图片字节；JSON/其他 → 415；201 `{image}`）；`PATCH /projects/:id/images/:imageId`（body 仅 `caption`）；`DELETE /projects/:id/images/:imageId`。请求体上限取 `security.maxImageBytes`。
 - 人物 image/generate、image/upload 路由把服务层返回的 `libraryImage` 原样带出；图片库/单章导出路由在 `assertNoActiveTask` 适用范围外（读/独立导出），不改变既有鉴权与 CSRF/同源头要求。
+
+---
+
+## 里程碑 5 增补（画图工坊路由）
+- `GET /api/v1/art/style-presets` → `services.artService.getStylePresets()`（无需作品）。
+- `POST /api/v1/projects/:id/images/generate`：先 `projectStore.getProject`（404 先于 body），`readJsonBody` → `artService.generateImage(id, body)` → `201 { image, libraryImage, character, meta }`（注册在 `PATCH/DELETE /images/:imageId` 之前、同 `POST /images` 相邻；精确路径不冲突）。
+- `POST /api/v1/projects/:id/images/:imageId/insert`：`getProject` → body → `assertNoActiveTask(services,id)`（自动连写/大纲进行中 409）→ `artService.insertIntoChapter(id, imageId, body)` → `200 { chapter, version, imageId, marker, position }`。
+- `POST /api/v1/projects/:id/scene-description`：`getProject` → body → `artService.generateSceneDescription(id, body)` → `200 { sceneDescription, model, freeform, characterId, chapterId, usage }`（不写数据）。
+- `PUT /api/v1/projects/:id/art-style`：`getProject` → body（允许 `stylePreset`/`stylePrompt`）→ `artService.setDefaultStyle(id, body)` → `200 { project, artStyle }`；不调用 `assertNoActiveTask`（只改作品外观设置，不碰正文/大纲）。
+- 以上路由的 body 校验/错误码由 `ArtService` 负责；路由自身不重复校验字段（与场景/生成端点保持单一口径）。JSON 上限沿用 `JSON_LIMIT=128KB`。

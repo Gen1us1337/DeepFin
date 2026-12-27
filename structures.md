@@ -1,8 +1,9 @@
 # structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**里程碑 4 完成（对话式创作台 + 章节在线编辑与插图 + 导出增强 + EPUB 插图导入 + 重新打包 exe）** · 共 **124** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 16、electron 2、examples 2、models 4、plugins 4、public 23（根 4 + js 19）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 19（含 ui 3）、update 1。
-> 里程碑 4 新增：`src/creation/contentMarkdown.js`、`projectImages.js`、`exporter.js`（3）；`public/js/content.js`、`download.js`、`imagePicker.js`（3）；`tests/studio.test.mjs`（1）。同步更新（“里程碑 4 增补”）：creation 的 chapterService/projectService/characterService/consistencyService/context/bibleService，storage 的 projectStore/bookStore，books 的 epubParser/importService，taste/analyzer，core/errors，app/app.js，api/routes.js + routes.projects.js，public 的 pages/work.js（整页重写为创作台）/pages/book.js/styles.app.css，tests/ui/real-ui.mjs（29 步/25 图）与 desktop-smoke.mjs（7 步）；docs 更新 README、API §14、ARCHITECTURE §18、FRONTEND §9、DEVELOPMENT §14、DESKTOP §8。
+> 当前状态：**里程碑 5 完成（画图工坊：人物/自由创作出图 + 画面情节描述 + 画风预设 + 默认画风 + 图库 + 插入章节 + 人物图鉴联动 + 重新打包 exe）** · 共 **128** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 4、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 21（含 ui 3）、update 1。
+> 里程碑 5 新增：`src/creation/artService.js`、`public/js/pages/art.js`、`tests/art.test.mjs`、`tests/smoke/real-art.mjs`（文档 `tests/smoke-real-art.md`）共 4 份。同步更新（“里程碑 5 增补”）：creation 的 projectImages/characterService/projectService/prompts，app/app.js，api/routes.projects.js，public 的 app.js/router.js/pages/work.js（人物图鉴新流程）/styles.app.css，tests/helpers.mjs、tests/projects-api.test.mjs、tests/ui/real-ui.mjs（33 步/33 图）、tests/ui/desktop-smoke.mjs（8 步）、root/package.json（smoke:art 脚本）；docs 更新 README、API §15、ARCHITECTURE §19、FRONTEND §10、DEVELOPMENT §15、DESKTOP §9。
+> 里程碑 4 历史：新增 `contentMarkdown.js`、`projectImages.js`、`exporter.js`、`public/js/{content,download,imagePicker}.js`、`tests/studio.test.mjs`（7）；同步更新 20 份既有文档；docs 更新 API §14、ARCHITECTURE §18、FRONTEND §9、DEVELOPMENT §14、DESKTOP §8、README。
 > 里程碑 3 历史：正式前端 `public/` 17 文件（index/styles.app/favicon + `js/*` 9 + `js/pages/*` 7）、`electron/`（2）、`scripts/`（make-icon / run-desktop / build-launcher）、`src/taste/profileEditor.js`、`tests/frontend-api.test.mjs`、`tests/ui/`（cdp / real-ui / desktop-smoke）。
 > 维护约定：每个新建/修改的代码、配置、脚本、测试、示例、静态资源文件都要同步更新对应 `.md`；删除/重命名文件要同步移动/删除文档并更新本索引。
 
@@ -130,7 +131,7 @@
 
 - [routes.js](structure/api/routes.js.md) — 全部 `/api/v1` 路由、参数校验与响应映射表。
 
-## 12. public 正式前端（23 = 根 4 + js 19）
+## 12. public 正式前端（24 = 根 4 + js 20）
 
 **根静态资源（4）**
 - [index.html](structure/public/index.html.md) — 单页外壳挂载点（#sidebar/#view/#overlayRoot/#toastRoot），无内联脚本/样式。
@@ -152,12 +153,13 @@
 - [js/importModal.js](structure/public/js/importModal.js.md) — 导入参考书弹窗（TXT/EPUB 上传、PDF/DOCX 提示需插件并跳市场、示例数据）。
 - [js/workModal.js](structure/public/js/workModal.js.md) — 新建作品弹窗（口味多选+权重、模式/节奏/字数/更多设置、校验、创建后跳作品页）。
 
-**页面模块（7）**
+**页面模块（8）**
+- [js/pages/art.js](structure/public/js/pages/art.js.md) — 里程碑 5：**画图工坊**（选作品/人物提取/人物图与自由创作、AI 画面情节描述、15 个画风预设与画风提示词、作品默认画风、画幅、开始画图、结果卡/放大/重画/复制/下载/删除、图库筛选/上传/详情、插入章节弹窗；模型未配置引导）。
 - [js/pages/library.js](structure/public/js/pages/library.js.md) — 参考书库（统计/筛选/书卡/空态/导入）。
 - [js/pages/book.js](structure/public/js/pages/book.js.md) — 单书口味报告（分析/取消/重跑、证据、章节试读、补充、手动编辑档案、CTA）。
 - [js/pages/taste.js](structure/public/js/pages/taste.js.md) — 我的口味（全局画像、结构化偏好、偏好情节+例句、补充、重新归纳/取消）。
 - [js/pages/works.js](structure/public/js/pages/works.js.md) — 我的作品列表（统计/筛选/作品卡）。
-- [js/pages/work.js](structure/public/js/pages/work.js.md) — 里程碑 4：**对话式创作台**（顶部模式/节奏/导出/删除、章节目录与筛选、对话式创作/大纲生成/全自动连写、章节阅读/编辑/选段插图/版本对比恢复/一致性自检/生成动作/单章 TXT、右栏人物图鉴/大纲/故事圣经）。
+- [js/pages/work.js](structure/public/js/pages/work.js.md) — 里程碑 4：**对话式创作台**（顶部模式/节奏/导出/删除、章节目录与筛选、对话式创作/大纲生成/全自动连写、章节阅读/编辑/选段插图/版本对比恢复/一致性自检/生成动作/单章 TXT、右栏人物图鉴/大纲/故事圣经）；里程碑 5：人物图鉴弹窗的「生成形象图」改走画图工坊流程（画面情节描述可改 + 画风预设/提示词 → `images/generate asPortrait`）。
 - [js/pages/settings.js](structure/public/js/pages/settings.js.md) — 设置六区（模型 API/人设口吻/外观/自动更新/应用间通信/关于）。
 - [js/pages/plugins.js](structure/public/js/pages/plugins.js.md) — 插件市场（已安装/市场/占位/zip 安装/启停/卸载）。
 
@@ -175,13 +177,15 @@
 - [run-desktop.mjs](structure/scripts/run-desktop.mjs.md) — `npm run desktop` 包装：清除 `ELECTRON_RUN_AS_NODE` 后启动 Electron 开发窗口。
 - [build-launcher.mjs](structure/scripts/build-launcher.mjs.md) — 用系统 csc.exe 编译 `dist/知鱼 DeepFin.exe` 启动器（含 `scripts/launcher/DeepFinLauncher.cs` 的入口/参数/退出码/旧内核沙箱兼容说明）。
 
-## 15. tests 测试（19）
+## 15. tests 测试（21）
 
-- [studio.test.mjs](structure/tests/studio.test.mjs.md) — 里程碑 4：插图标记纯函数、图片库+章节插图、导出四格式（TXT/MD/MD-ZIP/EPUB）、含图 EPUB 导入与文本隔离（4 用例；npm test 共 87）。
+- [art.test.mjs](structure/tests/art.test.mjs.md) — 里程碑 5：画风预设/默认画风、画面情节描述（人物/自由创作/未配置/校验）、出图（人物/自由创作/画风优先/默认画风/宽高/`asPortrait` 联动/错误路径）、图库编辑·插入章节·删除·宽高解析（4 用例；npm test 共 91）。
+- [smoke-real-art.md](structure/tests/smoke-real-art.md) — 里程碑 5 真实冒烟脚本 `tests/smoke/real-art.mjs`（deepseek-flash 1 次画面情节描述 + 硅基流动 1 张真实生图；运行方式/结果/成本/脚本修复记录）。
+- [studio.test.mjs](structure/tests/studio.test.mjs.md) — 里程碑 4：插图标记纯函数、图片库+章节插图、导出四格式（TXT/MD/MD-ZIP/EPUB）、含图 EPUB 导入与文本隔离（4 用例）。
 - [frontend-api.test.mjs](structure/tests/frontend-api.test.mjs.md) — 里程碑 3：手动编辑档案 API、`applyManualProfileEdit`、取消分析/重建任务、TaskManager 取消语义（4 用例）。
 - [ui/cdp.mjs](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（无头 Edge 启动、表达式求值、文件输入、截图、错误/CSP 采集）。
-- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（里程碑 4：**29 步 + 25 张亮暗截图**；含创作台全流程/选段插图/版本/自检/生图/大纲/圣经/全自动连写/导出/含图 EPUB 导入；mock 上游 + 真实后端）。
-- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；里程碑 4：**7 步**；目录/导入/设置/进入创作台/退出释放端口；3 张截图）。
+- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（里程碑 5：**33 步 + 33 张亮暗截图**；在 M4 全流程基础上新增画图工坊 4 步：人物出图/结果编辑·重画/自由创作·默认画风·筛选·上传/插入章节+人物图鉴联动；mock 上游 + 真实后端）。
+- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；里程碑 5：**8 步**；目录/导入/设置/进入创作台/进入画图工坊/退出释放端口；4 张截图含 `desktop-exe-art.png`）。
 - [helpers.mjs](structure/tests/helpers.mjs.md) — 测试启动器、mock 上游、口味 mock 处理器、EPUB 夹具、SSE 读取（M3：`waitForTask` 终态加 `cancelled`）。
 - [core.test.mjs](structure/tests/core.test.mjs.md) — core 基础模块单测。
 - [books.test.mjs](structure/tests/books.test.mjs.md) — 解析、章节、存储、导入错误路径单测。
@@ -336,3 +340,37 @@
 - 测试与验证（2026-12-27）：`npm test` **87/87**（新增 `tests/studio.test.mjs` 4 用例）；`node tests/ui/real-ui.mjs` **29/29 步**（94.4s，**25 张截图**，JS 异常 0/CSP 0/console.error 0）；`node tests/ui/desktop-smoke.mjs` **7/7 步**（进入创作台，新增 `desktop-exe-studio.png`；详见 `docs/DESKTOP.md §8`）；真实 DeepSeek/硅基流动调用 **0 次**（全 mock）。
 - 已知取舍/限制：单章导出仅 TXT；MD 单文件不内嵌图片（自包含用 MD-ZIP/EPUB）；EPUB 为自实现打包器（无独立 epubcheck；mimetype 首条 stored）；图片库 `width/height` 暂为 null；上传仅 PNG/JPG/WEBP、≤8MB；AI 重写/扩写/润色把原图标记放末尾；画图工坊留待下一里程碑（复用同一图片库与 `style/prompt/model` 字段）；NSIS 安装向导未做自动化安装；便携版解压耗时；未签名。
 - 维护提示：修改插图标记规则只改 `src/creation/contentMarkdown.js` 并同步 `public/js/content.js`；新增导出格式在 `exporter.js` 写纯函数 + `tests/studio.test.mjs` 结构断言；改 `work.js` 交互时同步 `tests/ui/real-ui.mjs` 选择器与本文档；改 `public/` 后重新 `npm.cmd run build:win` 并跑 `smoke:ui`/`smoke:desktop`。
+
+---
+
+## 19. 里程碑 5 新增文档（4）
+
+### creation 创作引擎（1）
+
+- [creation/artService.js.md](structure/creation/artService.js.md) — 画图工坊服务：`ART_STYLE_PRESETS`（15 预设）、`buildArtPrompt/sanitizeSceneDescription`、`ArtService`（getStylePresets / setDefaultStyle / generateSceneDescription / generateImage / insertIntoChapter）；用户画风词优先、默认画风、`asPortrait` 联动、尺寸链与错误归一化。
+
+### public/js 页面（1）
+
+- [public/js/pages/art.js.md](structure/public/js/pages/art.js.md) — 画图工坊页面：状态/加载、四步设置面板、结果卡、图库与筛选、详情/大图/插入章节弹窗、动作函数、事件委托、选择器、限制。
+
+### tests（2）
+
+- [tests/art.test.mjs.md](structure/tests/art.test.mjs.md) — 里程碑 5 后端测试 4 用例（预设与默认画风；场景描述；出图与人物联动/错误；图库编辑·插入·删除·宽高解析）。
+- [tests/smoke-real-art.md](structure/tests/smoke-real-art.md) — 真实画图工坊冒烟 `tests/smoke/real-art.mjs`（1 次 deepseek-flash 画面情节描述 + 1 张 Z-Image-Turbo 生图；运行记录/结果文件/真实消耗/脚本修复）。
+
+### 同步更新的既有文档（“里程碑 5 增补”）
+
+- 后端：`creation/projectImages.js.md`（`readImageDimensions`/`registerGenerated`/`_view` 新字段/`update` 允许 sceneDescription/上传与人物图宽高/`source` 值）、`creation/characterService.js.md`（宽高、`_appendImage skipLibrary`、旧接口兼容）、`creation/projectService.js.md`（新建 `artStyle:null`）、`creation/prompts.js.md`（`SCENE_DESCRIPTION_SYSTEM` + `buildSceneDescriptionMessages`）、`app/app.js.md`（ArtService 装配）、`api/routes.projects.js.md`（5 个新路由）、`root/package.json.md`（`smoke:art`）。
+- 前端：`public/js/app.js.md`（第 6 导航、作品画室侧栏、data-art-work）、`public/js/router.js.md`（art 路由）、`public/js/pages/work.js.md`（人物弹窗新流程）、`public/styles.app.css.md`（画图工坊样式段）。
+- 测试：`tests/helpers.mjs.md`（可见 mock PNG、场景描述 mock、`sceneCalls/lastScenePrompts/lastImagePrompts`）、`tests/projects-api.test.mjs.md`（mock 图字节断言适配）、`tests/ui/real-ui.mjs.md`（33 步/33 图）、`tests/ui/desktop-smoke.mjs.md`（8 步/4 图）。
+- 文档：`docs/API.md §15`、`docs/ARCHITECTURE.md §19`、`docs/FRONTEND.md §10`、`docs/DEVELOPMENT.md §15`、`docs/DESKTOP.md §9`、`README.md`（画图工坊功能/使用说明/注意事项/测试数字/截图/目录/真实冒烟记录）。
+
+## 本轮摘要（里程碑 5 收尾）
+
+- 后端新增：`src/creation/artService.js`（画风预设 15 个；默认画风 `project.artStyle`；场景描述 LLM 轻量调用；出图 ImageAdapter + 尺寸链 + `asPortrait` 人物联动 + 图库入库；插入章节文末并生成版本）；`prompts.js` 新增场景描述提示词/消息构建；`projectImages.js` 新增 `readImageDimensions`（PNG/JPEG/WEBP/GIF 头）、`registerGenerated`、视图扩展、`update` 支持 `sceneDescription`、上传/人物图记录宽高；`characterService` 记录宽高与 `skipLibrary`；`projectService.create` 初始化 `artStyle:null`；路由新增 `GET /art/style-presets`、`POST /projects/:id/scene-description`、`POST /projects/:id/images/generate`、`PUT /projects/:id/art-style`、`POST /projects/:id/images/:imageId/insert`，`PATCH /images/:imageId` 扩展；`app.js` 装配 `services.artService`。
+- 前端：新增 `public/js/pages/art.js`（画图工坊：选作品/人物/提取、自由创作、AI 画面情节描述可改、15 画风预设+用户画风提示词优先、默认画风设为/清除、竖/方/横图、开始画图、结果卡（放大/改图注与描述/重画/复制/下载/删除/插入章节）、图库筛选/上传/详情、插入弹窗、未配置模型引导）；侧栏第 6 项「画图工坊」+「作品画室」；`work.js` 人物图鉴弹窗改为「补充想法 → 生成/编辑画面情节描述 → 选画风预设/写画风词 → 生成形象图（`asPortrait`）」并保留上传；`styles.app.css` 里程碑 5 样式段。
+- 测试与验证（2026-12-27）：`npm test` **91/91**（新增 `tests/art.test.mjs` 4 用例；`tests/projects-api.test.mjs` 适配可见 mock PNG）；`node tests/ui/real-ui.mjs` **33/33 步**（约 120s，**33 张截图**，JS 异常 0/CSP 违规 0/console.error 0；新增画图工坊 4 步与 `{light,dark}-art-{main,gallery,detail,insert}.png`）；`node tests/smoke/real-art.mjs` 最终 **4/4 步通过**（deepseek-flash 场景描述 1501ms/224 字；Z-Image-Turbo 1 张 1024×1536 PNG 1,626,231 字节，约 16s；真实消耗合计 3 次文本 + 3 张图 ≈ ¥0.3，多出的 2 张为冒烟脚本断言错误导致的重跑，详见 `structure/tests/smoke-real-art.md`）；`node tests/ui/desktop-smoke.mjs` **8/8 步**（进入画图工坊，新增 `desktop-exe-art.png`；见 `docs/DESKTOP.md §9`）。
+- 产物（`dist/`，gitignore）：重新打包后的 `知鱼 DeepFin.exe`、`DeepFin-0.1.0-portable.exe`、`DeepFin-Setup-0.1.0.exe`（字节数/时间见 `docs/DESKTOP.md §9` 与最终回报）。
+- 已知取舍/限制：仅文生图（无图生图/局部重绘/参考图/自定义负面词）；场景描述约 80–200 字由模型决定（最长 500）；插入固定章末+medium、章节保存为 draft；空画风时默认画风才自动套用，显式传空即不用默认；图片库筛选在前端、未分页；复制依赖剪贴板权限；旧 M4 图片记录宽高仍为 null；NSIS 安装向导未自动化；未签名；便携版首次解压较慢。
+- 维护提示：改画风预设/提示词拼装只改 `src/creation/artService.js`（前端预设来自 `GET /art/style-presets`，不要在前端硬编码名称）；改场景提示词改 `prompts.js` 的 `SCENE_DESCRIPTION_SYSTEM/buildSceneDescriptionMessages` 并同步 `tests/helpers.mjs` 的 mock 分支；改图片库字段时同步 `projectImages._view`、`tests/art.test.mjs`、`tests/studio.test.mjs`、`public/js/pages/art.js` 与 `work.js` 人物弹窗；改 `public/`/`src/` 后重新 `npm.cmd run build:win`，跑 `smoke:ui` / `smoke:desktop`；真实冒烟 `npm.cmd run smoke:art` 会花钱，非必要不跑。
+

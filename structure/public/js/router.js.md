@@ -33,3 +33,8 @@ parseHash('#/unknown')       // { name:'library', raw:'unknown' }
 ## 限制 / 备注
 - 仅支持 hash 路由，直链刷新不依赖服务端重写；`navigate` 接受带或不带 `#`/前导 `/`。
 - 路由参数仅 `id` 一段，不做嵌套匹配；页面内部 tab/弹窗状态不入 URL（本里程碑范围）。
+
+---
+
+## 里程碑 5 增补
+- `ROUTES` 新增 `{ name:'art', re:/^\/art\/?$/ }`（`#/art`，可带 `?project=<id>` 查询串；`parseHash` 仍以 `?` 截断返回 `hash:'#/art'`，页面可自行从 `location.hash` 读取查询参数）。其他路由不变。

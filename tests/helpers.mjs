@@ -1,4 +1,5 @@
 import http from 'node:http';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -482,7 +483,11 @@ export function createTasteMockHandler({ state = {} } = {}) {
 // 里程碑 2：创作引擎 mock 上游（大纲 / 章节 / 编辑 / 自检 / 人物 / 口吻 / 圣经增量 / 对话 / 画图）
 // ---------------------------------------------------------------------------
 
-const MOCK_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
+// 模拟画图返回可见图片：使用 build/icon.png（256×256 品牌小鱼图标），避免 1×1 透明图在 UI 自测/截图里不可见。
+// 若文件缺失则回退 1×1 PNG。
+const MOCK_PNG_B64 = fs.existsSync(path.join(ROOT, 'build', 'icon.png'))
+  ? fs.readFileSync(path.join(ROOT, 'build', 'icon.png')).toString('base64')
+  : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
 
 function mockExtract(out) {
   const m = /用户当前要求：([\s\S]*?)\n\n/.exec(out);
@@ -508,6 +513,10 @@ export function createCreativeMockHandler({ state = {} } = {}) {
   state.lastChapterPrompts = [];
   state.lastEditPrompts = [];
   state.lastPersonaPrompts = [];
+  // 里程碑 5 · 画图工坊
+  state.sceneCalls = state.sceneCalls || 0;
+  state.lastScenePrompts = state.lastScenePrompts || [];
+  state.lastImagePrompts = state.lastImagePrompts || [];
 
   const handler = async (rec) => {
     if (rec.path === '/v1/embeddings') return taste.handler(rec);
@@ -518,6 +527,7 @@ export function createCreativeMockHandler({ state = {} } = {}) {
       state.imageCalls++;
       const size = rec.body?.image_size || '';
       state.imageSizes.push(size);
+      state.lastImagePrompts.push({ prompt: rec.body?.prompt || '', negative: rec.body?.negative_prompt || '', model: rec.body?.model || '', size });
       if (state.imageFail) return { status: 500, body: { error: { message: 'mock image service down' } } };
       if (state.imageRejectSizes.includes(size)) return { status: 400, body: { error: { message: `unsupported image_size: ${size}` } } };
       return { status: 200, body: { model: rec.body?.model || 'image-main', data: [{ b64_json: MOCK_PNG_B64, seed: Number.isInteger(rec.body?.seed) ? rec.body.seed : 7 }] } };
@@ -530,6 +540,23 @@ export function createCreativeMockHandler({ state = {} } = {}) {
     const respondJson = (obj) => ({ status: 200, body: chatBody(JSON.stringify(obj), { model }) });
 
     if (user.includes('请只回复两个字符：OK')) return { status: 200, body: chatBody('OK', { model }) };
+
+    // 05（画图工坊）· 画面情节描述（里程碑 5；纯文本输出，不是 JSON）
+    if (sys.includes('你是一位小说插画分镜策划')) {
+      state.sceneCalls++;
+      state.lastScenePrompts.push({ sys, user });
+      let text;
+      if (user.includes('【模式】自由创作')) {
+        const src = (/【用户当前的画面描述（最高优先）】\n([^\n]+)/.exec(user)?.[1] || '画面').replace(/（[^）]*）$/, '').slice(0, 48);
+        text = `${src}。主体位于画面中央，动作舒展自然，衣料褶皱与发丝在风中微微扬起；背景层次由近及远展开，暖色侧光勾出轮廓，空气里有细小光尘，整体氛围安静而富有故事感，三分法构图。`;
+      } else {
+        const name = (/姓名\/定位：([^\n·]+)/.exec(user)?.[1] || '人物').trim();
+        const rawHint = /【用户补充想法（最高优先；为空则按人物与大纲自行发挥）】\n([^\n]+)/.exec(user)?.[1] || '';
+        const idea = rawHint && !rawHint.startsWith('（无') ? rawHint.replace(/\s+/g, ' ').slice(0, 40) : '站在雾港码头回望';
+        text = `${name}${idea.includes(name) ? '' : '静静'}伫立：${idea}。神情克制，目光落在画面之外；服饰整洁而略显旧意，手指轻握一封泛黄的信。背景是雾气弥漫的港口与停摆的旧钟，冷蓝暮色里一盏暖黄灯光勾勒侧脸，中景半身构图，氛围沉静。`;
+      }
+      return { status: 200, body: chatBody(text, { model }) };
+    }
 
     // 04 大纲
     if (sys.includes('你是一位小说策划')) {

@@ -227,6 +227,33 @@ try {
     return { summary: `示例数据 + 新建作品后进入 #/work/<id> 创作台：标题/模式分段/章节目录/对话区/右侧 tabs（人物图鉴·大纲·故事圣经）/导出入口齐全；数据目录 projects/ 已落盘；JS/CSP 错误 0` };
   });
 
+  await step('桌面窗口进入画图工坊：侧栏第 6 项、作品/预设读取、自由创作输入与未配置画图模型引导', async () => {
+    await page.evaluate(`(() => { location.hash = '/art'; return true; })()`);
+    await page.waitForExpression(`location.hash === '#/art' && document.querySelector('.art-page .art-setup')`, { timeoutMs: 12000, label: '桌面窗口画图工坊' });
+    await page.waitForExpression(`document.querySelectorAll('.style-chip').length === 15 && document.querySelector('.art-char-empty')`, { timeoutMs: 8000, label: '画图工坊预设与人物区就绪' });
+    const artText = await page.evaluate(`document.querySelector('.art-page')?.innerText || ''`);
+    for (const s of ['画图工坊', '人物画图', '自由创作', '画面情节描述', '国风二次元', '日系二次元', '赛璐璐', '水墨', '赛博朋克', '开始画图']) assert(artText.includes(s), `画图工坊缺少「${s}」`);
+    // 未配置画图模型（桌面版无 .env.local）：应有明确引导「去设置配置画图模型」
+    assert(artText.includes('画图模型未配置') && artText.includes('去设置配置画图模型'), '未配置画图模型时应有引导');
+    assert(await page.evaluate(`Boolean(document.querySelector('.art-model-warn a[href="#/settings"]'))`), '应有去设置链接');
+    assert(await page.evaluate(`document.querySelector('[data-art-action="generate"]')?.disabled === true`), '未配置画图模型时开始画图应禁用');
+    // 自由创作：可手写描述，按钮随输入可用；无画图键时仍保持禁用
+    await page.evaluate(`(() => { document.querySelector('[data-art-action="set-mode"][data-value="freeform"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('#artScene') && document.querySelector('.art-char') === null`, { timeoutMs: 4000, label: '自由创作模式' });
+    await page.evaluate(`(() => { const el = document.querySelector('#artScene'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, '雨夜霓虹下的少女撑着透明的伞'); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    assert(await page.evaluate(`document.querySelector('#artScene').value.includes('透明') && document.querySelector('[data-art-action="generate"]').disabled === true`), '自由创作可输入；未配置画图模型时仍不可生成');
+    // 回到人物画图模式用于截图（显示人物空态引导 + 预设）
+    await page.evaluate(`(() => { document.querySelector('[data-art-action="set-mode"][data-value="character"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('.art-char-empty') && document.querySelectorAll('.art-char').length === 0`, { timeoutMs: 4000, label: '人物画图模式' });
+    const navCount = await page.evaluate(`document.querySelectorAll('.sidebar .nav .nav-item').length`);
+    assert(navCount === 6, '侧栏应有 6 个主导航（含画图工坊）');
+    await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, `画图工坊出现 JS/CSP 报错：${page.jsErrors.concat(page.cspViolations).join(' | ')}`);
+    await sleep(280);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-art.png')); screenshots.push('docs/screenshots/desktop-exe-art.png');
+    return { summary: '桌面窗口 #/art 画图工坊：侧栏 6 项、作品自动选中、15 个画风预设加载、人物空态与提取引导、自由创作可输入；无画图模型时明确引导去设置且按钮禁用；JS/CSP 错误 0' };
+  });
+
   await step('关闭窗口 → 应用退出 → 后端端口释放', async () => {
     let windowClosed = false;
     try { await page.evaluate('window.close()'); windowClosed = true; } catch { windowClosed = false; }

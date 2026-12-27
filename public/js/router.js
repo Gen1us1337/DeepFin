@@ -10,6 +10,7 @@ const ROUTES = [
   { name: 'taste', re: /^\/taste\/?$/ },
   { name: 'works', re: /^\/works\/?$/ },
   { name: 'work', re: /^\/work\/([^/]+)\/?$/ },
+  { name: 'art', re: /^\/art\/?$/ },
   { name: 'settings', re: /^\/settings\/?$/ },
   { name: 'plugins', re: /^\/plugins\/?$/ },
 ];

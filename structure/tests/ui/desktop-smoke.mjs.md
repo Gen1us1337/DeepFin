@@ -53,3 +53,9 @@ $ node tests/ui/desktop-smoke.mjs
 ## 里程碑 4 增补
 - 新增第 7 步「桌面窗口内进入创作台」（关闭窗口前）：Node fetch 对 `http://127.0.0.1:<port>/api/v1/demo/seed` POST `{}` 注入示例数据 → 页面 `location.hash='/works'` → 点 `.works-page .page-head [data-works-action="new"]` → 填 `#wmTitle='桌面端创作台验证'`、`#wmInsp`（原生 setter + input 事件）→ 点 submit → 等 `#/work/` + `.studio-page #studioCenter .studio-center-inner` 且无加载块 → 断言创作台文本含 桌面端创作台验证/对话式创作/生成大纲/章节目录/人物图鉴/大纲/故事圣经/导出 → 数据目录 `data/projects/` 有作品目录 → 无 JS/CSP 错误 → 截图 `docs/screenshots/desktop-exe-studio.png`。
 - 步骤数由 6 变为 7；截图新增 `desktop-exe-studio.png`。运行结果见 `docs/DESKTOP.md`。
+
+---
+
+## 里程碑 5 增补
+- 新增第 8 步「桌面窗口进入画图工坊」（在进入创作台之后、关闭窗口之前）：`location.hash='/art'` → 等 `.art-page .art-setup`、15 个 `.style-chip` 与 `.art-char-empty`；断言页面文本含 画图工坊/人物画图/自由创作/画面情节描述/国风二次元/日系二次元/赛璐璐/水墨/赛博朋克/开始画图；断言无模型配置的桌面环境显示「画图模型未配置」「去设置配置画图模型」+ `a[href="#/settings"]`，且 `[data-art-action="generate"]` 为 disabled；切自由创作模式出现 `#artScene`、可输入描述且无画图键时生成按钮仍 disabled；切回人物模式显示 `.art-char-empty`；侧栏主导航数=6；JS/CSP 错误 0；截图 `docs/screenshots/desktop-exe-art.png`。
+- 步骤总数 7 → **8**；桌面截图 3 → **4**（`desktop-exe-{library,settings,studio,art}.png`）。运行结果见 `docs/DESKTOP.md §9`。

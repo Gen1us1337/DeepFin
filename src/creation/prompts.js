@@ -487,3 +487,44 @@ export function buildCharacterImagePrompt({ project, character, extra = '' }) {
   if (prompt.length > 1800) prompt = prompt.slice(0, 1800);
   return prompt;
 }
+
+// ===========================================================================
+// 画图工坊 · 画面情节描述（里程碑 5；轻量文本调用，输出一段可直接编辑的场景描述）
+// ===========================================================================
+
+export const SCENE_DESCRIPTION_SYSTEM = `你是一位小说插画分镜策划。根据给定的人物设定、作品大纲、参考章节与用户想法，写一段可以直接交给画图模型的「画面情节描述」。
+要求：
+1. 只写一段 80~200 字的中文画面描述，按「主体与动作 → 表情与神态 → 服饰与道具 → 场景与环境 → 氛围与光线 → 构图与镜头」自然串联；不要分点、不要标题、不要解释、不要引号包裹。
+2. 以用户补充想法为最高优先；若用户只给了零散想法，把它扩展成一个具体、可画的瞬间。
+3. 人物外貌、服饰与气质须与人物设定一致；不要编造与设定冲突的剧情事实，不写对白字幕、不写画面文字。
+4. 画面适合单人插画/立绘（除非用户明确要求多人）；不描述血腥、色情或真实公众人物。
+5. 只输出描述正文本身，不要出现「画面情节描述：」等前缀。`;
+
+/**
+ * 构建画面情节描述 messages。
+ * @param {object} p
+ * @param {string} [p.projectTitle]
+ * @param {string} [p.genre]
+ * @param {string} [p.modeLabel]
+ * @param {string} [p.characterText]   人物设定（外貌/性格/关系/当前状态）
+ * @param {string} [p.outlineText]     作品大纲摘要
+ * @param {string} [p.chapterText]     参考章节节选（纯文本）
+ * @param {string} [p.hint]            用户补充想法 / 自由创作描述（最高优先）
+ * @param {boolean} [p.freeform]       自由创作模式：不关联人物与书，只需具体化用户描述
+ */
+export function buildSceneDescriptionMessages({ projectTitle = '', genre = '', modeLabel = '', characterText = '', outlineText = '', chapterText = '', hint = '', freeform = false } = {}) {
+  const user = [];
+  if (freeform) {
+    user.push('【模式】自由创作（不关联人物与作品；只把用户的描述具体化为一幅可画的画面）');
+    user.push(`【用户当前的画面描述（最高优先）】\n${oneLine(hint, 900)}`);
+    user.push('请把上面的描述写得更具体、更有画面感：补足主体动作、服饰细节、环境、氛围与光线，但不要改变用户描述的核心内容与主体。');
+  } else {
+    if (projectTitle || genre) user.push(`【作品】《${oneLine(projectTitle, 40)}》${genre ? ` · 题材：${oneLine(genre, 40)}` : ''}${modeLabel ? ` · ${modeLabel}` : ''}`);
+    if (characterText) user.push(`【人物设定】\n${characterText.slice(0, 2200)}`);
+    if (outlineText) user.push(`【作品大纲 / 当前章节背景】\n${outlineText.slice(0, 2200)}`);
+    if (chapterText) user.push(`【参考章节节选（只取气质与情节氛围，不照抄原文句子）】\n${chapterText.slice(0, 1800)}`);
+    user.push(`【用户补充想法（最高优先；为空则按人物与大纲自行发挥）】\n${hint ? oneLine(hint, 700) : '（无，请结合人物设定与大纲写一个适合作为人物插画的瞬间）'}`);
+    user.push('请写出这一幅画的「画面情节描述」（80~200 字，一段话，可直接用于画图提示词）。');
+  }
+  return [{ role: 'system', content: SCENE_DESCRIPTION_SYSTEM }, { role: 'user', content: user.join('\n\n') }];
+}

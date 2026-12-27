@@ -171,6 +171,7 @@ export class ProjectService {
       schemaVersion: 1,
       id: newId('p', 5),
       ...fields,
+      artStyle: null, // 画图工坊：作品默认画风（{presetId,presetName,presetPrompt,stylePrompt,style,updatedAt} 或 null；由 ArtService.setDefaultStyle 维护）
       status: 'planning',
       createdAt: ts,
       updatedAt: ts,

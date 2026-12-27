@@ -64,3 +64,11 @@ const up = await startMockUpstream(handler);
 - `waitForTask(client, base, id, { timeoutMs })` 的终态判断新增 `'cancelled'`（`completed/failed/cancelled` 均返回 task），供 `tests/frontend-api.test.mjs` 等待取消任务。
 - `startTestApp` 默认环境继续 `DEEPFIN_DISABLE_UPDATE_CHECK:'1'`；支持传入 `fetchImpl`（转发到全局 fetch，用于 UI 自测 mock 更新检查）。
 - 供浏览器/桌面自测复用：`createCreativeMockHandler({state})`（含口味分析 mock 回退、embedding、模型列表、状态计数）、`modelEnv(base)`、`startMockUpstream(handler,{state})`、`startTestApp({env, fetchImpl})` 返回 `{app, base, api, dataDir, close, info}`、`ROOT`、`sleep`。
+
+---
+
+## 里程碑 5 增补
+- import `node:fs`；`MOCK_PNG_B64` 改为读取 `build/icon.png`（256×256 可见 PNG，3421 字节；缺失回退 1×1）→ mock 画图返回可见图片，E2E 生成图/截图可见，且 `width/height=256`、`bytes=3421`。
+- `createCreativeMockHandler` state 新增：`sceneCalls`（画面情节描述调用次数）、`lastScenePrompts`（`{sys,user}` 列表）、`lastImagePrompts`（`{prompt,negative,model,size}` 列表；在 `/v1/images/generations` 分支记录）。
+- 新增场景描述 mock 分支（在 OK 探活之后、04 大纲之前）：`sys.includes('你是一位小说插画分镜策划')` → `sceneCalls++`；根据 user 中 `【用户当前的画面描述（最高优先）】`（自由创作）或 `姓名/定位：` + `【用户补充想法…】`（人物模式）拼出 100~160 字中文画面描述（保留用户想法/描述核心、含人物名或动作/服饰/环境/光线/构图），以纯文本 `chatBody(text)` 返回（不是 JSON）。
+- 既有分支/计数（outlineCalls/chapterCalls/editCalls/editOps/consistencyCalls/characterExtractCalls/bibleUpdateCalls/chatReplyCalls/imageCalls/imageSizes/imageRejectSizes/imageFail）不变；`tests/projects-api.test.mjs` 中对 mock 生图字节数的断言改为 `> PNG_1X1.length`。

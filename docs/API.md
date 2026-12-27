@@ -1230,3 +1230,178 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 - 图片库记录 `width/height` 暂为 `null`（未解析像素尺寸）；画图工坊（下一里程碑）将复用本图片库与 `style/prompt/model` 字段。
 - EPUB 由自实现打包器生成，未引入独立 `epubcheck`；测试校验了 ZIP 结构、首条 `mimetype(stored)`、`container.xml`/OPF/nav/章节 XHTML/图片条目与转义。
 - AI 改写（重写/扩写/润色）保留原插图标记到新正文末尾，不保持图片在原文中的精确位置；需要精确排布时请使用章节编辑器手动移动图片块。
+
+---
+
+## 15. 里程碑 5 · 画图工坊 API（场景描述 / 出图 / 默认画风 / 图库编辑 / 插入章节）
+
+画图工坊复用 M4 的项目图片库（`images.json` + `images/`）与人物图鉴（故事圣经 `characters[]`）。文本画面情节描述走官方 DeepSeek（`textModel`，默认 `deepseek-flash`，`thinking:false` 轻量调用）；出图走 `imageModel`（预设硅基流动，`/images/generations`，Z-Image-Turbo 主模型失败自动备用模型）；**不调用 AI 的只有图库读取/编辑/删除、默认画风、插入章节与宽高解析**。
+
+### 15.1 画风预设与画幅
+
+`GET /api/v1/art/style-presets`（无需作品；启用 Token 时同样需要鉴权）
+
+```json
+{ "ok": true, "data": {
+  "groups": [
+    { "id": "anime", "label": "二次元", "presets": [
+      { "id": "anime-guofeng", "name": "国风二次元", "group": "anime", "prompt": "国风二次元插画，工笔线条与赛璐璐上色结合…" },
+      { "id": "anime-jp", "name": "日系二次元", "prompt": "…" }, { "id": "anime-cel", "name": "赛璐璐", "prompt": "…" },
+      { "id": "anime-painterly", "name": "厚涂二次元", "prompt": "…" }, { "id": "anime-kr", "name": "韩系半厚涂", "prompt": "…" }, { "id": "anime-stand", "name": "二次元立绘", "prompt": "…" }
+    ] },
+    { "id": "common", "label": "常见风格", "presets": [
+      { "id": "ink", "name": "水墨", "prompt": "…" }, { "id": "guofeng", "name": "国风工笔", "prompt": "…" }, { "id": "photo", "name": "写实摄影", "prompt": "…" },
+      { "id": "watercolor", "name": "水彩", "prompt": "…" }, { "id": "oil", "name": "油画", "prompt": "…" }, { "id": "pixel", "name": "像素", "prompt": "…" },
+      { "id": "cyber", "name": "赛博朋克", "prompt": "…" }, { "id": "dark-fantasy", "name": "暗黑幻想", "prompt": "…" }, { "id": "picturebook", "name": "绘本", "prompt": "…" }
+    ] }
+  ],
+  "presets": [ { "id": "…", "name": "…", "group": "anime|common", "groupLabel": "二次元|常见风格", "prompt": "…" } ],
+  "aspects": [ { "id": "portrait", "label": "竖图", "size": "1024x1536" }, { "id": "square", "label": "方图", "size": "1024x1024" }, { "id": "landscape", "label": "横图", "size": "1536x1024" } ]
+} }
+```
+
+- 预设是服务端唯一事实来源（15 个：二次元 6 + 常见风格 9）；名称/提示词供前端 chips 展示并填入「画风提示词」输入框，用户可自由改写/追加。
+- 画幅：`portrait` 竖图默认 `1024x1536`、`square` 方图 `1024x1024`、`landscape` 横图 `1536x1024`；若模型不支持所请求尺寸（上游 400 `MODEL_BAD_REQUEST`），自动按尺寸链重试（最后兜底 1024x1536 / 1024x1024 / 768x1024 / 512x512；竖图会额外包含 `imageModel.characterSize`）；响应 `meta.sizesTried` 记录尝试顺序。
+
+### 15.2 画面情节描述
+
+`POST /api/v1/projects/:id/scene-description`
+
+| 请求字段 | 类型 | 说明 |
+|---|---|---|
+| `characterId` | string? | 人物（故事圣经角色 id）；自由创作模式不可传；传了则 404 `CHARACTER_NOT_FOUND` |
+| `chapterId` | string? | 参考章节 id（只用其纯文本作为气质/情节参考）；不存在 404 `CHAPTER_NOT_FOUND` |
+| `hint` | string? ≤900 字 | 用户补充想法（人物模式，最高优先）或自由创作模式下用户当前的画面描述（`freeform:true` 时必填） |
+| `freeform` | boolean? | `true`=自由创作「AI 帮我把描述写得更具体」：不需要人物/大纲/章节，只具体化 `hint`，不改变其核心内容 |
+
+成功 `200 { sceneDescription, model, freeform, characterId, chapterId, usage }`：`sceneDescription` 为清洗后的一段 80~200 字中文画面描述（去代码围栏/「画面情节描述：」等前缀/包裹引号，超长截断 500 字；正文 <10 字视为模型异常）。人物模式提示词包含：人物设定（姓名/定位/身份/性格/外貌/动机/弱点/关系/当前状态/简介/详述）、作品大纲摘要（核心卖点/主题/钩子/主线六拍/分章大纲/伏笔）、参考章节节选（纯文本前 1500 字）、用户补充想法（明确标注最高优先）；自由创作提示词只包含用户描述（不含人物设定/大纲/章节）。
+
+错误：400 `MODEL_NOT_CONFIGURED`（未配置文本模型，message 引导去设置；不伪造结果）；400 `VALIDATION_ERROR`（字段类型/超长/自由创作缺描述/自由创作带人物/未知字段）；404 `PROJECT_NOT_FOUND`/`CHARACTER_NOT_FOUND`/`CHAPTER_NOT_FOUND`；502 `MODEL_BAD_RESPONSE`；上游错误归一化为 `MODEL_TIMEOUT`/`MODEL_RATE_LIMITED`/`MODEL_UPSTREAM_ERROR` 等（沿用 §4）。参数/资源校验失败不会调用模型。
+
+```json
+// POST /api/v1/projects/p_xxx/scene-description
+{ "characterId": "ch_xxx", "chapterId": "c_xxx", "hint": "站在雾港码头回望，手里捏着一封退信" }
+// 200
+{ "ok": true, "data": { "sceneDescription": "林晚站在雾港码头的旧钟下回望，手里捏着一封泛黄退信……", "model": "deepseek-flash", "freeform": false, "characterId": "ch_xxx", "chapterId": "c_xxx", "usage": { "prompt_tokens": 0, "completion_tokens": 0 } } }
+```
+
+### 15.3 画图生成（保存到项目图片库）
+
+`POST /api/v1/projects/:id/images/generate` → `201`
+
+| 请求字段 | 类型 | 说明 |
+|---|---|---|
+| `sceneDescription` | string 必填，≤1200 字 | 画面情节描述（前端可编辑后的最终文本，用户要求最高优先；也是最终 prompt 的第一段） |
+| `characterId` | string? | 人物（故事圣经 id）；不存在 404 `CHARACTER_NOT_FOUND` |
+| `freeform` | boolean? | 自由创作（不关联人物）；`freeform:true` 与 `characterId` 互斥（400） |
+| `stylePreset` | string? | 画风预设 id（或中文名）；为空/null = 不用预设；未知 → 400 `VALIDATION_ERROR` |
+| `stylePrompt` | string? ≤500 字 | 用户的画风提示词（**优先级最高**）。前端点选预设时会把预设文本填入该字段；若内容包含该预设文本，服务端会把「预设提示词之外的剩余部分」识别为用户自定义词（`splitCustomStyle`），避免最终提示词重复；若用户整段改写则整段都算用户自定义词 |
+| `caption` | string? ≤300 字 | 图注；为空时默认「<人物名>·插画」/「自由创作·插画」/（`asPortrait`）「<人物名>·形象图」 |
+| `aspect` | `portrait|square|landscape`? | 默认 `portrait`（见 §15.1） |
+| `size` | string? `\d{2,5}x\d{2,5}` | 显式尺寸，覆盖 `aspect` 默认尺寸（仍会按尺寸链重试） |
+| `seed` | integer? | 可选种子（传给 ImageAdapter） |
+| `asPortrait` | boolean? | 仅人物图鉴联动使用：必须带 `characterId`（否则 400）。成功后把生成结果设为该人物当前形象图并追加 `imageHistory`（`source: 'character'`，默认图注「<人物名>·形象图」） |
+
+**画风取值语义**：若请求体完全未带 `stylePreset` 与 `stylePrompt` 两个键，则自动使用作品默认画风（`project.artStyle`，见 §15.4）；只要带了任一键（哪怕是 `null`/`""`）就按本次请求显式取值，不回退默认。作品默认画风为空时无画风。前端会在选中作品时把默认画风预填到输入框（预设提示词 + 自定义追加部分），因此用户可在生成前直接看到并修改。
+
+**最终 prompt 拼装（确定性，`buildArtPrompt`；不额外调用模型）**：
+1. `画面情节描述（最高优先，用户已确认）：<sceneDescription>`；
+2. 若 ①用户自定义画风词 非空：`画风要求（用户自定义，优先级最高）：<自定义词>`（**排在预设之前**）；
+3. 若选了预设：`画风预设（<预设名>）：<预设提示词>`；
+4. 若选了人物：`人物设定：<姓名，定位，身份；外貌：…；气质：…>`；
+5. `构图与画质：<竖/方/横构图与比例>，单人人物立绘/插画，主体清晰，五官与手部结构准确，服饰与设定相符，光影自然，细节丰富，高质量插画。`；
+6. `画面中不要出现任何文字、字幕、水印、签名或 logo。`
+最终 prompt 最长 2400 字；`negativePrompt` 固定为「文字, 字幕, 水印, 签名, logo, 低清晰度, 变形的手指, 多余肢体, 五官错位」。
+
+**记录字段（图片库 `images.json`，M4 基础字段 + M5 扩展）**：
+
+| 字段 | 说明 |
+|---|---|
+| `type` | `generated`（画图工坊 / 人物图鉴生成）或 `uploaded` |
+| `source` | `'gallery'`（画图工坊人物图/自由创作）· `'character'`（人物图鉴联动新流程）· `'character-portrait'`（旧人物接口/懒登记）· `'character-upload'`（人物上传）· `'library-upload'`（图库上传） |
+| `characterId` | 关联人物 id 或 `null`（自由创作 = `null`） |
+| `caption` | 图注（≤300；插入章节默认图片说明） |
+| `sceneDescription` | 画面情节描述（可编辑并持久化；M4 旧记录为空串） |
+| `style` / `styleName` / `stylePrompt` / `stylePresetId` | 组合画风文本 / 预设名（自定义时为「自定义画风」）/ 用户自定义画风词 / 预设 id |
+| `prompt` / `model` / `requestedModel` / `fallbackUsed` / `size` | 最终提示词（含用户补充、设定、画质约束）、实际模型、请求主模型、是否使用备用模型、本次尝试的尺寸 |
+| `aspect` / `freeform` | 画幅（portrait/square/landscape/null） / 是否自由创作 |
+| `width` / `height` | 像素尺寸（M5 新增解析：PNG IHDR / JPEG SOF / WEBP VP8·VP8L·VP8X / GIF；解析失败为 null） |
+| `bytes` / `mime` / `file` / `createdAt` / `id` | 同 M4；`url` 仍在响应中附加（`/api/v1/projects/<id>/media/<file>`，支持 `?token=`） |
+
+成功响应：
+
+```json
+{ "ok": true, "data": {
+  "image": { "id": "img_xxx", "type": "generated", "source": "gallery", "characterId": "ch_xxx", "caption": "雾港回望", "sceneDescription": "…", "styleName": "日系二次元", "stylePrompt": "青蓝色调，胶片颗粒", "style": "日系二次元 + 自定义：青蓝色调，胶片颗粒", "stylePresetId": "anime-jp", "prompt": "画面情节描述（最高优先，用户已确认）：…", "model": "Tongyi-MAI/Z-Image-Turbo", "requestedModel": "Tongyi-MAI/Z-Image-Turbo", "fallbackUsed": false, "size": "1024x1536", "aspect": "portrait", "freeform": false, "width": 1024, "height": 1536, "bytes": 0, "mime": "image/png", "createdAt": "…", "url": "/api/v1/projects/p_xxx/media/img_xxx.png" },
+  "libraryImage": { "…": "同 image" },
+  "character": null,
+  "meta": { "model": "…", "requestedModel": "…", "fallbackUsed": false, "size": "1024x1536", "sizesTried": ["1024x1536"], "width": 1024, "height": 1536, "aspect": "portrait" }
+} }
+```
+
+- `asPortrait:true` 时 `character` 为更新后的人物详情对象（含最新 `imageUrl`/`imageHistory`），与旧人物接口返回结构一致；生成失败不会新增图片、不会更新人物形象图。
+- 上游失败：所有尺寸均被拒（400 `MODEL_BAD_REQUEST`，`details.sizesTried`）；主备模型均失败 → `MODEL_UPSTREAM_ERROR` 502；超时 `MODEL_TIMEOUT`；限流 `MODEL_RATE_LIMITED`；鉴权失败 `MODEL_AUTH_FAILED`；返回中文 message，可直接展示与重试。图片文件/索引写入失败同样不产生半条记录（先写库后更新人物；图片库写文件在索引追加前）。
+- 未配置画图模型：400 `IMAGE_MODEL_NOT_CONFIGURED`（message 引导「设置 → 画图模型」）。文本模型未配置不影响本端点（`sceneDescription` 可由用户手写）。
+- 旧接口 `POST /projects/:id/characters/:cid/image/generate`（M2）保留兼容（仅 `{prompt,size,seed}`，本地模板提示词）；新前端人物图鉴改用本端点并传 `asPortrait:true`。
+
+### 15.4 作品默认画风
+
+`PUT /api/v1/projects/:id/art-style`（不要求作品无运行任务；写入 `project.artStyle`，不影响正文）
+
+| 请求字段 | 说明 |
+|---|---|
+| `stylePreset` | 画风预设 id（或中文名）；`null`/`""` 表示不用预设 |
+| `stylePrompt` | 画风提示词（≤500 字；可选）；与预设重复的部分会被剔除（见 §15.3 说明），只存用户自定义追加词 |
+
+- `stylePreset` 与 `stylePrompt` 至少提供一项（可同时给）；未知字段/未知预设/超长 → 400 `VALIDATION_ERROR`。
+- 两者都为空（`stylePreset:null` 且 `stylePrompt:""`）→ **清除默认画风**，`project.artStyle = null`。
+- 成功 `200 { project, artStyle }`：`project` 为完整作品对象（含 `artStyle`）；`artStyle` 结构 `{ presetId, presetName, presetPrompt, stylePrompt, style, updatedAt }` 或 `null`。`style` 形如「日系二次元 + 自定义：青蓝色调」（只选预设无追加时就是预设名）。
+- 作品新建时 `artStyle: null`；`GET /projects/:id` 与列表均返回该字段；`PATCH /projects/:id` 不接受 `artStyle`（请用本端点）。生成图片时若请求未带画风字段则自动套用（§15.3）。
+- 404 `PROJECT_NOT_FOUND`。
+
+### 15.5 图库查看 / 编辑 / 上传 / 删除（M4 端点扩展）
+
+- `GET /api/v1/projects/:id/images`：返回全部图片（新→旧），每项包含 §15.3 的新字段（`sceneDescription/styleName/stylePrompt/stylePresetId/prompt/model/requestedModel/fallbackUsed/size/aspect/freeform/width/height/source` 等）与 `url`。M4 旧记录缺少的新字段返回 `''`/`null`；首次访问仍会懒登记旧人物形象图。筛选（全部/人物图/自由创作/本地上传）由前端按 `type`/`characterId` 本地完成。
+- `PATCH /api/v1/projects/:id/images/:imageId`：body 允许 `caption`（≤300 字）与 `sceneDescription`（≤1200 字），**至少一项**；只传一项时另一项不变；未知字段/类型错误/超长 → 400 `VALIDATION_ERROR`；404 `IMAGE_NOT_FOUND`。成功 `200 { image }`（最新完整记录）。图注与情节描述都持久化在 `images.json`。
+- `POST /api/v1/projects/:id/images`（上传本地图片，沿用 M4）：multipart `file`+`caption` 或原始字节；PNG/JPG/WEBP 魔数、≤`security.maxImageBytes`（默认 8MB）；M5 起同时解析并记录 `width/height`，`sceneDescription` 默认空串，`type:'uploaded'`、`source:'library-upload'`，可用 PATCH 补图注/情节描述。
+- `DELETE /api/v1/projects/:id/images/:imageId`：删除索引与文件；解除人物当前/历史形象图引用；章节中失效标记在读取/保存/导出处清理（不影响已存版本内容，读取时清理）。成功 `{ deleted:true, id }`。
+
+### 15.6 插入图片到章节
+
+`POST /api/v1/projects/:id/images/:imageId/insert`
+
+| 请求字段 | 说明 |
+|---|---|
+| `chapterId` | 必填，目标章节 id；必须与图片同属路径中的项目（跨作品章节/图片 → 404 `CHAPTER_NOT_FOUND` / `IMAGE_NOT_FOUND`） |
+| `caption` | 可选，覆盖图片说明（≤? 不单独限制长度，经 `sanitizeImageCaption` 清洗：去方括号/换行、截断 120 字）；不传时用图片 `caption`，仍为空则回退 `sceneDescription`（截断 120），再空则为空（渲染为 `[插图]`） |
+
+- 行为：读取章节当前正文（去除末尾空白）→ 文末追加空行 + 独占行图片标记 `![说明](img:<imageId>){width=medium}` → 调用 `chapterService.saveManual` 保存为 `draft` 并**生成一个新版本**（`action:'save'`）；纯文本字数不变（插图不计字数）；`status` 若原本是 `done` 会被保存为 `draft`（与其他手动保存一致，可在章节编辑中继续调整）。
+- 自动连写/大纲任务进行中调用返回 409（与修改章节一致：`AUTO_WRITE_IN_PROGRESS` / `PROJECT_BUSY`）。
+- 成功 `200 { chapter, version, imageId, marker, position:'end' }`：`chapter` 为保存后的章节（含清理后的 `content`/`wordCount`/`status`/`currentVersionId`），`version` 为新版本记录。
+- 错误：400 `VALIDATION_ERROR`（缺少/非法 `chapterId`、非法 `caption`、未知字段）；404 `IMAGE_NOT_FOUND`/`CHAPTER_NOT_FOUND`/`PROJECT_NOT_FOUND`。
+
+```json
+// POST /api/v1/projects/p_xxx/images/img_xxx/insert
+{ "chapterId": "c_xxx" }
+// 200
+{ "ok": true, "data": { "chapter": { "id": "c_xxx", "content": "……原文……\n\n![雾港回望](img:img_xxx){width=medium}", "wordCount": 315, "status": "draft", "currentVersionId": "v_xxx" }, "version": { "versionId": "v_xxx", "action": "save", "wordCount": 315, "imageCount": 1 }, "imageId": "img_xxx", "marker": "![雾港回望](img:img_xxx){width=medium}", "position": "end" } }
+```
+
+### 15.7 M5 新增/变更字段与错误码汇总
+
+| 项 | 说明 |
+|---|---|
+| 新增端点 | `GET /api/v1/art/style-presets`、`POST /projects/:id/scene-description`、`POST /projects/:id/images/generate`、`PUT /projects/:id/art-style`、`POST /projects/:id/images/:imageId/insert` |
+| 变更端点 | `PATCH /projects/:id/images/:imageId` 新增 `sceneDescription`；`GET /projects/:id/images` 返回新字段；`POST /images` 上传记录填充 `width/height`；人物旧生成/上传接口记录宽高并保留 `libraryImage` |
+| 作品对象 | 新增 `artStyle: null | { presetId, presetName, presetPrompt, stylePrompt, style, updatedAt }`；新建默认 `null` |
+| 错误码 | 复用既有：`VALIDATION_ERROR`(400)、`PROJECT_NOT_FOUND`/`CHARACTER_NOT_FOUND`/`CHAPTER_NOT_FOUND`/`IMAGE_NOT_FOUND`(404)、`MODEL_NOT_CONFIGURED`(400)、`IMAGE_MODEL_NOT_CONFIGURED`(400)、`MODEL_BAD_REQUEST`(400)、`MODEL_AUTH_FAILED`/`MODEL_RATE_LIMITED`/`MODEL_TIMEOUT`/`MODEL_NETWORK_ERROR`/`MODEL_UPSTREAM_ERROR`/`MODEL_BAD_RESPONSE`(502 等)、`AUTO_WRITE_IN_PROGRESS`/`PROJECT_BUSY`(409)；无新增错误码 |
+| 日志 | 仅记录 projectId/imageId/characterId/model/size/耗时/字节数等，不记录 API Key、完整提示词正文 |
+
+### 15.8 M5 已知限制（API 口径）
+
+- 场景描述输出约 80–200 字，但长度依赖模型；服务端只做清围栏/前缀/引号与 500 字截断，不做硬性 200 字截断。
+- 画图上游对尺寸/模型支持可能变动；竖图默认 1024x1536，失败会按尺寸链重试（可能增加调用次数）；主模型失败自动切备用模型（响应 `fallbackUsed:true`，`meta.sizesTried` 记录尺寸）。
+- 画风重复去除为文本包含匹配（预设提示词原文被用户改写后即视为纯自定义词，同时仍会追加预设原文）。
+- 生成图片宽高解析只读图片头，不验证图片可完整解码；旧 M4 记录与懒登记的旧人物图的 `width/height` 仍为 `null`。
+- `insert` 固定插入章末、宽度 `medium`；不提供位置偏移参数（可在创作台章节编辑器里移动/改宽度）。
+- 画图工坊不提供“参考图/图生图/局部重绘/负面提示词自定义”，仅文生图；生成内容由模型决定，请遵守 [README](../README.md) 的使用须知与注意事项。

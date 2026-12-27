@@ -51,3 +51,8 @@ npm run smoke:real
   - `nsis`: 非一键、可选安装目录、当前用户安装、桌面/开始菜单快捷方式「知鱼 DeepFin」、`artifactName: DeepFin-Setup-${version}.${ext}`、卸载不删数据；
   - `portable`: `requestExecutionLevel: user`、`artifactName: DeepFin-${version}-portable.${ext}`。
 - `package-lock.json` 由 npm 生成并入库（锁定 devDependencies 版本，无密钥）；`node_modules/`、`dist/`、`.deepfin-userdata/`、`.deepfin-runtime/` 不入库。
+
+---
+
+## 里程碑 5 增补
+- `scripts` 新增 `"smoke:art": "node tests/smoke/real-art.mjs"`（真实画图工坊冒烟：1 次 deepseek-flash 画面情节描述 + 1 张硅基流动真实生图；不进 `npm test`）。`electron-builder` 的 `build.files` 已包含 `public/**` 与 `src/**`，新前端模块与 `src/creation/artService.js` 自动入包，无需改打包配置；devDependencies/版本不变。

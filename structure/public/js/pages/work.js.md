@@ -48,3 +48,13 @@ if (justCreated === id) { sessionStorage.removeItem('deepfin.justCreated'); show
 - 弹窗结果传递：`openModal` 返回 state 不返回 Promise——带结果关闭走 `closeModal(result)` + `onClose(result)`（`openActionPrompt` 即此模式）；其他模态框在 `onMount(el)` 内绑定事件委托。
 - 依赖：`../api.js`、`../store.js`、`../router.js`、`../ui.js`（icon/esc/.../setProgressWidth/stageLabel/isModelConfigError）、`../imagePicker.js`、`../content.js`、`../download.js`。
 - 已知限制：草稿卡与章节列表来自摘要接口（无正文，用 `hasContent`）；AI 改写会把旧图标记放末尾；旧版占位页的 `.created-banner` 等选择器已不存在（E2E 已更新）。
+
+---
+
+## 里程碑 5 增补：人物图鉴「生成形象图」统一走画图工坊流程
+- `openCharacterModal(characterId)` 重写（其余创作台逻辑不变）：闭包新增 `sceneText`（画面情节描述草稿）、`sceneBusy`、`stylePresetId`、`stylePrompt`（初始取 `st.project.artStyle`：`presetId`/`stylePrompt`）、`artPresets`（`load()` 时 `GET /art/style-presets` 一次，失败不影响手写提示词）。
+- 弹窗左列新增：`#charPrompt`（补充想法，≤500，用于生成描述）、`[data-char-action="gen-scene"]`「生成画面情节描述」按钮 + `#charScene` 文本域（≤1200，可编辑；留空时点生成形象图会自动先写一段）、`#charStylePreset`（「不选预设」+ 15 个预设名）、`#charStylePrompt`（画风提示词，优先级最高）；保留原有「上传本地图片」`#charUpload` / `pick-upload`。
+- 点击 `gen-scene`：`POST /projects/:pid/scene-description {characterId, hint?}` → 写入 `sceneText` 并重绘/toast「可修改后再点生成形象图」（不画图）。
+- 点击 `generate`：若 `sceneText` 为空先调用同一场景描述接口；随后 `POST /projects/:pid/images/generate {characterId, asPortrait:true, sceneDescription, stylePreset, stylePrompt, aspect:'portrait'}`（取代旧的 `/characters/:cid/image/generate` 调用）；成功后 `reloadCharacters()/reloadImages()` + `load()` 重新读取人物详情 + `renderRight()`，toast「形象图已生成并设为人物形象图（已进入项目图片库）」；失败在弹窗内 `err` 与 toast 展示（未配置模型时由后端错误 message 引导去设置）。
+- 输入/变更监听：`input` 同步 `charPrompt/charScene/charStylePrompt`；`change` 同步 `charStylePreset` 与 `charUpload`；渲染期间 `busy` 禁用相关控件。人物卡头像仍由 `reloadCharacters()` 刷新（最新形象图 URL）。
+- E2E：`tests/ui/real-ui.mjs` 中人物图鉴步骤改为先生成/编辑画面情节描述、选 `anime-guofeng` + 画风词，再出图并断言 `source:'character'` 与人物 `image.libraryId`；旧 `tests/projects-api.test.mjs` 仍覆盖旧人物接口的兼容行为。

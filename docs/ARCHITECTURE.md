@@ -471,3 +471,41 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 ### 18.6 已知取舍/限制
 - 单章导出仅 TXT；MD 单文件不内嵌图片（需自包含请选 MD-ZIP/EPUB）；EPUB 打包器为自实现（测试校验结构/首条未压缩/转义，未跑独立 epubcheck）；图片库 `width/height` 暂未解析；AI 改写保留图标记于末尾；图片上传不支持 GIF/SVG（防 XSS/动画滥用）。
 - 本轮验证全部 mock 上游（DeepSeek/Embedding/Image 调用 0 真实请求），真实 API 冒烟未重跑；桌面安装包未实际执行安装向导。
+
+---
+
+## 19. 里程碑 5：画图工坊（人物/自由创作 · 画面情节描述 · 画风预设 · 图库 · 插入章节 · 人物图鉴联动）
+
+### 19.1 模块与职责
+- `src/creation/artService.js`（新增，`ArtService`）：画风预设常量 `ART_STYLE_PRESETS`（二次元 6 + 常见 9，服务端唯一事实来源，`GET /api/v1/art/style-presets`）；`setDefaultStyle` 维护 `project.artStyle`；`generateSceneDescription`（官方 LLM 轻量调用，`thinking:false`，80~200 字画面情节描述）；`generateImage`（ImageAdapter 硅基流动，人物图/自由创作，竖/方/横图，尺寸链重试与备用模型，写入项目图片库；`asPortrait` 联动人物形象图）；`insertIntoChapter`（文末追加图片标记并复用 `ChapterService.saveManual` 生成版本）；导出 `buildArtPrompt` 与 `sanitizeSceneDescription` 供测试。
+- `src/creation/prompts.js`：新增 `SCENE_DESCRIPTION_SYSTEM` + `buildSceneDescriptionMessages`（人物模式：作品/人物设定/大纲/参考章节/补充想法；自由创作只具体化用户描述）。
+- `src/creation/projectImages.js`：新增 `readImageDimensions`（PNG/JPEG/WEBP/GIF 头解析）；`_view` 增补场景/画风/模型等字段；`update` 允许 `caption` 与 `sceneDescription`（至少一项）；新增 `registerGenerated`（生成图落盘 + 索引）；上传/人物图也写 `width/height`；`source` 值区分 `gallery` / `character` / `character-portrait` / `character-upload` / `library-upload`。
+- `src/creation/characterService.js`：`_appendImage(..., {skipLibrary})`；生成/上传人物图记录宽高；旧人物生成接口保留兼容，新前端人物图鉴改走 `images/generate {asPortrait:true}`（ArtService 调 `_appendImage(..., {skipLibrary:true})`，先写丰富图库记录再更新人物当前/历史形象图）。
+- `src/creation/projectService.js`：新建作品初始化 `artStyle:null`（`PATCH /projects/:id` 不接受该字段）。
+- 路由（`routes.projects.js`）：`GET /api/v1/art/style-presets`、`POST /projects/:id/scene-description`、`POST /projects/:id/images/generate`、`PUT /projects/:id/art-style`、`POST /projects/:id/images/:imageId/insert`；`PATCH /images/:imageId` 扩展；`app.js` 装配 `services.artService`。
+- 前端：`public/js/pages/art.js`（新增，画图工坊页面）；`public/js/app.js`（第 6 个主导航 + art 侧栏「作品画室」+ localStorage 记忆作品）；`public/js/router.js`（`#/art`）；`public/js/pages/work.js`（人物图鉴弹窗改为画面情节描述 + 画风 → `asPortrait` 出图）；`public/styles.app.css`（工坊样式段）。
+
+### 19.2 场景描述数据流
+前端（人物模式 `{characterId, chapterId?, hint?}` / 自由创作 `{freeform:true, hint:当前描述}`）→ `POST /projects/:id/scene-description` → `ArtService` 校验资源（404 先于模型）→ 组装上下文（人物设定 `characterTextOf`、大纲摘要 `outlineTextOf`、参考章节纯文本前 1500 字、用户补充想法最高优先）→ `llm.chat({temperature:0.75, maxTokens:700, timeoutMs:60000, retries:1, thinking:false})` → `sanitizeSceneDescription`（去围栏/前缀/包裹引号，截断 500；<10 字视为 `MODEL_BAD_RESPONSE`）→ 返回 `{sceneDescription, model, freeform, characterId, chapterId, usage}`。**不写任何数据**；描述由用户在文本域中编辑后随出图请求提交（用户要求最高优先）。未配置文本模型 → 400 `MODEL_NOT_CONFIGURED`（引导去设置；仍可手写描述出图）。
+
+### 19.3 出图与画风数据流
+前端 `POST /projects/:id/images/generate {sceneDescription, characterId?|freeform:true, stylePreset?, stylePrompt?, aspect?, size?, seed?, asPortrait?, caption?}` → 校验 → 解析画风：
+- 请求**未带**任何画风键 → 用 `project.artStyle`（默认画风自动带出）；带了任一键 → 显式取值（`stylePreset` 空/null 不用预设；`stylePrompt` 去掉与预设提示词重复的部分后剩余为「用户自定义词」`splitCustomStyle`）。
+- `buildArtPrompt` 顺序：画面情节描述（用户已确认，最高优先）→ 用户自定义画风词（**排在预设之前**）→ 预设画风 prompt → 人物设定（姓名/定位/身份/外貌/气质）→ 画幅构图与画质约束 → 禁文字/水印/logo 约束；负向提示固定（文字/水印/低清/手指等）。最长 2400 字。
+- 尺寸：`aspect` → portrait 1024x1536 / square 1024x1024 / landscape 1536x1024（`size` 可覆盖），上游 400 `MODEL_BAD_REQUEST` 时按链重试（竖图先补 `imageModel.characterSize`，再 1024x1536/1024x1024/768x1024/512x512）；主模型失败 ImageAdapter 自动备用模型（记录 `fallbackUsed`）。
+- 落盘：临时图读 Buffer → `readImageDimensions` → `ProjectImageService.registerGenerated`（`art_<ts>_<rand>.<ext>`，`type:'generated'`，`source: asPortrait?'character':'gallery'`）→ 如 `asPortrait` 再 `characterService._appendImage(...,{skipLibrary:true})` 更新人物 `image/imageHistory`（带 `libraryId`）；响应 `{image, libraryImage, character, meta}`。失败不新增图片、不改人物。
+- 前端：结果卡显示生成图（点击放大 `.modal-art-lightbox`），可编辑图注/画面情节描述（`PATCH /images/:id` 持久化）、重画（按已保存描述/画风/画幅再 POST 一张，`source==='character'` 时仍 `asPortrait`）、复制描述、下载（带 Bearer 取媒体）、删除（确认 → DELETE → 同步解除人物引用/失效标记清理）、插入章节。图库按 `type`/`characterId` 前端筛选（全部/人物图/自由创作/本地上传），点卡片打开 `.modal-art-detail`（大图、编辑、查看最终 prompt、重画、下载、插入、删除）。
+- 插入章节：`POST /projects/:id/images/:imageId/insert {chapterId, caption?}` → 校验图片/章节同作品 → 说明取 `caption` > 图片 caption > 情节描述，经 `sanitizeImageCaption`（≤120、去方括号/换行）→ 文末追加 `![说明](img:<id>){width=medium}` → `chapterService.saveManual`（新版本 `action:'save'`，字数不计图）；路由层 `assertNoActiveTask` 防与自动连写并发。
+
+### 19.4 默认画风与人物图鉴联动
+- `PUT /projects/:id/art-style {stylePreset?, stylePrompt?}`：`ArtService.setDefaultStyle` 写 `project.artStyle = {presetId, presetName, presetPrompt, stylePrompt(仅用户追加词), style, updatedAt}` 或 `null`（两者皆空=清除）；不要求无运行任务；失败 400。前端选中作品时把默认画风带出到输入框（预设文本 + 自定义追加部分），并显示「当前作品默认画风」与设为默认/清除按钮。
+- 人物图鉴（`work.js` 弹窗）：新增补充想法 `#charPrompt`、「生成画面情节描述」`gen-scene`（`POST scene-description {characterId, hint?}`）、可编辑 `#charScene`、`#charStylePreset`（15 预设）、`#charStylePrompt`；初值取项目默认画风。「生成形象图」若描述为空先自动写一段，再 `POST images/generate {characterId, asPortrait:true, sceneDescription, stylePreset, stylePrompt, aspect:'portrait'}` → 人物 `image/imageHistory` 更新，图库记录 `source:'character'`、默认图注「<名>·形象图」；上传本地图片保持原接口。人物卡用 `reloadCharacters()` 显示最新头像。
+
+### 19.5 宽高解析与数据兼容
+- `readImageDimensions(buffer, mime)`：PNG IHDR；JPEG 扫描 SOF0~3/5~7/9~11/13~15；WEBP VP8/VP8L/VP8X；GIF 逻辑屏；只读头部，损坏/截断返回 `{width:null,height:null}`。生成图、上传图、人物图（旧接口）均写入宽高；M4 旧记录与懒登记的旧人物图仍为 `null`。
+- 旧数据兼容：`images.json` 记录缺少的新字段由 `_view` 返回 `''`/`null`；前端按 `type==='uploaded'` / `characterId` 判定筛选与徽标；旧人物接口 `POST /characters/:cid/image/generate` 保持兼容（旧模板提示词 + libraryImage 登记）。
+
+### 19.6 验证与已知取舍
+- 测试：`tests/art.test.mjs` 4 用例（全绿）；`npm test` 91/91；`tests/ui/real-ui.mjs` 33 步/33 张截图（约 120s，零 JS/CSP/console.error）；`desktop-smoke.mjs` 8 步（含桌面窗口内进入画图工坊，新增 `desktop-exe-art.png`）；真实冒烟 `tests/smoke/real-art.mjs`：deepseek-flash 1 次画面情节描述（224 字/1.5s）+ Z-Image-Turbo 1 张（1024×1536 PNG 1,626,231 字节/约 16s，`last-art-image.png`），最终运行 exit 0（总真实消耗 3 文本 + 3 图，约 ¥0.3，多出的 2 次为冒烟脚本断言错误导致的重跑；详见 `structure/tests/smoke-real-art.md`）。
+- 取舍/限制：文生图（不做图生图/局部重绘/参考图/自定义负面词）；场景描述长度未硬截断（模型约 80–200 字，最长 500）；`insert` 固定章末 + medium；画风「自定义词」按是否包含预设原文做拆分（用户改写预设原文后整段算自定义，同时仍附预设原文）；图片库筛选在前端、无分页；复制描述依赖剪贴板权限；生成图质量由模型决定。
+- 安全/隐私：密钥不落日志；提示词只发往用户配置的文本/画图服务；记录与图片仅存本机 `data/projects/<id>/`。

@@ -164,3 +164,42 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 全自动连写中手动编辑故事圣经/从正文提取人物会禁用（避免竞态）；轮询间隔 1.3s，进度显示有轻微延迟。
 - 创作台三栏在 1100px 宽度下会收敛为 184/自适应/262 的窄列（仍可用）；更窄窗口未做单栏折叠。
 - 无画图工坊入口（下一里程碑实现；本里程碑的人物图鉴生图与上传已进入同一项目图片库）。
+
+---
+
+## 10. 里程碑 5 更新：画图工坊（`#/art`）与人物图鉴联动
+
+### 10.1 入口与路由
+- 侧栏新增第 6 个主导航「画图工坊」（`image` 图标，`#/art`，位于「我的作品」之后）；未选中作品时侧栏「作品画室」列出全部作品（点击写入 `localStorage['deepfin.art.project']` 并进入工坊）。
+- `#/art` 未选择作品时自动按「`?project=` 查询 → localStorage → 第一部署作品」选作品；没有作品时显示空态「去新建作品」。页面含作品下拉 `#artProject` 与「去创作台」链接。
+- 新增模块 `public/js/pages/art.js`（详见 structure 文档）；修改 `public/js/app.js`（导航/侧栏分支/点击记忆作品）、`public/js/router.js`（`art` 路由）、`public/js/pages/work.js`（人物弹窗新流程）、`public/styles.app.css`（里程碑 5 样式段）。
+
+### 10.2 页面结构与交互
+- **顶部**：标题/副标题、当前作品下拉、「去创作台」；模型提示条——未配置画图模型时 `.art-model-warn`「画图模型未配置…」+「去设置配置画图模型」链接且「开始画图」禁用；未配置文本模型时 soft 提示「仍可手写画面情节描述后直接画图」。
+- **左栏四步**：
+  1. 画什么：分段「人物画图｜自由创作」；人物模式卡片（头像/首字、姓名、定位、简介、性格标签；选中高亮 `.art-char.active`）；无人物时提示 +「提取人物」（`POST /characters/extract`，busy 态）；自由创作模式直接是 `#artScene` 文本域（画面描述）。
+  2. 画面情节描述：人物模式含参考章节 `#artChapter`（参考大纲 + 各章）、补充想法 `#artHint`、`#artScene` 文本域、「生成画面情节描述」；自由创作模式含「AI 帮我把描述写得更具体」按钮（要求 `#artScene` 非空）。错误内联显示（`MODEL_NOT_CONFIGURED` 给「去设置」，其他给「重试」）。说明文字写明 AI 参考人物/大纲/章节/想法、输出约 80–200 字。
+  3. 画风：当前作品默认画风展示 + 「设为当前作品默认画风」/「清除默认画风」；预设分组 chips（二次元：国风二次元/日系二次元/赛璐璐/厚涂二次元/韩系半厚涂/二次元立绘；常见：水墨/国风工笔/写实摄影/水彩/油画/像素/赛博朋克/暗黑幻想/绘本）；点击预设把预设 prompt 填入 `#artStylePrompt`（可自由改写/追加）；保存默认时后端只把追加部分记为自定义词，加载默认时输入框显示「预设文本 + 自定义追加」。
+  4. 画幅与开始：分段「竖图 1024×1536｜方图 1024×1024｜横图 1536×1024」；「开始画图」主按钮（`genBusy`/未配置画图模型/描述为空时禁用，空描述由提示文案引导），生成中显示「正在画图…」；错误内联（IMAGE_MODEL_NOT_CONFIGURED 给「去设置配置画图模型」，否则「重试」）。
+- **右栏结果卡（`.art-result[data-result-id]`）**：标签（最新生成/类型/画风/宽高/时间）、大图（点击打开 `.modal-art-lightbox`）、`#artResCaption`、`#artResScene`、操作：「保存图注/描述」「重画」「复制描述」「下载」「插入到章节」「删除」。无结果时占位说明；结果卡 `position:sticky`（≤1120 单栏）。
+- **图库（`#artGallery`）**：标题 + 张数；筛选 chips 全部/人物图/自由创作/本地上传（带计数，客户端按 `type`/`characterId` 过滤）；「上传本地图片」（隐藏 `#artUpload`，PNG/JPG/WEBP ≤8MB，上传后可改图注/情节描述）；卡片 `.art-card`（缩略图、类型徽标：人物图/自由创作/本地上传；`source==='character'` 右上「人物形象图」；图注/情节描述；人物名 · 时间 · 宽高）；空态/筛选空态。
+- **图片详情弹窗（`.modal-art-detail`）**：左侧大图 + 画风/画幅/备用模型/关联人物 chips；右侧 `#artDetailCaption`、`#artDetailScene`、可折叠「查看最终画图提示词」、按钮 保存图注/描述 / 重画 / 复制描述 / 下载 / 插入到章节 / 删除 / 关闭。保存后同步更新图库与结果卡；重画/插入/删除关闭详情后走共享动作。
+- **插入到章节弹窗（`.modal-art-insert`）**：图片预览 + 默认图片说明（caption 或情节描述前 60 字）；`#artInsertChapter`（第 N 章 标题 · 已写/草稿/待写 · 字数）；说明「插入位置：本章文末」；确认后关闭、刷新章节、toast「已插入到「第 N 章 标题」文末并生成新版本；可到创作台章节编辑中微调」；无章节时引导去创作台。
+- **人物图鉴联动（创作台 `.modal-character`）**：新增「补充想法」`#charPrompt`、「生成画面情节描述」、`#charScene`、`#charStylePreset`（不选预设 + 15 预设）、`#charStylePrompt`；初始画风取项目默认画风；「生成形象图」描述为空时自动先写一段再出图（`images/generate {characterId, asPortrait:true}`）；保留上传本地图片；成功后重载人物详情/右侧栏/图片库，人物卡显示最新头像。
+
+### 10.3 选择器速查（画图工坊，E2E 依赖）
+`.art-page`、`.art-setup`、`#artProject`、`.art-char[data-id]`、`.art-char.active`、`.art-char-empty`、`.art-refs`、`#artChapter`、`#artHint`、`#artScene`、`[data-art-action="gen-scene"|"generate"|"save-result"|"redraw"|"copy-scene"|"download-image"|"delete-image"|"open-insert"|"open-image"|"zoom-image"|"save-default-style"|"clear-default-style"|"filter-gallery"|"pick-style"|"pick-character"|"set-mode"|"set-aspect"|"extract-characters"|"upload-trigger"]`、`.art-result[data-result-id]`、`.art-result-img img`、`#artResCaption`、`#artResScene`、`.art-default-style`、`#artGallery`、`.art-card[data-id]`、`.art-card-badge`、`#artUpload`、`.modal-art-detail`、`#artDetailCaption`、`#artDetailScene`、`[data-art-detail="save|redraw|copy|download|insert|delete|close"]`、`.modal-art-insert`、`#artInsertChapter`、`[data-insert-action="confirm|cancel"]`、`.modal-art-lightbox`。人物弹窗：`#charScene`、`#charStylePreset`、`#charStylePrompt`、`[data-char-action="gen-scene"|"generate"]`。
+
+### 10.4 自测（2026-12-27，全 mock）
+- `node tests/ui/real-ui.mjs`：**33/33 步通过**（约 120s），**33 张截图**，JS 异常 0 / console.error 0 / CSP 违规 0。新增 4 步：工坊入口/选作品人物/生成并修改画面情节描述/二次元预设+自定义画风/出图入库；改图注与情节描述保存/重画/复制/下载/详情改图注/删除旧图；自由创作 AI 写具体+方图/默认画风设置·清除·再设置/图库筛选/上传本地图；插入章节文末（版本 +1、正文含标记、字数不变）+ 人物图鉴快捷生成（描述可改 + 国风二次元 → `source:'character'` 形象图 + 同图库）。
+- 截图清单新增 8 张：`{light,dark}-art-{main,gallery,detail,insert}.png`（主页、图库、图片详情、插入弹窗）；桌面新增 `desktop-exe-art.png`。浏览器截图 33 张 + 桌面截图 4 张 = **37 张**。
+- mock 扩展：`createCreativeMockHandler` 新增场景描述分支与 `sceneCalls/lastScenePrompts/lastImagePrompts`；`MOCK_PNG_B64` 改为 `build/icon.png`（256×256 可见图），生成图宽高 256×256、字节 3421，E2E 截图可见。
+- 真实冒烟：`npm.cmd run smoke:art`（= `node tests/smoke/real-art.mjs`）：deepseek-flash 1 次（1501ms、224 字）+ Z-Image-Turbo 1 张（1024×1536 PNG 1,626,231 字节、约 16s），结果 `tests/smoke/last-art-result.json`（image 字段因脚本遗漏为 null，已修复）、图片 `tests/smoke/last-art-image.png`；真实消耗共 3 次文本 + 3 张图（约 ¥0.3），原因见 `structure/tests/smoke-real-art.md`。
+
+### 10.5 已知限制（前端，M5）
+- 画图工坊只支持文生图；不支持上传参考图/图生图/局部重绘/自定义负面提示词。
+- 场景描述由模型生成约 80–200 字，服务端最长 500 字不硬截；未配置文本模型时只能手写描述。
+- 重画使用已保存的描述与画风（编辑后先保存再重画）；切换人物/自由创作或作品会清空未提交的画面描述；输入框内容在生成/重画等整页重绘时由状态恢复，不丢失已输入内容。
+- 插入固定章末、宽度中；插入后需到创作台章节编辑里移动/改图注/改宽度。插入会使原本「已写」的章节保存为「草稿」状态（与其他手动保存一致）。
+- 图库一次取回项目全部图片并前端筛选，未分页；删除图片不可恢复；复制描述依赖剪贴板权限（失败提示手动复制）。
+- 未配置画图模型时图库/预设/描述仍可用，仅「开始画图」禁用并给设置引导；未配置文本模型时「生成画面情节描述」给引导。

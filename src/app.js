@@ -38,6 +38,7 @@ import { ConsistencyService } from './creation/consistencyService.js';
 import { ChatService } from './creation/chatService.js';
 import { CharacterService } from './creation/characterService.js';
 import { ProjectImageService } from './creation/projectImages.js';
+import { ArtService } from './creation/artService.js';
 import { AutoWriteService } from './creation/autoWriteService.js';
 import { UpdateChecker, DEFAULT_RELEASES_URL } from './update/updateChecker.js';
 import { registerRoutes } from './api/routes.js';
@@ -162,6 +163,8 @@ export async function createApp(options = {}) {
   const consistencyService = new ConsistencyService({ store: projectStore, llm, globalTaste, bookStore, logger, now });
   const chatService = new ChatService({ store: projectStore, llm, settings, globalTaste, bookStore, chapterService, personaService, outlineService, lock, logger, now });
   const characterService = new CharacterService({ store: projectStore, llm, settings, image, lock, logger, imageLibrary, now });
+  // 画图工坊（里程碑 5）：场景描述（LLM）+ 画图（ImageAdapter）+ 图片入库 + 人物形象图联动 + 插入章节
+  const artService = new ArtService({ store: projectStore, llm, settings, image, logger, imageLibrary, chapterService, characterService, now });
   const autoWriteService = new AutoWriteService({ store: projectStore, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, logger, now });
 
   // ---------- 自动更新检查（只检查，不下载/覆盖；可用环境变量关闭启动检查或改写地址） ----------
@@ -180,7 +183,7 @@ export async function createApp(options = {}) {
     llm, embedding, image,
     examplesStore, exampleSearch, globalTaste, analyzer, demo,
     personaStore, personaService,
-    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService, imageLibrary,
+    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService, imageLibrary, artService,
     updateChecker,
   };
 

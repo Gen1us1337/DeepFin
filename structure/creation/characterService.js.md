@@ -43,3 +43,10 @@ const r = await characterService.generateImage(pid, cid, { prompt:'站在柜台�
 - **构造**：新增 `imageLibrary`（ProjectImageService，可空）。
 - **形象图生成/上传**（`_appendImage` 成功后）：调用 `imageLibrary.registerCharacterImage(projectId, characterId, characterName, image)` 将形象图登记进项目图片库（生成图 `type:'generated'`/上传图 `type:'uploaded'`、`characterId`、`prompt`/`model`、默认 caption「<名>·形象图」）；返回对象新增 `libraryImage`；登记失败仅 logger.warn，不影响人物接口成功与旧字段。
 - 删除图库图片时由 ProjectImageService 反向解除人物 `image`/`imageHistory` 引用；旧数据懒登记在 ProjectImageService。
+
+---
+
+## 里程碑 5 增补
+- import `readImageDimensions`（来自 `./projectImages.js`）：`generateImage` 与 `uploadImage` 构造人物 image 时解析并记录 `width/height`；`registerCharacterImage` 因而也写入宽高（旧接口生成的图片库记录不再为 null）。
+- `_appendImage(projectId, characterId, image, { skipLibrary = false } = {})`：新增 `skipLibrary`；为 `true` 时跳过 `imageLibrary.registerCharacterImage`，但仍写故事圣经（当前/历史形象图）并返回 `{ character, image, imageUrl, libraryImage:null }`。供 `ArtService.generateImage({asPortrait:true})` 在已自行登记丰富图库记录后复用人物更新逻辑（避免重复登记）。
+- 旧 `generateImage`/`uploadImage` 行为不变（保留兼容）；新前端人物图鉴改走 `POST /projects/:id/images/generate {asPortrait:true}`；上传本地图仍走 `POST .../characters/:cid/image/upload`（`source:'uploaded'` → 图库 `type:'uploaded'`、`source:'character-upload'`、宽高已解析）。

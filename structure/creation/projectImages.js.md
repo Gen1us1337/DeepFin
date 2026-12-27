@@ -40,3 +40,13 @@ const ids = await projectImages.validIds(pid);
 await projectImages.remove(pid, img.id);
 ```
 测试：`tests/studio.test.mjs`（上传校验/图注/删除/旧图懒登记/人物图同库）。
+
+---
+
+## 里程碑 5 增补
+- 新增导出 `readImageDimensions(buffer, mime='') -> { width, height }`：只读图片头解析尺寸（PNG IHDR / JPEG SOF0~3·5~7·9~11·13~15 / WEBP VP8、VP8L、VP8X / GIF 逻辑屏）；截断/损坏返回 `null`，不抛错。用于生成图、上传图与人物图。
+- `_view` 新增字段：`sceneDescription`、`styleName`、`stylePrompt`、`stylePresetId`、`requestedModel`、`fallbackUsed`、`size`、`aspect`、`freeform`（旧记录返回 `''`/`null`）；`width/height` 现有真实值。
+- `upload()`：写入 `width/height`（`build/icon.png` → 256×256）；`sceneDescription:''`、`styleName/stylePrompt:null`。`_syncCharacterImages`/`registerCharacterImage`：记录 `width/height`（若 image 提供）、`sceneDescription/styleName/stylePrompt/stylePresetId/prompt/model/size` 等；`source` 规则：`character`（新流程 `asPortrait`）· `character-upload`（上传）· `character-portrait`（旧人物接口/懒登记）。`registerCharacterImage` 的 `caption` 可由 image.caption 覆盖（默认「<名>·形象图」）。
+- 新增 `registerGenerated(projectId, input)`：写入 `images/<fileName>` 后向索引追加 `type:'generated'` 记录（字段 `characterId, caption, sceneDescription, style, styleName, stylePrompt, stylePresetId, prompt, model, requestedModel, fallbackUsed, size, aspect, freeform, width, height, source, createdAt`）；文件名由调用方生成并校验 `^[A-Za-z0-9_.-]{1,120}$`；返回 `_view`。供 `ArtService.generateImage` 使用。
+- `update(projectId, imageId, patch)`：允许字段扩展为 `caption`（≤300）与 `sceneDescription`（≤1200），至少一项；未知字段/类型/超长 → 400；`{ image }` 返回完整视图。`remove()` 逻辑不变（会同时解除人物引用，人物 `image.libraryId` 也能匹配）。
+- 依赖新增无（仍仅 `core/errors`、`core/ids`、`models/image.sniffImageMime`）。

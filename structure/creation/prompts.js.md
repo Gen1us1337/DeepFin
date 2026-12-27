@@ -31,3 +31,9 @@ const messages = buildChapterMessages({ userRequest: '要有雨夜反转', modeL
 const res = await llm.chat({ messages, temperature: 0.85, maxTokens: 3200 });
 ```
 测试：`tests/creation.test.mjs`（注入变量、schema hint、模式标签、绘画提示词）。
+
+---
+
+## 里程碑 5 增补
+- `SCENE_DESCRIPTION_SYSTEM`：画图工坊「画面情节描述」系统提示词（小说插画分镜策划；80~200 字一段中文；顺序：主体动作→表情神态→服饰道具→场景环境→氛围光线→构图镜头；用户补充最高优先；与人物设定一致；不写对白字幕/画面文字；不血腥色情/真实公众人物；只输出正文）。
+- `buildSceneDescriptionMessages({ projectTitle, genre, modeLabel, characterText, outlineText, chapterText, hint, freeform }) -> [{role:'system',content:SCENE_DESCRIPTION_SYSTEM},{role:'user',content}]`：人物模式拼入作品/人物设定/大纲/参考章节/用户补充想法（标注最高优先）；`freeform:true` 时只包含自由创作模式说明 + 用户当前描述（最高优先）+「写得更具体但别改核心」，不含人物/大纲/章节。供 `ArtService.generateSceneDescription` 使用。

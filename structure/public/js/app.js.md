@@ -38,3 +38,10 @@ document.getElementById('sec-api')?.scrollIntoView({ behavior: 'smooth', block: 
 - `startRouter` 立即回调 + 末尾手动 `renderCurrent` 会产生一次并发渲染，`routeToken` 保证只有最新一次生效（旧渲染的 `ctx.isActive()` 为 false 不落盘 DOM）。
 - 401 鉴权弹窗不可点遮罩关闭；输入令牌后才可继续（`/health` 公开，但外壳首屏请求 `/settings` 等会 401）。
 - 前端不使用任何写死 mock 数据；所有列表/详情来自 `/api/v1`。
+
+---
+
+## 里程碑 5 增补
+- import `renderArt`（`./pages/art.js`）；`PAGES.art = renderArt`；`NAV` 新增 `['art','画图工坊','image','#/art']`（位于「我的作品」之后，共 6 个主导航项）；`sectionOf` 无需改（`art` 直接返回 `art`）。
+- `renderSidebar()` 新增 `section === 'art'` 分支：标题「作品画室」+ 作品数；列出全部作品的 `a.side-item[href="#/art"][data-art-work="<id>"]`（当前 `localStorage['deepfin.art.project']` 对应项加 `.active`）；没有作品时提示 + 「新建作品」链接到 `#/works`。
+- 全局 click 监听新增：命中 `[data-art-work]` 时写入 `localStorage['deepfin.art.project']`（随后正常导航到 `#/art`，画图工坊据此预选作品）。

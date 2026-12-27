@@ -222,3 +222,32 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 ### 14.4 本轮结果（2026-12-27）
 - `npm test` 87/87；`real-ui.mjs` 29/29（94.4s，25 张截图，JS/CSP/console.error 均为 0）；`desktop-smoke.mjs` 7/7（结果与耗时见 `docs/DESKTOP.md`）；真实 DeepSeek/硅基流动调用 **0 次**（本轮预算 0，全部 mock 上游）。
 - 已知未完成：画图工坊（下一轮紧接着做；本轮的图片库字段 `style/prompt/model` 已预留）、真实 API 冒烟、NSIS 安装向导自动化安装验证、独立 epubcheck。
+
+---
+
+## 15. 里程碑 5 开发补充（画图工坊）
+
+### 15.1 新增约定（改代码前先看）
+- **画风预设只改服务端**：`ART_STYLE_PRESETS`（`src/creation/artService.js`，15 个：二次元 6 + 常见 9）；前端通过 `GET /api/v1/art/style-presets` 动态渲染，不要在 `art.js` 硬编码名称/prompt。新增预设后补 `tests/art.test.mjs` 与 `tests/ui/real-ui.mjs` 的 chips 数量（当前 15）。
+- **用户画风提示词优先级**：`buildArtPrompt` 顺序固定为 场景描述 → 用户自定义画风词 → 预设画风 → 人物设定 → 画质/禁文字；不要调换。前端点预设会把预设 prompt 填入同一输入框，服务端 `splitCustomStyle` 会把与预设重复的前缀剔除，只把追加部分记为 `stylePrompt`（记录/展示/默认画风都存自定义部分）；用户整段改写时视为纯自定义词，同时仍附预设 prompt。
+- **默认画风语义**：`project.artStyle` 由 `PUT /projects/:id/art-style` 维护（新建初始 `null`；`PATCH /projects/:id` 白名单不含 artStyle）。`ArtService._styleFields`：请求**未带** `stylePreset` 与 `stylePrompt` 两个键才自动套默认；带任一键（含 null/''）按显式值、不回退默认。前端选中作品时把「预设 prompt + 自定义追加」预填到 `#artStylePrompt`，所以用户生成前能看到/改。
+- **场景描述**：`SCENE_DESCRIPTION_SYSTEM/buildSceneDescriptionMessages` 在 `prompts.js`；`generateSceneDescription` 先做全部资源/参数校验（404/400）再调用 LLM（`thinking:false`，700 tokens，重试 1），输出经 `sanitizeSceneDescription`（去围栏/前缀/引号、截断 500、<10 字 → 502 `MODEL_BAD_RESPONSE`）；自由创作 `freeform:true` 必填 `hint`（用户当前描述）且不得带 `characterId`；不写盘。
+- **出图安全/失败原子性**：先校验（`IMAGE_MODEL_NOT_CONFIGURED` 在参数校验后）→ 调 ImageAdapter → 读临时图 Buffer → `readImageDimensions` → `registerGenerated` 写文件+索引 → 仅 `asPortrait` 时再调 `characterService._appendImage(..., {skipLibrary:true})`。失败不改人物、不加图；图片文件名只用服务端生成 `art_<ts>_<rand>.<ext>`；`registerGenerated` 校验文件名白名单。
+- **宽高解析**：`projectImages.readImageDimensions(buffer, mime)` 只读图片头（PNG IHDR / JPEG SOF / WEBP VP8·VP8L·VP8X / GIF）；生成图、上传图、人物图（含旧接口）都写 `width/height`；M4 旧记录/懒登记仍为 null；测试中 mock 图用 `build/icon.png`（256×256，3421 字节），因此生成图宽高固定 256×256。
+- **插入章节**：`ArtService.insertIntoChapter` 文末追加 `![说明](img:<id>){width=medium}`（`caption` > 图片 caption > 情节描述，`sanitizeImageCaption` ≤120），调用 `chapterService.saveManual` 生成版本（`action:'save'`，`status` 变 draft，字数不含插图）；路由层 `assertNoActiveTask`。章节编辑/导出/读取继续走 M4 的标记清理与纯文本口径，无需特殊处理。
+- **人物图鉴新流程**：`pages/work.js` 的 `openCharacterModal` 使用 `POST scene-description {characterId, hint?}` + `POST images/generate {characterId, asPortrait:true, sceneDescription, stylePreset, stylePrompt, aspect:'portrait'}`；描述为空时点「生成形象图」会先自动写一段；上传本地图仍走旧 `characters/:cid/image/upload`；旧 `characters/:cid/image/generate` 接口保留（M2 测试覆盖）。
+- **前端工坊**：`pages/art.js` 每次 `render()` 整页重绘（状态保留在闭包；输入事件只更新状态、不重绘，避免抢焦点）；`shot(name,{keepScroll:true})` 用于图库滚动截图；工坊当前作品存 `localStorage['deepfin.art.project']`，`#/art?project=<id>` 优先。模型是否配置来自 `GET /settings` 的 `textModel.apiKeyConfigured/imageModel.apiKeyConfigured`；后端错误码 `MODEL_NOT_CONFIGURED`/`IMAGE_MODEL_NOT_CONFIGURED` 触发引导链接并把对应 `models` 置 false。
+- **mock 测试约定**：`tests/helpers.mjs` 的 `createCreativeMockHandler` 场景描述分支以 `sys.includes('你是一位小说插画分镜策划')` 识别（改提示词首句需同步）；state 新增 `sceneCalls/lastScenePrompts/lastImagePrompts`；`MOCK_PNG_B64` 读 `build/icon.png`（可见图）；为 1 张真实图时 ImageAdapter 可能产生 2 次 fetch（生成 + URL 下载），不要误判为重试。
+
+### 15.2 测试/自测清单（里程碑 5 已执行）
+1. `node --test tests/art.test.mjs` → 4/4；`npm.cmd test` → **91/91**（87 + 4；`projects-api.test.mjs` 修正 mock 生图字节断言）。
+2. `node tests/ui/real-ui.mjs` → **33/33**（约 120s；33 张截图；JS/CSP/console.error 均 0）；新增 4 步画图工坊 + 8 张 `{light,dark}-art-*` 截图；结果 `tests/smoke/last-ui-result.json`。
+3. 真实冒烟 `node tests/smoke/real-art.mjs` → 最终 4/4、exit 0（deepseek-flash 1 次 1501ms/224 字；Z-Image-Turbo 1 张 1024×1536、1,626,231 字节、约 16s；真实消耗因脚本两次断言错误重跑合计 3 文本 + 3 图 ≈ ¥0.3；结果 JSON 的 `image` 字段当时漏写已修复，详见 `structure/tests/smoke-real-art.md`）。
+4. `npm.cmd run build:win`（清 `ELECTRON_RUN_AS_NODE` 与代理、带镜像变量）→ 记录 exe 字节/时间（`docs/DESKTOP.md §9`）；`node tests/ui/desktop-smoke.mjs` → **8/8**（新增进入画图工坊；`desktop-exe-art.png`）。
+5. 文档：`docs/API.md §15`、`docs/ARCHITECTURE.md §19`、`docs/FRONTEND.md §10`、`docs/DEVELOPMENT.md §15`、`docs/DESKTOP.md §9`、README（画图工坊功能/使用说明与注意事项/真实冒烟如实记录/新测试数字/截图/目录）；structure 新增 4 份 + 15 份既有文档“里程碑 5 增补”（含 smoke-real-creative 备注跳过）+ `structures.md`（128 份）。
+6. 截图：浏览器 33 张（25 + 8 art）+ 桌面 4 张（library/settings/studio/art）= **37 张**；仅保留最终截图，清理 `_fail.png`/`_desktop-fail.png`。提交前 `git status` 检查 `.env.local`、`data/`、`dist/`、`node_modules/`、`tests/.tmp/`、`.deepfin-*`、`tests/smoke/last-*`（含 `last-art-image.png`/`last-art-result.json`）未入库；密钥扫描通过；本地 commit（不推远端）。
+
+### 15.3 已知未完成 / 后续注意
+- 真实冒烟超出单次预算（3 张图 ≈ ¥0.3，脚本断言错误所致）；后续改 `real-art.mjs` 后先做语法/字段核对再运行。
+- 画图工坊仅文生图；没有图生图/参考图/局部重绘/自定义负面词；场景描述长度不硬截断；图库筛选在前端无分页；插入固定章末+medium；旧 M4 图片记录宽高仍 null。
+- 桌面冒烟在无模型 Key 的干净环境验证画图工坊入口/预设/人物空态/自由创作输入与未配置引导；真实出图在浏览器 mock E2E 与真实冒烟中验证。

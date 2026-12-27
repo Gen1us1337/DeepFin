@@ -60,3 +60,8 @@ console.log(await res.json());
 
 ## 里程碑 4 增补
 - import `ProjectImageService`：在 projects 装配中创建 `imageLibrary = new ProjectImageService({ store: projectStore, settings, logger })`，注入 `projectService/chapterService/characterService` 的 `imageLibrary`，并在 `services.imageLibrary` 暴露；`allowsQueryToken` 增加 `GET /api/v1/books/:id/assets/:assetId`（与既有 media、export、chapters 导出等一致支持 `?token=`）。
+
+---
+
+## 里程碑 5 增补
+- import `ArtService`；在 `characterService` 之后创建 `artService = new ArtService({ store: projectStore, llm, settings, image, logger, imageLibrary, chapterService, characterService, now })`，并加入 `services.artService`（路由用它提供画风预设/场景描述/出图/默认画风/插入章节）。其余装配顺序不变。

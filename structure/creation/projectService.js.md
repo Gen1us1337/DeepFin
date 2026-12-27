@@ -40,3 +40,9 @@ const md = await projectService.exportProject(p.id, 'md');
   - mdzip/epub：读取被引用且存在的图片文件 Buffer 组装 `Map<file, Buffer>`，调用 `buildMarkdownZip`/`buildEpub`；缺失图片不打包（EPUB 退化 `figure-missing` 段落）；不调用任何模型。
 - 依赖新增 `node:fs/promises`、`./contentMarkdown.js`/`./exporter.js` 的导出构造器。
 - 路由层为导出响应新增 `X-Export-Images`、`X-Export-Format` 等头（见 `api/routes.projects.js.md`）。
+
+---
+
+## 里程碑 5 增补
+- `create` 在新建作品对象中初始化 `artStyle: null`（画图工坊默认画风；由 `ArtService.setDefaultStyle` 维护；`create`/`update` 的白名单均不接受 `artStyle`，`PATCH /projects/:id` 不会改动它）。
+- `detail`/`list` 返回的作品对象自然包含 `artStyle`（详情透传完整 project；列表为精选字段，未含 artStyle——前端画图工坊读取 `GET /projects/:id` 详情）。

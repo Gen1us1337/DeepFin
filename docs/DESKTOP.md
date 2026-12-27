@@ -143,3 +143,40 @@ npm.cmd run build:win
 - 仍未做：NSIS 安装向导真实安装/卸载自动化、代码签名（SmartScreen 提示）、旧版 Windows 10 1903 以下实际机器验证（逻辑在启动器）、自动下载更新（仅检查并外链 GitHub Release）。
 - 便携版首次解压约 30~42s；建议旧内核/受限环境用 `dist\知鱼 DeepFin.exe` 启动。
 
+
+---
+
+## 9. 里程碑 5 重新打包与实测（画图工坊，2026-12-27）
+
+### 9.1 构建
+- 命令：清除 `ELECTRON_RUN_AS_NODE` 与代理环境变量后 `npm.cmd run build:win`（`CSC_IDENTITY_AUTO_DISCOVERY=false`；Electron/electron-builder 镜像指向 npmmirror）。流程：`make-icon` → electron-builder（nsis + portable）→ `build-launcher`；无代码签名（跳过）。打包白名单 `public/**`、`src/**` 自动包含 `public/js/pages/art.js`、`src/creation/artService.js` 与新提示词/路由；`.env.local`、`data/`、`tests/`、`design/`、`research/`、`structure/`、`docs/` 不入包。
+- 产物（`dist/`，gitignore）：
+
+| 文件 | 字节数 | 大小 | 时间 | 说明 |
+|---|---:|---:|---|---|
+| `E:\idea project\dsh\DeepFin\dist\知鱼 DeepFin.exe` | 14,336 | 14 KB | 2026-12-27 16:47:12 | 启动器（旧内核沙箱兼容；现代 Windows 原样启动便携版） |
+| `E:\idea project\dsh\DeepFin\dist\DeepFin-0.1.0-portable.exe` | 80,236,972 | 76.52 MB | 2026-12-27 16:47:08 | 免安装便携版（数据 `<exe 目录>\data`） |
+| `E:\idea project\dsh\DeepFin\dist\DeepFin-Setup-0.1.0.exe` | 87,681,750 | 83.62 MB | 2026-12-27 16:40:37 | NSIS 安装包（数据 `%APPDATA%\DeepFin\data`） |
+| `dist\win-unpacked\知鱼 DeepFin.exe` | — | — | — | 解包版（调试/自测用） |
+
+> 便携版 7z（`-mx=9`）压缩在本机耗时约 6 分钟；与 M4 相同属正常。
+
+### 9.2 打包后实测（`node tests/ui/desktop-smoke.mjs`，8 步，通过）
+- 结果：**8/8 步通过，耗时 38.8s**（第二次运行；第一次运行 52.4s 在第 7 步失败，原因是测试脚本等待条件写错——切回人物画图模式后 `#artScene` 文本域仍存在，不能作为「回到人物模式」的判据，改为断言 `.art-char-empty` 存在且 `.art-char` 数量为 0 后通过；应用本身正常）。`tests/smoke/last-desktop-result.json`（gitignore）。
+- 使用 `dist\知鱼 DeepFin.exe` → 便携版 → Electron 窗口（CDP）；测试后已手动清理 `dist\data` 与 `dist\.deepfin-runtime`，无残留 Electron 进程、8787 端口释放。
+- 步骤摘要：
+  1. 启动 `.exe` 并发现独立桌面窗口（28.9s，含便携版解压）。
+  2. 页面加载完成：`document.title="知鱼 DeepFin"`、preload 只读且未暴露 `require/process`、JS/CSP 错误 0。
+  3. 运行信息：`packaged=true`、`portableMode=true`、后端仅 `http://127.0.0.1:8787`、数据目录 `dist\data`。
+  4. 真实导入 TXT 落盘。
+  5. 设置页读取（六分区、密钥不回显）。
+  6. 进入创作台（示例数据 + 新建作品，数据落盘 `dist\data\projects`）。
+  7. **（本轮新增）进入画图工坊**：`#/art` 加载 `.art-page .art-setup`；15 个 `.style-chip` 加载、侧栏 6 个主导航；无人物空态 `.art-char-empty` +「提取人物」；无模型配置（桌面干净数据目录无 Key）显示「画图模型未配置」「去设置配置画图模型」+ 链接 `#/settings`、`[data-art-action="generate"]` disabled；切「自由创作」出现 `#artScene`，写入描述后按钮仍 disabled；切回人物模式（`.art-char-empty` 恢复）；JS/CSP 错误 0；截图 `docs/screenshots/desktop-exe-art.png`（暗色主题，含模型未配置引导、作品下拉、作品画室列表）。
+  8. 关闭窗口：进程退出 `code=0`，8787 释放。
+- 桌面截图（4 张）：`docs/screenshots/desktop-exe-{library,settings,studio,art}.png`（本轮重新生成，新增 `desktop-exe-art.png`）。
+
+### 9.3 本轮未覆盖/限制（桌面）
+- 桌面实测验证了「进入画图工坊、读取作品/预设、人物空态、自由创作输入、未配置画图/文本模型引导」；真实出图/场景描述在浏览器 mock E2E（33 步）与真实 API 冒烟（`tests/smoke/real-art.mjs`）中验证。桌面打包版不读 `.env.local`，需要到设置页填 Key 才能生成。
+- 仍未做：NSIS 安装向导真实安装/卸载自动化、代码签名、旧内核真实旧机验证、自动下载更新；`dist\data` 清理由测试后手动执行（脚本未自动删除）。
+- 便携版首次解压约 29–42s；旧内核/受限环境请用 `dist\知鱼 DeepFin.exe` 启动。
+

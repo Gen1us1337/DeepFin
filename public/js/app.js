@@ -17,13 +17,15 @@ import { renderBook } from './pages/book.js';
 import { renderTaste } from './pages/taste.js';
 import { renderWorks } from './pages/works.js';
 import { renderWork } from './pages/work.js';
+import { renderArt } from './pages/art.js';
 import { renderSettings } from './pages/settings.js';
 import { renderPlugins } from './pages/plugins.js';
 
-const PAGES = { library: renderLibrary, book: renderBook, taste: renderTaste, works: renderWorks, work: renderWork, settings: renderSettings, plugins: renderPlugins };
+const PAGES = { library: renderLibrary, book: renderBook, taste: renderTaste, works: renderWorks, work: renderWork, art: renderArt, settings: renderSettings, plugins: renderPlugins };
 const NAV = [
   ['library', '参考书库', 'book-open', '#/library'],
   ['works', '我的作品', 'pen', '#/works'],
+  ['art', '画图工坊', 'image', '#/art'],
   ['taste', '我的口味', 'sparkles', '#/taste'],
   ['settings', '设置', 'sliders', '#/settings'],
   ['plugins', '插件市场', 'globe', '#/plugins'],
@@ -85,6 +87,12 @@ async function renderSidebar() {
       side = `<div class="side-title"><span>作品目录</span><span class="count">${works.length} 部</span></div>
         <div class="side-list">${works.map((w) => `<a class="side-item ${w.id === activeWorkId ? 'active' : ''}" href="#/work/${encodeURIComponent(w.id)}" title="${esc(w.title)}">${icon('pen')}<span class="si-name">${esc(w.title)}</span></a>`).join('') || '<div class="note-empty side-empty">还没有作品。</div>'}</div>
         <button type="button" class="side-add" data-side-action="open-work">${icon('plus')} 新建作品</button>`;
+    } else if (section === 'art') {
+      const works = await store.loadWorks(false);
+      let selectedArt = null; try { selectedArt = localStorage.getItem('deepfin.art.project'); } catch { /* ignore */ }
+      side = `<div class="side-title"><span>作品画室</span><span class="count">${works.length} 部</span></div>
+        <div class="side-list">${works.map((w) => `<a class="side-item ${w.id === selectedArt ? 'active' : ''}" href="#/art" data-art-work="${esc(w.id)}" title="${esc(w.title)}">${icon('image')}<span class="si-name">${esc(w.title)}</span></a>`).join('') || '<div class="note-empty side-empty">还没有作品。</div>'}</div>
+        <a class="side-add" href="#/works">${icon('plus')} 新建作品</a>`;
     } else if (section === 'taste') {
       const books = (await store.loadBooks(false)).filter((b) => b.status === 'analyzed' && !b.sample);
       side = `<div class="side-title"><span>画像来源</span><span class="count">${books.length} 本已分析</span></div>
@@ -215,6 +223,8 @@ function showAuthModal() {
 // 全局事件
 // ---------------------------------------------------------------------------
 document.addEventListener('click', (ev) => {
+  const artWork = ev.target.closest('[data-art-work]');
+  if (artWork) { try { localStorage.setItem('deepfin.art.project', artWork.dataset.artWork); } catch { /* ignore */ } }
   const sideBtn = ev.target.closest('[data-side-action]');
   if (sideBtn) {
     const action = sideBtn.dataset.sideAction;
