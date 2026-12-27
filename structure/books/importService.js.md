@@ -40,3 +40,8 @@ await importService.importBook({ buffer: Buffer.from('%PDF-1.4 fake'), filename:
 
 ## 限制 / 备注
 解析与落盘非事务（解析成功后才写书目录；写盘失败由原子写保证不产生半文件，但可能留下部分文件，极端 I/O 错误下需手工清理 `data/books/<id>/`）。同一文件重复导入会创建新书（无去重）。`originalFilename` 只用于展示与扩展名判断，不参与文件路径。
+
+---
+
+## 里程碑 4 增补
+- EPUB 解析的 `assets` 透传给 `bookStore.create`（`assets: parsed.assets || []`），由 bookStore 落盘 `assets/` + `assets.json` 并设置 `meta.imageCount`；导入结果/书详情返回 `imageCount`。TXT/其他格式路径不变。

@@ -106,3 +106,40 @@ npm.cmd run build:win
 
 - 图标：`node scripts/make-icon.mjs` 纯 Node 生成 `build/icon.ico`（16/24/32/48/64/128/256 px，7210 字节）与 `build/icon.png`（256 px）；青蓝圆角底 + 白鱼（与 `public/favicon.svg` 同意象）。`build/` 入库。
 - 启动器：`scripts/launcher/DeepFinLauncher.cs`（C# / .NET Framework 4.x，WinExe）+ `scripts/build-launcher.mjs`（用系统自带 `csc.exe` 编译为 `dist/知鱼 DeepFin.exe`，14 KB，`/win32icon:build\icon.ico`、`/platform:x64`、`/codepage:65001`）。它只做「判定 OS build → （旧内核）设置环境变量/参数 → 启动并透传参数与退出码」，不含业务逻辑；`DEEPFIN_APP_EXE` 可指定要启动的主程序，`DEEPFIN_FORCE_SANDBOX=1` 强制不改沙箱。无 csc 的构建机上脚本会跳过启动器（不使构建失败）。
+
+---
+
+## 8. 里程碑 4 重新打包与实测（2026-12-27）
+
+### 8.1 构建
+- 命令：清除 `ELECTRON_RUN_AS_NODE` 与代理环境变量后执行 `npm.cmd run build:win`（`CSC_IDENTITY_AUTO_DISCOVERY=false`；`ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指向 npmmirror）。流程：`make-icon` → electron-builder（nsis + portable）→ `build-launcher`；无代码签名（跳过）。
+- 构建内容：`package.json` 的 `build.files` 白名单仍只包含 `server.js`、`src/**`、`public/**`、`examples/**`、`package.json`、`LICENSE` 等；**`.env.local`、`data/`、`tests/`、`design/`、`research/`、`structure/`、`docs/`、`dist/`、`node_modules` 非生产部分不入包**。新增的 `public/js/{content,download,imagePicker}.js` 与重写的 `pages/work.js` 通过 `public/**` 被包含；后端新增 `src/creation/{contentMarkdown,projectImages,exporter}.js` 通过 `src/**` 被包含（本轮桌面实测进入创作台/新作品创建正常，证明前端新模块已打包）。
+- 产物（`dist/`，gitignore）：
+
+| 文件 | 字节数 | 大小 | 时间 | 说明 |
+|---|---:|---:|---|---|
+| `E:\idea project\dsh\DeepFin\dist\知鱼 DeepFin.exe` | 14,336 | 14 KB | 2026-12-27 15:59:19 | 启动器（旧内核沙箱兼容；现代 Windows 原样启动便携版） |
+| `E:\idea project\dsh\DeepFin\dist\DeepFin-0.1.0-portable.exe` | 80,223,807 | 76.51 MB | 2026-12-27 15:59:15 | 免安装便携版（数据 `<exe 目录>\data`） |
+| `E:\idea project\dsh\DeepFin\dist\DeepFin-Setup-0.1.0.exe` | 87,654,332 | 83.59 MB | 2026-12-27 15:49:26 | NSIS 安装包（数据 `%APPDATA%\DeepFin\data`） |
+| `dist\win-unpacked\知鱼 DeepFin.exe` | — | — | — | 解包版（调试/自测用） |
+
+> 便携版 7z（`-mx=9`）压缩在本机耗时约 9 分钟（系统同时有其它负载），属正常；`DeepFin-Setup` 先于 portable 完成。
+
+### 8.2 打包后实测（`node tests/ui/desktop-smoke.mjs`，7 步，通过）
+- 结果：**7/7 步通过，耗时 56.4s**；`tests/smoke/last-desktop-result.json`（gitignore）。使用 `dist\知鱼 DeepFin.exe` → 便携版 → Electron 窗口（CDP，`--remote-debugging-port` 仅回环）；测试后自动清理 `dist\data` 与 `dist\.deepfin-runtime`，无残留 Electron 进程、8787 端口释放。
+- 步骤摘要：
+  1. 启动 `.exe` 并发现独立桌面窗口（42.1s，含便携版解压）；真实文件选择器导入 `tests/smoke/sample-book.txt`（3 章），数据落盘 `dist\data\books\<id>\meta.json`。
+  2. 窗口页面加载完成：`document.title="知鱼 DeepFin"`、品牌/书库首屏、preload 只读标志存在、`window.require/process` 未暴露、JS/CSP 错误 0。
+  3. 运行信息：`packaged=true`、`portableMode=true`、后端仅 `http://127.0.0.1:8787`、数据目录 `E:\idea project\dsh\DeepFin\dist\data`。
+  4. 桌面窗口内真实导入 TXT（经文件输入）：书库出现书卡、数据写入默认数据目录。
+  5. 设置页：六分区渲染、API 基地址与动态端口一致、密钥框为空不回显。
+  6. **（本轮新增）进入创作台**：页面内导航 `#/works` → 点「新建作品」→ 填 `#wmTitle='桌面端创作台验证'`、`#wmInsp`（注意 `#wmInsp` 是 textarea，测试用 `HTMLTextAreaElement.prototype` value setter + input 事件）→ 提交 → 等待 `#/work/<id>` + `.studio-page #studioCenter .studio-center-inner` 且无 loading-block；断言创作台文本含：桌面端创作台验证 / 对话式创作 / 生成大纲 / 章节目录 / 人物图鉴 / 大纲 / 故事圣经 / 导出；断言 `dist\data\projects\` 存在作品目录；JS/CSP 错误 0；截图 `docs/screenshots/desktop-exe-studio.png`。示例数据由测试进程对 `http://127.0.0.1:<port>/api/v1/demo/seed` POST 注入（新作品从弹窗选项中选择默认口味档案）。
+  7. 关闭窗口：`window.close()` 后进程退出 `code=0`，后端端口 8787 释放（连接失败）。
+- 截图（3 张）：`docs/screenshots/desktop-exe-library.png`、`desktop-exe-settings.png`、**`desktop-exe-studio.png`**（本轮新增；由 `desktop-smoke.mjs` 生成）。
+- 初次运行第 6 步曾因测试助手对 textarea 使用 `HTMLInputElement.prototype` 的 value setter 报 `Illegal invocation`，已修正为按元素 tagName 选择 `HTMLTextAreaElement`/`HTMLInputElement` 原型后重跑通过；应用本身无此问题。
+
+### 8.3 本轮未覆盖/限制（桌面）
+- 打包后实测用真实 `.exe` 验证了「进入创作台并读取/写入数据」，但创作台内依赖模型的操作（生成大纲/写章/生图）在桌面端本轮未接真实 Key 跑（浏览器 mock E2E 已覆盖完整交互）；桌面端无内置模型 Key（打包版不读 `.env.local`）。
+- 仍未做：NSIS 安装向导真实安装/卸载自动化、代码签名（SmartScreen 提示）、旧版 Windows 10 1903 以下实际机器验证（逻辑在启动器）、自动下载更新（仅检查并外链 GitHub Release）。
+- 便携版首次解压约 30~42s；建议旧内核/受限环境用 `dist\知鱼 DeepFin.exe` 启动。
+

@@ -38,3 +38,9 @@
 - 仅面向桌面工作台（~1100px 起），更窄时折行/单列但不保证手机体验。
 - 若原型基线类改名，需同步检查本文件中的覆盖。
 - `.ev summary` 设置 `white-space:nowrap` 以避免窄列中「原文证据（1 条）」断行。
+
+---
+
+## 里程碑 4 增补
+- 追加「里程碑 4：创作台」样式段（约 380 行）：`.studio-page`（100vh 三栏网格，左 216 / 中自适应 / 右 326，窄屏 1320/1120 收紧）、`.studio-top/.studio-title-row/.studio-switches/.seg`、`.export-wrap/.export-menu/.export-item`、章节目录（`.ch-filters/.ch-filter/.vol-title/.ch-row/.ch-status.st-draft|done|writing`）、`.auto-banner/.studio-progress/.studio-task-card/.studio-notice`、对话（`.chat-view/.chat-empty/.chat-messages/.msg.user|assistant/.msg-bubble/.draft-card/.typing-bubble/.chat-composer/.chat-chips/.chip-btn/.chat-input-row/.chat-error`）、章节阅读（`.chapter-read/.ce-p/.ce-figure.width-small|medium|large/figcaption/.chapter-ai-row/.editor-toolbar/.ce-busy`）、编辑器（`.chapter-editor/.ce-blocks/.ce-text-wrap:focus-within/.ce-text/.ce-image-block/.ce-img-controls/.ce-width-select/.ce-dirty`）、一致性（`.consistency-panel.ok|needs/.consistency-head/.issue-card.sev-block|need|suggest/.issue-quote/.issue-sug`）、右栏（`.studio-tabs/.studio-tab/.tab-count/.tab-dot/.studio-tab-body/.right-tools/.char-grid/.char-card/.char-avatar/.char-initial/.char-line/.char-traits/.outline-summary/.outline-vol/.outline-ch-row/.bible-section/.bible-card/.bible-row-3`）、弹窗（`.char-detail-grid/.char-portrait/.char-history/.char-meta-grid/.char-appear`、`.modal-outline/.ol-h/.ol-vol/.ol-chapter/.ol-words`、`.ver-layout/.ver-list/.ver-item/.ver-compare/.ver-col/.ver-content/.ver-empty`、`.modal-picker/.picker-upload/.picker-grid/.picker-card/.picker-thumb/.picker-meta/.picker-cap-row`、`.modal-sourcebook/.sb-list/.sb-item`）。
+- 依赖既有 CSS 变量（--surface/--line/--accent 系列/--warn/--danger/--ok 等，浅色与 F 暗色主题自动适配）；无内联样式需求（JS 仅用 `setProgressWidth` 与 textarea 自动高度设置 style.height）。

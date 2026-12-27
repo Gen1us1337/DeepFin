@@ -95,3 +95,8 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 - `PUT /api/v1/books/:id/profile`（body ≤128KB）：手动编辑单书口味档案。调 `saveManualBookProfile({bookStore, bookId, patch, now})` → 200 `{ profile, changes, summary }`；无档案 404 `PROFILE_NOT_FOUND`；无变化不写盘（`changes:[]`）；校验失败 400 `VALIDATION_ERROR`（`details.field`）。支持的 patch 字段：`overall`（≤300 必填）、`style/structure/content`（数组 ≤12，项 `{label, conclusion, quotes?}`；`label≤60`、`conclusion≤400` 必填）、`avoids`（≤8：`{type, conclusion, strength:'强'|'弱', evidence?, quotes?}`）、`plot_type_profiles`（≤16：`{type, how_it_is_written≤500}`）、`userSupplement`（≤4000）。未知字段/空 patch/类型错误 → 400。引文 `quotes` 省略时按同名标签继承旧引文（新标签不继承）、`[]` 清空、最多 3 条 `{text≤400,source≤80}`。改动 `overall` 时 `personaReport={applied:false,manualOverride:true,…}` 并保留 `overallOriginal`；写 `manualEdited/manualEditedAt/manualEditCount`；重建 `report.md` 并同步 `meta.analysis.overall/manualEditedAt/supplement`。重新分析会覆盖手动修改。
 - `POST /api/v1/taste/rebuild`（既有）任务 runner 现在传入 `signal: ctrl.signal` 到 `globalTaste.update`（可取消）；`GET /taste/global`、`PUT /taste/supplement` 不变。
 - 其余路由与响应结构不变。测试：`tests/frontend-api.test.mjs`（4 个用例）。
+
+---
+
+## 里程碑 4 增补
+- import `registerBookRoutes` 所在链中新增 `GET /api/v1/books/:id/assets/:assetId`（位于 `chapters/:index` 之后）：调用 `bookStore.readAsset`，成功返回图片字节 + `Content-Type: mime` + `Cache-Control: private, max-age=600` + `X-Content-Type-Options: nosniff`；不存在/非法 id → 404 `ASSET_NOT_FOUND`。`allowsQueryToken` 已加入该路径（见 app.js）。

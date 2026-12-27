@@ -3,8 +3,11 @@ import path from 'node:path';
 import { newId } from '../core/ids.js';
 import { atomicWriteFile, readJson, writeJson, ensureDir, removePath, exists } from '../core/atomic.js';
 import { AppError, ErrorCodes } from '../core/errors.js';
+import { extractPlainText } from '../creation/contentMarkdown.js';
 
 const BOOK_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
+const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const ASSET_EXT_RE = /^(png|jpg|jpeg|gif|webp)$/i;
 
 /**
  * 书籍数据仓库。
@@ -16,6 +19,8 @@ const BOOK_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
  *   extractions.json 分块抽取中间结果（调试/复用）
  *   report.md       可读报告
  *   vectors.json    该书例句向量清单（向量本体存 data/taste/examples.json）
+ *   assets/<file>   导入 EPUB 时解析出的原书插图（PNG/JPG/GIF/WEBP，按魔数校验、大小/数量限额）
+ *   assets.json     原书插图索引 {schemaVersion, assets:[{id,file,mime,size,originalName,caption}]}
  */
 export class BookStore {
   constructor({ booksDir, lock, logger }) {
@@ -61,14 +66,31 @@ export class BookStore {
     const ts = new Date().toISOString();
     const safeExt = /^[a-z0-9]{1,12}$/.test(input.extension || '') ? input.extension : 'bin';
     const sourceFile = `source.${safeExt}`;
-    const chapters = (input.chapters || []).map((ch, index) => ({
-      id: `c${String(index + 1).padStart(4, '0')}`,
-      index,
-      title: String(ch.title || `第 ${index + 1} 章`).trim() || `第 ${index + 1} 章`,
-      content: String(ch.content ?? '').replace(/\r\n?/g, '\n').trim(),
-      charCount: String(ch.content ?? '').replace(/\s+/g, '').length,
-    }));
+    const chapters = (input.chapters || []).map((ch, index) => {
+      const content = String(ch.content ?? '').replace(/\r\n?/g, '\n').trim();
+      return {
+        id: `c${String(index + 1).padStart(4, '0')}`,
+        index,
+        title: String(ch.title || `第 ${index + 1} 章`).trim() || `第 ${index + 1} 章`,
+        content,
+        // 字数不含插图标记/图注（extractPlainText 去掉图片标记行）
+        charCount: extractPlainText(content).replace(/\s+/g, '').length,
+      };
+    });
     const charCount = chapters.reduce((sum, ch) => sum + ch.charCount, 0);
+    // 原书插图（EPUB 内置图片解析结果）：{id, file, data, mime, ext, originalName, caption}
+    const assetsIn = Array.isArray(input.assets) ? input.assets : [];
+    const assets = [];
+    for (const a of assetsIn) {
+      if (!a || !Buffer.isBuffer(a.data) || a.data.length === 0) continue;
+      const assetId = String(a.id || '').trim();
+      const ext = String(a.ext || '').toLowerCase();
+      const file = String(a.file || '').trim();
+      if (!ASSET_ID_RE.test(assetId) || !ASSET_EXT_RE.test(ext)) continue;
+      if (!/^[A-Za-z0-9_.-]{3,90}$/.test(file) || file.includes('..') || file.includes('/') || file.includes('\\')) continue;
+      if (assets.some((x) => x.id === assetId)) continue;
+      assets.push({ id: assetId, file, mime: a.mime || null, ext: ext.toLowerCase(), size: a.data.length, originalName: String(a.originalName || '').slice(0, 120), caption: String(a.caption || '').slice(0, 120), data: a.data });
+    }
     const meta = {
       id,
       title: String(input.title || '未命名').trim() || '未命名',
@@ -82,6 +104,7 @@ export class BookStore {
       size: input.buffer.length,
       charCount,
       chapterCount: chapters.length,
+      imageCount: assets.length,
       encoding: input.encoding || null,
       warnings: Array.isArray(input.warnings) ? input.warnings : [],
       importedAt: ts,
@@ -94,8 +117,49 @@ export class BookStore {
     await ensureDir(dir);
     await atomicWriteFile(path.join(dir, sourceFile), input.buffer);
     await writeJson(path.join(dir, 'chapters.json'), chapters, { pretty: false });
+    if (assets.length > 0) {
+      const assetsDir = path.join(dir, 'assets');
+      await ensureDir(assetsDir);
+      for (const a of assets) {
+        await atomicWriteFile(path.join(assetsDir, a.file), a.data);
+        delete a.data;
+      }
+    }
+    await writeJson(path.join(dir, 'assets.json'), { schemaVersion: 1, assets: assets.map(({ ext, ...rest }) => ({ ...rest, mime: rest.mime || null })) });
     await writeJson(path.join(dir, 'meta.json'), meta);
     return meta;
+  }
+
+  /** 原书插图索引（无插图返回空数组）。 */
+  async getAssets(id) {
+    const idx = await readJson(path.join(this._dir(id), 'assets.json'), null);
+    return idx && Array.isArray(idx.assets) ? idx.assets : [];
+  }
+
+  /**
+   * 读取受控原书插图：只允许 assets.json 白名单内的 assetId 对应文件（assets/<file>，扩展名白名单）。
+   * @returns {Promise<null|{buffer:Buffer, mime:string, asset:object, fileName:string}>}
+   */
+  async readAsset(id, assetId) {
+    if (typeof assetId !== 'string' || !ASSET_ID_RE.test(assetId)) return null;
+    const assets = await this.getAssets(id);
+    const asset = assets.find((a) => a && a.id === assetId);
+    if (!asset || typeof asset.file !== 'string') return null;
+    const base = path.basename(asset.file);
+    if (base !== asset.file || !ASSET_EXT_RE.test(path.extname(base).slice(1))) return null;
+    const root = path.resolve(this._dir(id), 'assets');
+    const resolved = path.resolve(root, base);
+    if (!resolved.startsWith(root + path.sep)) return null;
+    try {
+      const st = await fsp.stat(resolved);
+      if (!st.isFile()) return null;
+      const buffer = await fsp.readFile(resolved);
+      const ext = path.extname(base).slice(1).toLowerCase();
+      const mime = asset.mime || (ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg');
+      return { buffer, mime, asset, fileName: base };
+    } catch {
+      return null;
+    }
   }
 
   /** 更新 meta 字段（浅合并 analysis 子对象），返回新 meta。 */

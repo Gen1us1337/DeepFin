@@ -34,3 +34,11 @@ registerProjectRoutes(router, services);
 // POST /api/v1/projects/:id/outline/generate → 202 { ok:true, data:{ taskId:'t_…', status:'queued', task:{…} } }
 ```
 测试：`tests/projects-api.test.mjs`（全部路由的正向/错误路径/导出头/媒体安全/互斥/Token）。
+
+---
+
+## 里程碑 4 增补
+- import `readRawBody`、`parseMultipart`；`GET /projects/:id/export` 支持 `format=txt|md|mdzip|epub`，按 `out.buffer/content` 输出，新增 `X-Export-Images`、`X-Export-Format`（Content-Type 用 `out.contentType`；mdzip 文件名 `.zip`）。
+- 新增 `GET /projects/:id/chapters/:cid/export`（仅 `format=txt`，否则 400；`chapter-<cid>.txt` + `filename*=UTF-8''第NNN章-标题.txt`；`X-Export-Chapters:1`、WordCount、Images、Format）。
+- 新增图片库路由：`GET /projects/:id/images` → `{items,total}`；`POST /projects/:id/images`（multipart `file`+`caption` 或 raw 图片字节；JSON/其他 → 415；201 `{image}`）；`PATCH /projects/:id/images/:imageId`（body 仅 `caption`）；`DELETE /projects/:id/images/:imageId`。请求体上限取 `security.maxImageBytes`。
+- 人物 image/generate、image/upload 路由把服务层返回的 `libraryImage` 原样带出；图片库/单章导出路由在 `assertNoActiveTask` 适用范围外（读/独立导出），不改变既有鉴权与 CSRF/同源头要求。

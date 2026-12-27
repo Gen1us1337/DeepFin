@@ -37,6 +37,7 @@ import { ChapterService } from './creation/chapterService.js';
 import { ConsistencyService } from './creation/consistencyService.js';
 import { ChatService } from './creation/chatService.js';
 import { CharacterService } from './creation/characterService.js';
+import { ProjectImageService } from './creation/projectImages.js';
 import { AutoWriteService } from './creation/autoWriteService.js';
 import { UpdateChecker, DEFAULT_RELEASES_URL } from './update/updateChecker.js';
 import { registerRoutes } from './api/routes.js';
@@ -71,7 +72,8 @@ function bearerToken(req) {
 function allowsQueryToken(pathname) {
   return pathname === '/api/v1/events'
     || /^\/api\/v1\/tasks\/[^/]+\/events$/.test(pathname)
-    || /^\/api\/v1\/projects\/[^/]+\/media\/[^/]+$/.test(pathname);
+    || /^\/api\/v1\/projects\/[^/]+\/media\/[^/]+$/.test(pathname)
+    || /^\/api\/v1\/books\/[^/]+\/assets\/[^/]+$/.test(pathname);
 }
 
 /**
@@ -152,13 +154,14 @@ export async function createApp(options = {}) {
   // ---------- 创作引擎（里程碑 2） ----------
   const projectStore = new ProjectStore({ projectsDir: dirs.projects, lock, logger, now });
   await projectStore.init();
-  const projectService = new ProjectService({ store: projectStore, globalTaste, bookStore, logger, now });
+  const imageLibrary = new ProjectImageService({ store: projectStore, settings, logger, now });
+  const projectService = new ProjectService({ store: projectStore, globalTaste, bookStore, logger, imageLibrary, now });
   const bibleService = new BibleService({ store: projectStore, llm, settings, lock, logger, now });
   const outlineService = new OutlineService({ store: projectStore, llm, settings, globalTaste, bookStore, bibleService, tasks, lock, logger, now });
-  const chapterService = new ChapterService({ store: projectStore, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger, now });
+  const chapterService = new ChapterService({ store: projectStore, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger, imageLibrary, now });
   const consistencyService = new ConsistencyService({ store: projectStore, llm, globalTaste, bookStore, logger, now });
   const chatService = new ChatService({ store: projectStore, llm, settings, globalTaste, bookStore, chapterService, personaService, outlineService, lock, logger, now });
-  const characterService = new CharacterService({ store: projectStore, llm, settings, image, lock, logger, now });
+  const characterService = new CharacterService({ store: projectStore, llm, settings, image, lock, logger, imageLibrary, now });
   const autoWriteService = new AutoWriteService({ store: projectStore, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, logger, now });
 
   // ---------- 自动更新检查（只检查，不下载/覆盖；可用环境变量关闭启动检查或改写地址） ----------
@@ -177,7 +180,7 @@ export async function createApp(options = {}) {
     llm, embedding, image,
     examplesStore, exampleSearch, globalTaste, analyzer, demo,
     personaStore, personaService,
-    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService,
+    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService, imageLibrary,
     updateChecker,
   };
 

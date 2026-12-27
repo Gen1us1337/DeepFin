@@ -1,4 +1,5 @@
 import { BM25Index } from '../retrieval/bm25.js';
+import { extractPlainText } from './contentMarkdown.js';
 
 /**
  * 创作上下文装配器：把「口味档案 / 故事圣经 / 前情滚动摘要 / 例句检索 / 同人原书素材」
@@ -222,7 +223,7 @@ export function buildRecap({ chapters = [], summary = null, currentIndex = 0, re
   if (currentIndex > 0) {
     const prev = byIndex.get(currentIndex - 1);
     if (prev?.content) {
-      const trimmed = String(prev.content).trim();
+      const trimmed = extractPlainText(prev.content);
       const tail = trimmed.length > previousEndingChars ? trimmed.slice(-previousEndingChars) : trimmed;
       parts.push(`【上一章结尾（第 ${currentIndex} 章 ${prev.title || ''}）】\n${tail}`);
     }
@@ -296,7 +297,7 @@ export function buildSourceRefsForOutline(sourceBook, { maxChars = 2600 } = {}) 
   lines.push('原书正文节选：');
   for (let i = 0; i < Math.min(chapters.length, 3); i++) {
     const c = chapters[i];
-    lines.push(`【第 ${c.index + 1} 章 ${c.title}】${clip(strip(c.content, 100000), 520)}`);
+    lines.push(`【第 ${c.index + 1} 章 ${c.title}】${clip(strip(extractPlainText(c.content), 100000), 520)}`);
   }
   return clip(lines.join('\n'), maxChars);
 }
@@ -305,7 +306,7 @@ export function buildSourceRefsForOutline(sourceBook, { maxChars = 2600 } = {}) 
 function splitPassages(chapters, { targetChars = 420, maxPassages = 600 } = {}) {
   const out = [];
   for (const ch of chapters) {
-    const paras = String(ch.content || '').split(/\n+/).map((p) => p.trim()).filter(Boolean);
+    const paras = extractPlainText(ch.content).split(/\n+/).map((p) => p.trim()).filter(Boolean);
     let buf = '';
     const flush = () => {
       if (buf.trim()) out.push({ chapterIndex: ch.index, chapterTitle: ch.title, text: buf.trim() });

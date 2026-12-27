@@ -3,6 +3,13 @@ import { readZipEntries, ZipError } from '../core/zip.js';
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { findElements, parseAttrs, textContent } from './xml.js';
 import { htmlToText, extractHtmlTitle } from './html.js';
+import { sniffImageMime } from '../models/image.js';
+import { sanitizeImageCaption, formatImageMarker } from '../creation/contentMarkdown.js';
+
+const MAX_ASSETS = 200;
+const MAX_ASSET_BYTES = 5 * 1024 * 1024;
+const MAX_ASSET_TOTAL = 30 * 1024 * 1024;
+const ASSET_MIME_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 
 function posixDir(p) {
   const idx = p.lastIndexOf('/');
@@ -48,7 +55,8 @@ function cleanMetaTitle(raw) {
  * 解析 EPUB（ZIP + container.xml + OPF + spine + nav/NCX）。容错：缺 nav 用 NCX，缺 NCX 用正文标题。
  * @param {Buffer} buffer
  * @param {{filename?: string, logger?: object}} [ctx]
- * @returns {{title?: string, author?: string, chapters: Array<{title:string, content:string}>, encoding: string, warnings: string[]}}
+ * @returns {{title?: string, author?: string, chapters: Array<{title:string, content:string}>, assets: Array<{id:string,file:string,ext:string,mime:string,data:Buffer,originalName:string,caption:string}>, encoding: string, warnings: string[]}}
+ *   chapters[].content 中插图以独占一行的 `![图注](asset:<assetId>){width=medium}` 保留；assets 由 BookStore 保存到书籍 assets/ 目录。
  */
 export function parseEpub(buffer, ctx = {}) {
   const warnings = [];
@@ -179,6 +187,87 @@ export function parseEpub(buffer, ctx = {}) {
   }
   if (tocTitles.size === 0) warnings.push('未找到可用目录（nav/NCX），章节标题取自正文或自动编号');
 
+  // 5.5) 原书插图：在正文中按位置保留 `![图注](asset:<id>){width=medium}`，图片字节进 assets 由 BookStore 落盘
+  const assets = [];
+  const assetByPath = new Map();
+  let assetBytes = 0;
+  let assetWarned = false;
+  const warnAsset = (msg) => { if (!assetWarned) { warnings.push(msg); assetWarned = true; } };
+
+  function registerAsset(zipPath, alt = '') {
+    const caption = sanitizeImageCaption(alt);
+    if (assetByPath.has(zipPath)) {
+      const existing = assetByPath.get(zipPath);
+      if (!existing.caption && caption) existing.caption = caption;
+      return existing;
+    }
+    const data = getFile(zipPath);
+    if (!data || data.length === 0) return null;
+    if (assets.length >= MAX_ASSETS) { warnAsset(`原书插图数量超过上限（${MAX_ASSETS} 张），多余插图已跳过`); return null; }
+    if (data.length > MAX_ASSET_BYTES) { warnAsset(`有原书插图超过单张上限（${Math.round(MAX_ASSET_BYTES / 1024 / 1024)}MB），已跳过`); return null; }
+    if (assetBytes + data.length > MAX_ASSET_TOTAL) { warnAsset('原书插图总体积超过上限，多余插图已跳过'); return null; }
+    const mime = sniffImageMime(data);
+    const ext = mime ? ASSET_MIME_EXT[mime] : null;
+    if (!ext) { warnAsset('部分原书插图不是受支持的 PNG/JPG/GIF/WEBP（SVG 出于安全考虑不导入），已跳过'); return null; }
+    const id = `a${String(assets.length + 1).padStart(4, '0')}`;
+    const asset = { id, file: `${id}.${ext}`, ext, mime, data, originalName: zipPath.slice(0, 160), caption };
+    assets.push(asset);
+    assetByPath.set(zipPath, asset);
+    assetBytes += data.length;
+    return asset;
+  }
+
+  /**
+   * 把章节 XHTML 中的 <img> 与 <svg><image> 替换为占位 token，转为纯文本后再还原为插图标记行。
+   * 外链/远程图片与不支持的图片类型会被跳过；同一张图片在多个章节引用时复用同一 assetId。
+   */
+  function htmlToTextWithAssets(html, chapterPath) {
+    const baseDir = posixDir(chapterPath);
+    let s = String(html ?? '');
+    const tokens = [];
+    // svg 包装的图片（<svg><image xlink:href="..."/></svg>）：整个 svg 换为占位 token（避免被 htmlToText 当普通 svg 整段移除）
+    s = s.replace(/<svg\b[\s\S]*?<\/svg\s*>/gi, (block) => {
+      const out = [];
+      const re = /<(?:[A-Za-z_][\w.-]*:)?image\b([^>]*?)\/?>/gi;
+      let m;
+      while ((m = re.exec(block))) {
+        const attrs = parseAttrs(m[1]);
+        const href = attrs['xlink:href'] || attrs.href || attrs['xl:href'] || '';
+        const alt = attrs.alt || attrs['aria-label'] || '';
+        const token = `@@EPUBIMG${tokens.length}@@`;
+        tokens.push({ href, alt });
+        out.push(`\n${token}\n`);
+      }
+      return out.join('');
+    });
+    // 普通 <img>
+    s = s.replace(/<img\b([^>]*?)\/?>/gi, (_all, attrsRaw) => {
+      const attrs = parseAttrs(attrsRaw);
+      const src = attrs.src || attrs['data-src'] || '';
+      const alt = attrs.alt || attrs.title || '';
+      const token = `@@EPUBIMG${tokens.length}@@`;
+      tokens.push({ href: src, alt });
+      return `\n${token}\n`;
+    });
+    let text = htmlToText(s);
+    if (tokens.length > 0) {
+      text = text.split(/(@@EPUBIMG\d+@@)/g).map((part) => {
+        const m = /^@@EPUBIMG(\d+)@@$/.exec(part);
+        if (!m) return part;
+        const t = tokens[Number(m[1])];
+        if (!t || !t.href || /^(data:|https?:|mailto:|javascript:)/i.test(String(t.href).trim())) return '';
+        let href = String(t.href).trim();
+        try { href = decodeURIComponent(href); } catch { /* keep */ }
+        const zipPath = resolveHref(baseDir, href);
+        if (!zipPath) return '';
+        const asset = registerAsset(zipPath, t.alt);
+        if (!asset) return '';
+        return `\n\n${formatImageMarker({ caption: asset.caption, scheme: 'asset', id: asset.id, width: 'medium' })}\n\n`;
+      }).join('');
+    }
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   // 6) 读取 spine 正文
   const chapters = [];
   let skipped = 0;
@@ -194,7 +283,7 @@ export function parseEpub(buffer, ctx = {}) {
     const buf = getFile(filePath);
     if (!buf) { skipped++; continue; }
     const html = decodeXmlBuffer(buf);
-    const content = htmlToText(html);
+    const content = htmlToTextWithAssets(html, filePath);
     if (!content) continue;
     const chapterTitle = tocTitles.get(filePath) || extractHtmlTitle(html) || `第 ${chapters.length + 1} 章`;
     chapters.push({ title: chapterTitle, content });
@@ -209,6 +298,7 @@ export function parseEpub(buffer, ctx = {}) {
     title: title || filenameTitle,
     author: author || '',
     chapters,
+    assets,
     encoding: 'utf-8',
     warnings,
   };

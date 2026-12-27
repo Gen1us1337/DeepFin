@@ -33,3 +33,10 @@ await store.appendVersion(pid, cid, version);
 store.resolveImagePath(pid, '../project.json'); // null
 ```
 测试：`tests/creation.test.mjs`（初始文件、媒体白名单、越界、版本上限 200、删除）；其余经 API 测试间接覆盖。
+
+---
+
+## 里程碑 4 增补
+- `createProject` 初始化 `images.json`（`{ schemaVersion:1, images:[] }`）与（按需创建的）`images/` 目录。
+- 新增 `getImageIndex(id) -> {schemaVersion, images}`（不存在时返回空索引并确保文件）、`mutateImageIndex(id, mutator)`（作品锁内读-改-原子写 `images.json`）、`deleteImageFile(id, fileName)`（只删 `images/` 内白名单文件，防路径穿越）。
+- 作品删除时随作品目录一并移除图片库；`getChapters`/`getChapter` 等既有读写不变。

@@ -37,3 +37,10 @@ await copyWithToast(q.text, '原文例句已复制');
 - 取消分析：后端立即置 `cancelled` 并 abort；页面展示 `outcome-card` 可重新分析；未完成不落档案（后端保证）。
 - 无 LLM Key 时 `MODEL_NOT_CONFIGURED` → 显示引导去设置（或直接展示后端错误信息 + 打开设置按钮）。
 - 页面里所有来自档案的文本均 `esc()` 渲染；证据引文默认折叠，避免长报告撑爆版面。
+
+---
+
+## 里程碑 4 增补
+- import `renderBookChapterHtml`（`../content.js`）：章节试读 `previews[index]` 改为保存完整 `content`；展开时用 `renderBookChapterHtml(content, { esc, assetUrl: aid => api.withToken('/api/v1/books/'+id+'/assets/'+aid), maxChars:900 })` 渲染（原书 `asset:` 插图显示为 `.ce-figure img` + 图注，纯文本超 900 字截断并显示「仅预览前段」）。
+- 书信息头 `.bh-meta` 在 `Number(b.imageCount)>0` 时追加「N 张原书插图（仅预览/阅读显示，口味分析只用文字）」。
+- 试读字数仍用后端 `charCount`（纯文本口径）；分析/档案/编辑逻辑未改。

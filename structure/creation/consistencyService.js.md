@@ -29,3 +29,8 @@ if (!r.ok) console.log(r.issues.filter(i => i.severity !== '建议'));
 
 ## 里程碑 2 真实冒烟修复
 - `chatJson` 传 `thinking: false`（关闭思考型模型的 reasoning）并保留 maxTokens 8192：避免 06 自检的 reasoning 耗尽预算导致 content 为空（曾真实复现 502；关闭后稳定返回 JSON、耗时大幅下降）。
+
+---
+
+## 里程碑 4 增补
+- 自检提示词、字数统计、引文校验统一使用 `extractPlainText(chapter.content)`（去插图标记/图注）生成 `chapterPlain`，避免把 `![...](img:...)` 标记发给模型或作为引文证据；章节正文落盘内容不被修改。

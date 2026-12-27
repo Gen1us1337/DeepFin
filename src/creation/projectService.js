@@ -1,5 +1,8 @@
+import fsp from 'node:fs/promises';
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { newId } from '../core/ids.js';
+import { EXPORT_FORMATS, buildBookTxt, buildBookMarkdown, buildMarkdownZip, buildEpub, writtenChapters } from './exporter.js';
+import { extractImageRefs } from './contentMarkdown.js';
 
 const WRITING_MODES = ['original', 'fanfic'];
 const PACINGS = ['collab', 'auto'];
@@ -77,11 +80,12 @@ export class ProjectService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ store, globalTaste, bookStore, logger, now = () => new Date() }) {
+  constructor({ store, globalTaste, bookStore, logger, imageLibrary = null, now = () => new Date() }) {
     this.store = store;
     this.globalTaste = globalTaste;
     this.bookStore = bookStore;
     this.logger = logger;
+    this.imageLibrary = imageLibrary;
     this.now = now;
   }
 
@@ -251,60 +255,42 @@ export class ProjectService {
    * @param {'txt'|'md'} format
    * @returns {Promise<{filename:string, content:string, contentType:string, chapters:number, wordCount:number}>}
    */
+  /**
+   * 导出全书（确定性代码，不调用 AI）：txt / md / mdzip（.md + images/ 的 ZIP）/ epub（EPUB 3）。
+   * 只导出已写章节；TXT 中插图位置输出「[插图：图注]」占位；MD/EPUB 按项目图片库解析图片。
+   * 返回 { filename, content? | buffer?, contentType, chapters, wordCount, imageCount }。
+   */
   async exportProject(id, format = 'txt') {
-    if (!['txt', 'md'].includes(format)) throw vErr('format', 'format 只能是 txt 或 md');
+    format = String(format || 'txt').toLowerCase();
+    if (!EXPORT_FORMATS.includes(format)) throw vErr('format', 'format 只能是 txt / md / mdzip / epub');
     const project = await this.store.getProject(id);
     const chapters = await this.store.getChapters(id);
     const outline = await this.store.getOutline(id).catch(() => null);
-    const written = new Map(chapters.filter((c) => c.content && c.content.trim()).map((c) => [c.id, c]));
-    const content = [];
-    if (format === 'md') {
-      content.push(`# 《${project.title}》`, '');
-      if (outline?.volumes?.length) {
-        for (const vol of outline.volumes) {
-          const chs = (vol.chapters || []).filter((c) => written.has(c.id));
-          if (chs.length === 0) continue;
-          content.push(`## ${vol.title || '正文'}`, '');
-          for (const ch of chs) {
-            const full = written.get(ch.id);
-            content.push(`### 第 ${ch.index + 1} 章 ${ch.title}`, '', full.content.trim(), '');
-          }
-        }
-      } else {
-        for (const ch of chapters) {
-          if (!written.has(ch.id)) continue;
-          content.push(`## 第 ${ch.index + 1} 章 ${ch.title}`, '', ch.content.trim(), '');
-        }
-      }
-    } else {
-      content.push(`《${project.title}》`, '');
-      if (outline?.volumes?.length) {
-        for (const vol of outline.volumes) {
-          const chs = (vol.chapters || []).filter((c) => written.has(c.id));
-          if (chs.length === 0) continue;
-          content.push(vol.title || '正文', '');
-          for (const ch of chs) {
-            const full = written.get(ch.id);
-            content.push(`第 ${ch.index + 1} 章 ${ch.title}`, '', full.content.trim(), '');
-          }
-        }
-      } else {
-        for (const ch of chapters) {
-          if (!written.has(ch.id)) continue;
-          content.push(`第 ${ch.index + 1} 章 ${ch.title}`, '', ch.content.trim(), '');
-        }
+    if (format === 'txt') return buildBookTxt({ project, outline, chapters });
+
+    // 解析图片库（md / mdzip / epub 需要）
+    const imagesById = new Map();
+    if (this.imageLibrary) {
+      try { for (const img of (await this.imageLibrary.list(id)).items) imagesById.set(img.id, img); } catch { /* 图片库读取失败时按无图处理 */ }
+    }
+    if (format === 'md') return buildBookMarkdown({ project, outline, chapters, imagesById });
+
+    const imageBuffers = new Map();
+    const written = writtenChapters(chapters);
+    if (written.length === 0) throw vErr('format', '还没有已写章节，无法导出该格式（请先生成或保存至少一章正文）');
+    const wantedFiles = new Set();
+    for (const ch of written) {
+      for (const m of extractImageRefs(ch.content || '')) {
+        const img = m.scheme === 'img' ? imagesById.get(m.id) : null;
+        if (img && img.file) wantedFiles.add(img.file);
       }
     }
-    const text = content.join('\n').replace(/\n{4,}/g, '\n\n\n').trimEnd() + '\n';
-    const safeTitle = String(project.title).replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim().slice(0, 60) || '作品';
-    const filename = `${safeTitle}.${format}`;
-    const wordCount = chapters.reduce((n, c) => n + (c.wordCount || 0), 0);
-    return {
-      filename,
-      content: text,
-      contentType: format === 'md' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
-      chapters: written.size,
-      wordCount,
-    };
+    for (const file of wantedFiles) {
+      const resolved = this.store.resolveImagePath(id, file);
+      if (!resolved) continue;
+      try { imageBuffers.set(file, await fsp.readFile(resolved)); } catch { /* 文件缺失：导出时跳过该图（MD 指向不存在文件/EPUB 退化为占位文本） */ }
+    }
+    if (format === 'mdzip') return buildMarkdownZip({ project, outline, chapters, imagesById, imageBuffers });
+    return buildEpub({ project, outline, chapters, imagesById, imageBuffers, now: this.now() });
   }
 }

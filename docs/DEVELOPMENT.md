@@ -1,4 +1,4 @@
-﻿# 开发规范（docs/DEVELOPMENT.md）
+# 开发规范（docs/DEVELOPMENT.md）
 
 本文件约束知鱼 DeepFin 仓库内的所有代码、测试、示例与文档改动。里程碑 1 的基线资料为：已确认方案确认单、`design/ui-prototype.html`（E 亮色 / F 暗色双主题）、`research/prompts/01~09*.md` 提示词草案。`design/` 与 `research/` 是只读资料，除资料作者外不要修改其内容。
 
@@ -191,3 +191,34 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 - 真实 API 冒烟（`smoke:real` / `smoke:creative`）会花钱：仅按需运行并如实记录调用次数/成本；UI/桌面自测全部走本机 mock 上游，禁止把 `.env.local` 密钥带入测试进程输出。
 - 提交前：`git status` 不得出现 `.env.local`、`data/`、`dist/`、`node_modules/`、`tests/.tmp/`、`.deepfin-userdata/`、`.deepfin-runtime/`；不添加远端、不推送。
 - 本轮（里程碑 3）结果：`npm test` 83/83，`smoke:ui` 22/22（50.0s，16 张截图），`smoke:desktop` 6/6（32.4s，2 张截图）；真实 API 调用 0 次。
+
+---
+
+## 14. 里程碑 4 开发补充（创作台 / 章节插图 / 导出增强 / EPUB 插图导入）
+
+### 14.1 新增约定（改代码前先看）
+- **插图标记**：`![图注](img:<imageId>){width=small|medium|large}` 独占行；图注 ≤120 字、去方括号/换行；`width` 仅 small/medium/large。参考书原图用 `asset:<assetId>`。服务端唯一清理入口 `normalizeContentWithImages`（白名单 `validImageIds` + `keepSchemes:['img']`）；**不要在别处手写正则处理标记**，统一 import `src/creation/contentMarkdown.js`。
+- **字数口径**：`countContentWords`/`extractPlainText`（纯文本去空白字符数，插图与图注不计，中文按字）；新增任何统计/摘要/提示词必须用 `extractPlainText`，不得把 `img:`/`asset:` 标记或图注发给模型（`tests/studio.test.mjs` 有静态断言）。
+- **图片库**：项目图片统一进 `images.json` + `images/`（`ProjectImageService`）；人物形象图通过 `registerCharacterImage` 登记；上传校验只接受 PNG/JPG/WEBP 魔数、≤ `security.maxImageBytes`；不要绕过服务直接写 `images.json`。章节保存/读取/版本/导出均应通过 `validIds` 校验。
+- **导出不调 AI**：`exporter.js` 只做确定性字符串/ZIP 组装；`ProjectService.exportProject` 只读数据与图片 Buffer；新增导出格式时写成纯函数并补结构断言测试（mimetype 首条未压缩、XML 转义、缺失图退化、无图/无章节边界）。单章导出目前只允许 `format=txt`。
+- **EPUB 导入图片**：只导光栅图；SVG、外链、data: 跳过并 warning；资产文件名由服务端生成（`aNNNN.ext`），读取必须走 `bookStore.readAsset` 白名单；前端渲染用 `renderBookChapterHtml`，不要直接 innerHTML 拼接后端正文。
+- **数据文件**：新增 `data/projects/<id>/images.json`、`images/`；新增 `data/books/<id>/assets.json`、`assets/`；书籍 `meta` 增量字段 `imageCount/assetCount`。旧数据兼容由懒登记完成（不改写旧人物 JSON）。
+
+### 14.2 测试与 mock
+- `tests/studio.test.mjs`（4 用例，`npm test` 总 87）：纯函数、图片库+章节、导出四格式、含图 EPUB 导入。
+- `tests/ui/real-ui.mjs`（29 步，约 80s，25 张截图）：mock 上游新增 `slowAuto`（对 05 系统提示「你是一位小说写手」延迟 650ms，用于在 UI 上真实点击暂停/继续/取消全自动连写）；`state.consistencyMode='needs'` 触发「需改」自检面板；图文编辑用 `build/icon.png` 作为上传图（避免 1×1 透明图看不见）。E2E 断言：插图不计字数、版本恢复、并行对比、导出响应头 `X-Export-Chapters=5`、EPUB 条目、书页原书插图 `naturalWidth>0`。
+- 注意 `openModal` 返回 state 对象（不是 Promise）：带结果关闭用 `closeModal(result)`，并在 `onClose(result)` 中读取（章节生成弹窗即此模式）。E2E 里修改输入框用原生 value setter + `input` 事件（页面用事件委托读取 `dataset` + 值）。
+- 章节目录接口不返回正文：UI 判断待写/已写完必须用摘要字段 `hasContent`（`work.js` 的 `autoBannerHtml` 已修正；此前用 `content` 导致「还有 5 章未写」误报）。
+- 故事圣经草稿字段映射：`data-bible-kind="character"` → `draft.characters`（复数）；timeline/foreshadowing 同名。`save-bible`/`update-bible` 必须同时在 onClick 分派里接线。
+
+### 14.3 交付/重新打包检查清单（里程碑 4 已执行）
+1. `npm.cmd test` → 87/87 通过。
+2. `node tests/ui/real-ui.mjs` → 29/29、约 80s、25 张截图；`tests/smoke/last-ui-result.json`；检查 `light/dark-studio-{chat,read,edit,character,export}.png`。
+3. 清理代理与 `ELECTRON_RUN_AS_NODE`，带镜像变量 `npm.cmd run build:win`；记录 `dist/` 三个 exe 的路径/字节/时间。
+4. `node tests/ui/desktop-smoke.mjs` → 7 步（新增桌面窗口内通过 UI 新建作品进入创作台；`docs/screenshots/desktop-exe-studio.png`）。
+5. 文档：`docs/API.md §14`、`docs/ARCHITECTURE.md §18`、`docs/FRONTEND.md §9`、`docs/DESKTOP.md §8`、README（含使用须知）；`structure/` 新增 7 份 + 「里程碑 4 增补」20 份 + `structures.md` 更新。
+6. 截图仅保留 25 张浏览器截图 + 3 张桌面截图（删除 `dark-work-placeholder.png` 等旧产物）；`git status` 核对 `.env.local`、`data/`、`dist/`、`node_modules/`、`tests/.tmp/`、`.deepfin-*`、`tests/smoke/last-*` 未入库；密钥扫描；本地 commit（不推远端）。
+
+### 14.4 本轮结果（2026-12-27）
+- `npm test` 87/87；`real-ui.mjs` 29/29（94.4s，25 张截图，JS/CSP/console.error 均为 0）；`desktop-smoke.mjs` 7/7（结果与耗时见 `docs/DESKTOP.md`）；真实 DeepSeek/硅基流动调用 **0 次**（本轮预算 0，全部 mock 上游）。
+- 已知未完成：画图工坊（下一轮紧接着做；本轮的图片库字段 `style/prompt/model` 已预留）、真实 API 冒烟、NSIS 安装向导自动化安装验证、独立 epubcheck。

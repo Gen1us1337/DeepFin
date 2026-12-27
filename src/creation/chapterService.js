@@ -7,6 +7,10 @@ import {
   normalizeChapterContent, countWords, toText,
 } from './validate.js';
 import {
+  extractPlainText, normalizeContentWithImages, countContentWords, explodeInlineImageMarkers, preserveImagesAfterEdit, hasRenderableContent,
+} from './contentMarkdown.js';
+import { buildChapterTxt } from './exporter.js';
+import {
   buildTasteProfileText, projectUsesSampleTaste, buildRecap, formatStoryBibleText, buildOnstageCharactersText,
   buildRelevantForeshadowingText, buildWorldRulesText, retrieveExamples, formatExamplesForPrompt,
   loadSourceBook, buildFanficChapterSourceRefs, chapterBriefText,
@@ -50,7 +54,7 @@ export class ChapterService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ store, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger, now = () => new Date() }) {
+  constructor({ store, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger, imageLibrary = null, now = () => new Date() }) {
     this.store = store;
     this.llm = llm;
     this.settings = settings;
@@ -60,7 +64,19 @@ export class ChapterService {
     this.outlineService = outlineService;
     this.lock = lock;
     this.logger = logger;
+    this.imageLibrary = imageLibrary;
     this.now = now;
+  }
+
+  /**
+   * 按当前项目图片库清理正文里的插图标记：img: 必须属于本项目图库（不在的清理掉）；
+   * 项目正文不接受 asset:（原书插图仅用于参考书章节）。未注入 imageLibrary 时只做格式规范化。
+   * @returns {Promise<{content:string, removed:number}>}
+   */
+  async _sanitizeContent(projectId, content) {
+    let validImageIds = null;
+    if (this.imageLibrary) { try { validImageIds = await this.imageLibrary.validIds(projectId); } catch { validImageIds = new Set(); } }
+    return normalizeContentWithImages(content, { validImageIds, keepSchemes: ['img'] });
   }
 
   /** 自动连写进行中时，手动改正文/大纲的操作应被拒绝（409 AUTO_WRITE_IN_PROGRESS）。 */
@@ -86,13 +102,20 @@ export class ChapterService {
   }
 
   async getChapter(projectId, chapterId) {
-    return this.store.getChapter(projectId, chapterId);
+    const chapter = await this.store.getChapter(projectId, chapterId);
+    // 读取时清理已删除/失效的图片标记（不写盘；下次保存会持久化清理）
+    const { content } = await this._sanitizeContent(projectId, chapter.content || '');
+    if (content !== (chapter.content || '')) return { ...chapter, content, wordCount: countContentWords(content) };
+    return chapter;
   }
 
   /** 准备 05/08 所需上下文（口味档案、圣经、前情、例句、同人原书素材）。 */
   async _buildContexts(project, chapter, chapters, bible, summary, userRequest, { forEdit = false } = {}) {
+    // 发往 LLM 的正文一律为纯文本（去掉插图标记行；图注不计字数、不参与写作/检索提示词）
+    const plainChapters = (chapters || []).map((c) => ({ ...c, content: extractPlainText(c.content || '') }));
+    const plainChapter = { ...chapter, content: extractPlainText(chapter.content || '') };
     const taste = await buildTasteProfileText({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
-    const recap = buildRecap({ chapters, summary, currentIndex: chapter.index });
+    const recap = buildRecap({ chapters: plainChapters, summary, currentIndex: plainChapter.index });
     const bibleText = formatStoryBibleText(bible, { maxChars: 5600 });
     const query = `${chapter.title} ${chapter.goal || ''} ${chapter.keyEvent || ''} ${userRequest || ''}`.trim();
     const includeSample = await projectUsesSampleTaste({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
@@ -155,7 +178,9 @@ export class ChapterService {
   /** 08：续写 / 重写 / 扩写 / 润色（内部方法，不落盘）。 */
   async _editText({ project, chapter, chapters, bible, summary, operation, instructions, signal }) {
     const operationLabel = OPERATION_LABELS[operation];
-    const oldContent = String(chapter.content || '').trim();
+    const oldRaw = String(chapter.content || '').trim();
+    // 发往模型的是纯文本（不含插图标记）；续写保留原正文（含图），其余操作完成后把原插图标记保留在结果末尾
+    const oldContent = extractPlainText(oldRaw);
     if (!oldContent) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, `该章节还没有正文，无法「${operationLabel}」；请先生成章节`, { status: 400, details: { field: 'chapterId' } });
     }
@@ -200,13 +225,15 @@ export class ChapterService {
     if (operation === 'continue') {
       const part = stripHeadingOnly(res.content, '');
       if (!part) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回续写内容', { status: 502 });
-      // 模型偶尔会重复整段前文：去掉与前文末尾完全重合的开头（简单防重）
-      content = `${oldContent}\n\n${part}`.trim();
+      // 模型偶尔会重复整段前文：去掉与前文末尾完全重合的开头（简单防重）；旧正文（含插图标记）原样保留在前
+      content = `${oldRaw}\n\n${extractPlainText(part)}`.trim();
     } else {
       content = stripHeadingOnly(res.content, chapter.title);
       if (!content) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回编辑后的正文', { status: 502 });
+      // 保留原章节的插图标记（重新附在结果末尾；可在章节编辑模式里移动位置/删除）
+      content = preserveImagesAfterEdit(content, oldRaw);
       const oldCount = countWords(oldContent);
-      const newCount = countWords(content);
+      const newCount = countWords(extractPlainText(content));
       if (operation === 'polish' && oldCount > 0 && newCount > oldCount * 1.35) {
         warnings.push(`润色结果字数（${newCount}）明显高于原文（${oldCount}），模型可能加入了新内容，请查看版本对比`);
       }
@@ -225,7 +252,11 @@ export class ChapterService {
    */
   async _commit({ project, chapterId, content, action, instructions, model, versionMeta = {} }) {
     const nowIso = this.now().toISOString();
-    const wordCount = countWords(content);
+    // 服务端统一清理插图标记：只保留属于本项目图片库的 img: 引用（失效的移除）
+    const sanitized = await this._sanitizeContent(project.id, content);
+    content = sanitized.content;
+    if (!content.trim()) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '章节内容为空（或清理无效插图后为空）', { status: 502 });
+    const wordCount = countContentWords(content);
     const versions = await this.store.getVersions(project.id, chapterId);
     const last = versions[versions.length - 1];
     const version = {
@@ -339,20 +370,27 @@ export class ChapterService {
         if (!t || t.length > 120) throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节标题不能为空且不超过 120 字', { status: 400, details: { field: 'title' } });
         if (t !== chapter.title) { next.title = t; titleChanged = true; }
       }
+      // 先算出“清理后的内容”（若本次提交正文）
+      let incomingContent = null;
+      if (patch.content !== undefined) {
+        if (typeof patch.content !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'content 必须是字符串', { status: 400, details: { field: 'content' } });
+        const exploded = explodeInlineImageMarkers(patch.content);
+        incomingContent = (await this._sanitizeContent(projectId, exploded)).content;
+        if (!incomingContent) throw new AppError(ErrorCodes.VALIDATION_ERROR, '保存的正文不能为空（无效的插图标记会被清理）', { status: 400, details: { field: 'content' } });
+      }
       if (patch.status !== undefined) {
         if (!['pending', 'draft', 'done'].includes(patch.status)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'status 只能是 pending / draft / done', { status: 400, details: { field: 'status' } });
-        if (patch.status === 'pending' && (patch.content !== undefined ? patch.content : chapter.content).trim()) {
+        const effectiveContent = patch.content !== undefined ? incomingContent : chapter.content;
+        if (patch.status === 'pending' && hasRenderableContent(effectiveContent)) {
           throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节已有正文，不能把状态改回 pending', { status: 400, details: { field: 'status' } });
         }
         next.status = patch.status;
       }
       if (patch.content !== undefined) {
-        if (typeof patch.content !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'content 必须是字符串', { status: 400, details: { field: 'content' } });
-        const cleaned = patch.content.replace(/\r\n?/g, '\n').trim();
-        if (!cleaned) throw new AppError(ErrorCodes.VALIDATION_ERROR, '保存的正文不能为空', { status: 400, details: { field: 'content' } });
+        const cleaned = incomingContent;
         if (cleaned !== chapter.content) {
           newContent = cleaned;
-          const wordCount = countWords(cleaned);
+          const wordCount = countContentWords(cleaned);
           version = {
             versionId: newId('v', 4), chapterId, createdAt: nowIso, action: 'save', instructions: '手动保存',
             content: cleaned, wordCount, model: null, parentVersionId: chapter.currentVersionId || null,
@@ -387,6 +425,19 @@ export class ChapterService {
     });
   }
 
+  /**
+   * 单章 TXT 导出（确定性代码，不调用 AI）：文件名为 `第003章-标题.txt`；插图位置输出「[插图：图注]」占位。
+   * 返回 { filename, content, contentType, wordCount, imageCount, chapters:1 }。
+   */
+  async exportChapter(projectId, chapterId) {
+    const project = await this.store.getProject(projectId);
+    const chapter = await this.getChapter(projectId, chapterId); // 读取时已清理失效图片标记
+    if (!hasRenderableContent(chapter.content || '')) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节尚无正文，无法导出', { status: 400, details: { field: 'chapterId' } });
+    }
+    return buildChapterTxt({ project, chapter });
+  }
+
   /** 版本列表（元数据 + 80 字预览；标出 isCurrent）。 */
   async listVersions(projectId, chapterId) {
     const chapter = await this.store.getChapter(projectId, chapterId);
@@ -398,7 +449,9 @@ export class ChapterService {
       items: list.map((v) => ({
         versionId: v.versionId, chapterId: v.chapterId, createdAt: v.createdAt, action: v.action, instructions: v.instructions || '',
         wordCount: v.wordCount, model: v.model || null, parentVersionId: v.parentVersionId || null,
-        isCurrent: v.versionId === chapter.currentVersionId, preview: String(v.content || '').replace(/\s+/g, ' ').slice(0, 80),
+        isCurrent: v.versionId === chapter.currentVersionId,
+        preview: extractPlainText(v.content || '').replace(/\s+/g, ' ').slice(0, 80),
+        imageCount: (String(v.content || '').match(/^\s*!\[[^\]\r\n]*\]\(img:[A-Za-z0-9_-]+\)/gm) || []).length,
       })),
     };
   }
@@ -416,8 +469,10 @@ export class ChapterService {
       const project = await this.store.getProject(projectId);
       const chapter = await this.store.getChapter(projectId, chapterId);
       const target = await this.store.getVersion(projectId, chapterId, versionId);
-      const content = normalizeChapterContent(target.content, { title: chapter.title }) || String(target.content || '').trim();
-      if (!content) throw new AppError(ErrorCodes.VALIDATION_ERROR, '目标版本内容为空，无法恢复', { status: 400 });
+      const rawTarget = String(target.content || '');
+      const base = normalizeChapterContent(rawTarget, { title: chapter.title }) || rawTarget.trim();
+      const { content } = await this._sanitizeContent(projectId, base);
+      if (!content || !hasRenderableContent(content)) throw new AppError(ErrorCodes.VALIDATION_ERROR, '目标版本内容为空（或只包含已失效的插图），无法恢复', { status: 400, details: { field: 'versionId' } });
       const committed = await this._commit({
         project, chapterId, content, action: 'restore',
         instructions: `恢复自版本 ${versionId}（原操作：${target.action || '未知'}）`,

@@ -1,5 +1,6 @@
 import { AppError, ErrorCodes } from '../core/errors.js';
-import { readJsonBody, sendOk, parseBool, parseIntParam } from '../core/http.js';
+import { readJsonBody, readRawBody, sendOk, parseBool, parseIntParam } from '../core/http.js';
+import { parseMultipart } from '../core/multipart.js';
 
 const JSON_LIMIT = 128 * 1024;
 
@@ -75,19 +76,23 @@ export function registerProjectRoutes(router, services) {
     sendOk(res, result);
   });
 
+  // 全书导出：txt / md / mdzip（Markdown + images/ 的 ZIP）/ epub（EPUB 3）；全部确定性代码生成，不调用 AI
   router.get('/api/v1/projects/:id/export', async ({ res, params, query }) => {
     const format = (queryStr(query, 'format') || 'txt').toLowerCase();
     const out = await services.projectService.exportProject(params.id, format);
-    const buf = Buffer.from(out.content, 'utf8');
-    const asciiName = `project-${params.id}.${format}`;
+    const buf = Buffer.isBuffer(out.buffer) ? out.buffer : Buffer.from(String(out.content ?? ''), 'utf8');
+    const ext = format === 'mdzip' ? 'zip' : format;
+    const asciiName = `project-${params.id}.${ext}`;
     const encoded = encodeURIComponent(out.filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     res.writeHead(200, {
       'Content-Type': out.contentType,
       'Content-Length': buf.length,
       'Cache-Control': 'no-store',
       'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encoded}`,
-      'X-Export-Chapters': String(out.chapters),
-      'X-Export-WordCount': String(out.wordCount),
+      'X-Export-Chapters': String(out.chapters ?? 0),
+      'X-Export-WordCount': String(out.wordCount ?? 0),
+      'X-Export-Images': String(out.imageCount ?? 0),
+      'X-Export-Format': format,
     });
     res.end(buf);
   });
@@ -107,6 +112,49 @@ export function registerProjectRoutes(router, services) {
   router.get('/api/v1/projects/:id/summary', async ({ res, params }) => {
     const summary = await services.projectStore.getSummary(params.id);
     sendOk(res, { summary });
+  });
+
+  // ------------------------------ 项目图片库（AI 生成图 / 上传图；章节插图与画图工坊共用） ------------------------------
+  router.get('/api/v1/projects/:id/images', async ({ res, params }) => {
+    const result = await services.imageLibrary.list(params.id);
+    sendOk(res, { items: result.items, total: result.items.length });
+  });
+
+  router.post('/api/v1/projects/:id/images', async ({ req, res, params, query }) => {
+    await services.projectStore.getProject(params.id);
+    const limit = services.settings.getEffective().security?.maxImageBytes || 8 * 1024 * 1024;
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (contentType.startsWith('application/json')) {
+      throw new AppError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, '上传图片请使用 multipart/form-data（字段 file，可选 caption），或直接发送图片原始字节', { status: 415 });
+    }
+    let buffer; let filename = ''; let caption = '';
+    if (contentType.startsWith('multipart/form-data')) {
+      const raw = await readRawBody(req, { limit: limit + 1024 * 1024 });
+      const { files, fields } = parseMultipart(raw, req.headers['content-type']);
+      const file = files.find((f) => f.field === 'file') || files[0];
+      if (!file) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'multipart 请求缺少图片字段 file', { status: 400, details: { field: 'file' } });
+      buffer = file.data; filename = file.filename || '';
+      if (fields && typeof fields.caption === 'string') caption = fields.caption;
+    } else {
+      buffer = await readRawBody(req, { limit });
+      filename = String(query.get('filename') || 'upload');
+      caption = String(query.get('caption') || '');
+    }
+    const result = await services.imageLibrary.upload(params.id, { buffer, filename, caption });
+    sendOk(res, result, 201);
+  });
+
+  router.patch('/api/v1/projects/:id/images/:imageId', async ({ req, res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const body = await readJsonBody(req, { limit: 16 * 1024 });
+    const result = await services.imageLibrary.update(params.id, params.imageId, body);
+    sendOk(res, result);
+  });
+
+  router.delete('/api/v1/projects/:id/images/:imageId', async ({ res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const result = await services.imageLibrary.remove(params.id, params.imageId);
+    sendOk(res, result);
   });
 
   // ------------------------------ 大纲 ------------------------------
@@ -146,6 +194,26 @@ export function registerProjectRoutes(router, services) {
   router.get('/api/v1/projects/:id/chapters/:cid', async ({ res, params }) => {
     const chapter = await services.chapterService.getChapter(params.id, params.cid);
     sendOk(res, { chapter });
+  });
+
+  // 单章 TXT 导出（文件名带序号+标题，如 第003章-标题.txt；插图位置输出「[插图：图注]」占位；不调用 AI）
+  router.get('/api/v1/projects/:id/chapters/:cid/export', async ({ res, params, query }) => {
+    const format = (queryStr(query, 'format') || 'txt').toLowerCase();
+    if (format !== 'txt') throw new AppError(ErrorCodes.VALIDATION_ERROR, '单章导出目前仅支持 format=txt', { status: 400, details: { field: 'format' } });
+    const out = await services.chapterService.exportChapter(params.id, params.cid);
+    const buf = Buffer.from(out.content, 'utf8');
+    const encoded = encodeURIComponent(out.filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    res.writeHead(200, {
+      'Content-Type': out.contentType,
+      'Content-Length': buf.length,
+      'Cache-Control': 'no-store',
+      'Content-Disposition': `attachment; filename="chapter-${params.cid}.txt"; filename*=UTF-8''${encoded}`,
+      'X-Export-Chapters': '1',
+      'X-Export-WordCount': String(out.wordCount ?? 0),
+      'X-Export-Images': String(out.imageCount ?? 0),
+      'X-Export-Format': 'txt',
+    });
+    res.end(buf);
   });
 
   router.put('/api/v1/projects/:id/chapters/:cid', async ({ req, res, params }) => {

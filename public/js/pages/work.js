@@ -1,139 +1,1289 @@
 /**
- * 作品占位页（#/work/<id>）— 里程碑 3 先显示「作品已创建」+ 作品信息 + 可删除/返回列表 + 创作台即将上线。
- * 真实数据：GET /api/v1/projects/:id、GET /api/v1/books（解析口味档案名称）；DELETE /api/v1/projects/:id（二次确认）。
- * 创作台（大纲/逐章写作/对话式创作/人物图鉴）留待里程碑 4。
+ * 对话式创作台（#/work/:id）——里程碑 4。
+ * 顶部：作品名 / 写作模式（原创参照|同人续写·改写）/ 创作节奏（人机协作|全自动连写）分段保存 / 返回 / 导出（TXT、MD、MD+图片 ZIP、EPUB）/ 删除作品。
+ * 三栏：左侧章节目录（按卷，状态/字数，可收起）；中间对话式创作（消息流、草稿卡、快捷指令、输入框、生成中提示、错误重试）或章节阅读/编辑视图；
+ *       右侧 tabs：人物图鉴（详情、形象图生成/上传）/ 大纲（查看、编辑、确认、生成）/ 故事圣经（人物/世界/伏笔/时间线编辑、根据最新章节更新）。
+ * 章节：阅读（渲染插图）、在线编辑（段落 textarea + 图片块：图注/宽度/上移下移/删除，选段后插入图片）、保存生成版本、版本历史并排对比/恢复、
+ *       一致性自检 + 按建议修订、生成/续写/重写/扩写/润色、导出本章 TXT。
+ * 所有数据走真实 /api/v1 接口；无 mock 数据；无内联脚本/样式（CSP 兼容）。
  */
 import * as api from '../api.js';
 import * as store from '../store.js';
-import { icon, esc, fmtWords, fmtDateTime, timeAgo, coverHtml, emptyState, toast, errorText, confirmDialog, emit, clipText } from '../ui.js';
 import { navigate } from '../router.js';
+import {
+  icon, esc, fmtNum, fmtDateTime, timeAgo, toast, errorText, confirmDialog, openModal, closeModal, emptyState,
+  setProgressWidth, stageLabel, isModelConfigError, $$,
+} from '../ui.js';
+import { openImagePicker } from '../imagePicker.js';
+import { parseBlocks, serializeBlocks, parseImageLine, formatMarker, plainTextOf, renderProjectContentHtml } from '../content.js';
+import { downloadWithAuth } from '../download.js';
 
 const MODE_LABEL = { original: '原创参照', fanfic: '同人续写·改写' };
 const PACING_LABEL = { collab: '人机协作', auto: '全自动连写' };
-const STATUS_LABEL = { planning: '筹备中', writing: '写作中', paused: '已暂停', completed: '已完结' };
+const WRITE_LABEL = { original: '原创参照：借参考书的文风与情节描写方式，写一个全新的故事（不沿用原书人物与世界观）。', fanfic: '同人续写·改写：沿用来源原书的人物设定与世界观，续写或改写故事。' };
+const PACE_LABEL = { collab: '人机协作：确认大纲后，在对话里逐章指挥 AI 写作/改写，每一步都由你掌握。', auto: '全自动连写：确认大纲后，可一键让 AI 按大纲连续写作，并自动维护故事圣经与一致性自检。' };
+const STATUS_LABEL = { pending: '待写', draft: '草稿', done: '已写' };
+const ACTION_LABEL = { generate: '生成', continue: '续写', rewrite: '重写', expand: '扩写', polish: '润色', save: '手动保存', restore: '恢复版本', reply: '回复', write_chapter: '写下一章', custom: '按要求修改' };
+const CHAPTER_ACTION_LABEL = { generate: '生成本章', continue: '续写', rewrite: '重写', expand: '扩写', polish: '润色' };
+const RIGHT_TABS = [['characters', '人物图鉴'], ['outline', '大纲'], ['bible', '故事圣经']];
+
+function asArray(v) { return Array.isArray(v) ? v : []; }
+function clone(v) { return JSON.parse(JSON.stringify(v)); }
+function charInitial(name) { return String(name || '人').trim().slice(0, 1) || '人'; }
 
 export async function renderWork(container, ctx) {
-  const id = ctx.route.id;
-  let state = { loading: true, error: '', notFound: false, detail: null, books: [], justCreated: false, deleting: false };
-  try { if (sessionStorage.getItem('deepfin.justCreated') === id) { state.justCreated = true; sessionStorage.removeItem('deepfin.justCreated'); } } catch { /* ignore */ }
+  const pid = ctx.route.id;
+  const base = `/projects/${encodeURIComponent(pid)}`;
 
-  const html = () => {
-    if (state.loading) return `<div class="page"><div class="loading-block"><span class="spinner"></span> 正在读取作品…</div></div>`;
-    if (state.notFound) return `<div class="page"><div class="card">${emptyState('info', '没有找到这部作品', '它可能已经被删除，或者链接写错了。', `<a class="btn primary" href="#/works">${icon('arrow-left')} 回到我的作品</a>`)}</div></div>`;
-    if (state.error) return `<div class="page"><div class="card">${emptyState('info', '作品读取失败', state.error, `<div class="row wrap justify-center"><button type="button" class="btn primary" data-work-action="retry">${icon('refresh')} 重试</button><a class="btn ghost" href="#/works">返回作品列表</a></div>`)}</div></div>`;
-    const { project: p, stats, outline } = state.detail;
-    const profileNames = (p.profileIds || []).map((pid) => {
-      if (pid === 'global') return '我的口味 · 全局画像';
-      const b = state.books.find((x) => x.id === pid);
-      return b ? `《${b.title}》` : `档案 ${pid}`;
-    });
-    const progress = Number(stats?.progressPercent) || 0;
-    return `<div class="page work-page">
-      <a class="back-link" href="#/works">${icon('arrow-left')} 返回我的作品</a>
-      ${state.justCreated ? `<div class="created-banner" role="status"><span class="created-ic">${icon('check')}</span><div><b>作品已创建</b><span>已保存到本机；创作台将在下个里程碑上线，届时可以生成大纲、逐章写作与维护故事圣经。</span></div></div>` : ''}
-      <section class="card work-head-card">
-        ${coverHtml(p.title, '我的作品', p.id)}
-        <div class="wh-main">
-          <div class="bh-tags">
-            <span class="tag ${p.status === 'completed' ? 'ok' : 'accent'}">${icon('pen')} ${esc(STATUS_LABEL[p.status] || p.status)}</span>
-            <span class="tag">${icon(p.writingMode === 'fanfic' ? 'book-open' : 'pen')} ${esc(MODE_LABEL[p.writingMode] || p.writingMode)}</span>
-            <span class="tag">${icon('zap')} ${esc(PACING_LABEL[p.pacing] || p.pacing)}</span>
-            ${(p.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}
-          </div>
-          <h1 class="bh-title">${esc(p.title)}</h1>
-          <p class="work-inspiration">${esc(p.inspiration)}</p>
-          <div class="bh-meta"><span>创建于 ${esc(fmtDateTime(p.createdAt))}</span><span class="sep">·</span><span>更新于 ${esc(timeAgo(p.updatedAt))}</span>${p.genre ? `<span class="sep">·</span><span>题材：${esc(p.genre)}</span>` : ''}</div>
-        </div>
-        <div class="bh-actions">
-          <button type="button" class="btn danger-outline lg" data-work-action="delete" ${state.deleting ? 'disabled' : ''}>${icon('trash')} 删除作品</button>
-        </div>
-      </section>
-
-      <div class="work-info-grid">
-        <section class="card set-card">
-          <div class="set-head"><div><h3 class="set-title">${icon('sliders')} 作品设定</h3><p class="set-sub">创建时的设定已保存，本里程碑暂不提供编辑（后续可在创作台调整）。</p></div></div>
-          <div class="kv-list">
-            <div class="kv-row"><span class="k">写作模式</span><span class="v">${esc(MODE_LABEL[p.writingMode] || p.writingMode)}${p.writingMode === 'fanfic' ? '（沿用原书人物与世界观）' : '（借文风与描写方式，写全新故事）'}</span></div>
-            <div class="kv-row"><span class="k">创作节奏</span><span class="v">${esc(PACING_LABEL[p.pacing] || p.pacing)}</span></div>
-            <div class="kv-row"><span class="k">每章字数</span><span class="v">约 ${esc(p.chapterLength)} 字</span></div>
-            <div class="kv-row"><span class="k">计划章数</span><span class="v">${esc(p.plannedChapters)} 章</span></div>
-            <div class="kv-row"><span class="k">叙事视角</span><span class="v">${esc(p.perspective || '—')}</span></div>
-            <div class="kv-row"><span class="k">尺度</span><span class="v">${esc(p.rating || '—')}</span></div>
-            <div class="kv-row"><span class="k">口味档案</span><span class="v">${esc(profileNames.join('、') || '—')}${Object.keys(p.profileWeights || {}).length ? `（权重：${esc(Object.entries(p.profileWeights).map(([k, v]) => `${k === 'global' ? '我的口味' : (state.books.find((b) => b.id === k)?.title || k)} ×${v}`).join('，'))}）` : ''}</span></div>
-            ${p.writingMode === 'fanfic' ? `<div class="kv-row"><span class="k">同人来源书</span><span class="v">${esc(state.books.find((b) => b.id === p.fanficSourceBookId)?.title || p.fanficSourceBookId || '—')}</span></div>` : ''}
-          </div>
-        </section>
-        <section class="card set-card">
-          <div class="set-head"><div><h3 class="set-title">${icon('timeline')} 写作进度</h3><p class="set-sub">作品正文保存在本机 data/projects 目录。</p></div><span class="tag">${outline?.exists ? (outline.confirmed ? '大纲已确认' : '大纲待确认') : '尚无大纲'}</span></div>
-          <div class="work-progress">
-            <div class="work-prog-row"><span>已写 ${stats?.writtenChapters || 0} / ${stats?.totalChapters || 0} 章（完成 ${stats?.doneChapters || 0} 章）</span><span>${fmtWords(stats?.wordCount || 0)}</span></div>
-            <div class="progress" role="progressbar" aria-label="写作进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><i data-progress="${progress}"></i></div>
-          </div>
-          <div class="kv-list u-mt12">
-            <div class="kv-row"><span class="k">大纲</span><span class="v">${outline?.exists ? `${outline.chapterCount || 0} 章${outline.confirmedAt ? ` · 已确认 ${esc(timeAgo(outline.confirmedAt))}` : ' · 待确认'}` : '尚未生成大纲'}</span></div>
-            <div class="kv-row"><span class="k">当前阶段</span><span class="v">作品已创建，等待进入创作台</span></div>
-          </div>
-        </section>
-      </div>
-
-      <section class="card coming-soon">
-        <div class="coming-ic">${icon('sparkles')}</div>
-        <div class="grow">
-          <h2 class="section-title">创作台即将上线</h2>
-          <p class="page-sub">下个里程碑将在这里提供：大纲生成与编辑、逐章正文生成、对话式续写/重写/扩写/润色、一致性自检、故事圣经、人物图鉴与形象图，以及全自动连写。</p>
-          <div class="coming-tags"><span class="tag">04 故事设定与分章大纲</span><span class="tag">05 逐章正文</span><span class="tag">06 一致性自检</span><span class="tag">07 人物图鉴</span><span class="tag">08 续写·重写·扩写·润色</span><span class="tag">09 人设口吻</span></div>
-          <div class="row wrap u-mt12"><a class="btn soft" href="#/works">${icon('arrow-left')} 返回作品列表</a><a class="btn ghost" href="#/library">编辑参考书库</a></div>
-        </div>
-      </section>
-    </div>`;
+  let st = {
+    loading: true, loadError: '', fatal: false,
+    project: null, stats: null, outline: null, chapters: [], messages: [], characters: [], bible: null, bibleDraft: null, images: [], autoWrite: null, autoTask: null,
+    rightTab: 'characters', selectedChapterId: null, chapterFilter: 'all',
+    chapterView: null, // { chapter, mode, blocks, dirty, activeBlock, generating, checking, check, error, saving }
+    chatDraft: '', chatBusy: false, chatError: '', lastFailedMessage: null, outlineInstr: '',
+    outlineBusy: null, outlineError: '', outlineInstrDraft: '',
+    exportOpen: false, chaptersCollapsed: false,
+    autoBusy: false, autoPollTimer: null, charExtractBusy: false,
+    bibleBusy: false, savingBible: false,
   };
+  let dead = false;
+  const unsubs = new Set();
+  const isActive = () => !dead && ctx.isActive();
 
-  const paint = () => {
-    if (!ctx.isActive()) return;
-    container.innerHTML = html();
-    for (const el of container.querySelectorAll('[data-progress]')) el.style.width = `${Number(el.dataset.progress) || 0}%`;
+  // ------------------------------------------------------------------ 小工具
+  const chapterById = (id) => st.chapters.find((c) => c.id === id) || null;
+  const outlineChapterById = (id) => {
+    for (const v of asArray(st.outline?.volumes)) for (const c of asArray(v.chapters)) if (c.id === id) return { ...c, volumeTitle: v.title };
+    return null;
   };
+  const chapterTitleOf = (id, fallbackIndex = null) => {
+    const c = chapterById(id) || outlineChapterById(id);
+    if (c) return c.title || `第 ${(Number(c.index ?? fallbackIndex) || 0) + 1} 章`;
+    return fallbackIndex !== null ? `第 ${fallbackIndex + 1} 章` : '章节';
+  };
+  const imageById = (id) => st.images.find((x) => x.id === id) || null;
+  const projectImgUrl = (id) => { const img = imageById(id); return img ? api.mediaUrl(img.url) : ''; };
+  const autoConfirmed = () => Boolean(st.outline?.confirmedAt);
+  const pendingChapters = () => st.chapters.filter((c) => !(c.content && c.content.trim()) && !chapterHasTextOrImage(c.id));
+  function chapterHasTextOrImage(id) { const c = chapterById(id); return Boolean(c && c.content && c.content.trim()); }
+  const wordCountOf = (ch) => Number(ch?.wordCount) || 0;
 
-  const load = async () => {
-    state.loading = true; state.error = ''; state.notFound = false; paint();
+  function progressHtml(selector, percent) { return `<div class="studio-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}"><div class="studio-progress-fill" ${selector}></div></div>`; }
+  function applyProgressBars() {
+    if (st.outlineBusy) { const el = container.querySelector('[data-outline-fill]'); if (el) setProgressWidth(el, Number(st.outlineBusy.progress) || 0); }
+    if (st.autoWrite?.active) { const el = container.querySelector('[data-auto-fill]'); if (el) setProgressWidth(el, Number(st.autoTask?.progress) || 0); }
+  }
+
+  // ------------------------------------------------------------------ 初次加载
+  function loadingHtml() {
+    return `<div class="page studio-page"><div class="loading-block"><span class="spinner"></span> 正在打开创作台…</div></div>`;
+  }
+
+  async function loadInitial() {
+    st.loading = true; st.loadError = ''; container.innerHTML = loadingHtml();
     try {
-      const [detail, books] = await Promise.all([api.get(`/projects/${encodeURIComponent(id)}`), store.loadBooks(true).catch(() => [])]);
-      state.detail = detail;
-      state.books = books;
+      const detail = await api.get(base);
+      if (!isActive()) return;
+      st.project = detail.project; st.stats = detail.stats || null;
+      const [chs, msgs, chars, bible, imgs, aw, outlineRes] = await Promise.all([
+        api.get(`${base}/chapters`).catch(() => null),
+        api.get(`${base}/messages?limit=500&offset=0`).catch(() => null),
+        api.get(`${base}/characters`).catch(() => null),
+        api.get(`${base}/story-bible`).catch(() => null),
+        api.get(`${base}/images`).catch(() => null),
+        api.get(`${base}/auto-write`).catch(() => null),
+        detail.outline?.exists ? api.get(`${base}/outline`).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (!isActive()) return;
+      st.chapters = asArray(chs?.items);
+      st.messages = asArray(msgs?.items);
+      st.characters = asArray(chars?.characters);
+      st.bible = bible?.storyBible || null; st.bibleDraft = st.bible ? clone(st.bible) : null;
+      st.images = asArray(imgs?.items);
+      st.autoWrite = aw ? { ...aw } : null; st.autoTask = aw?.task || null;
+      st.outline = outlineRes?.outline || null;
+      st.selectedChapterId = st.chapters[0]?.id || null;
+      st.loading = false;
+      paintShell();
+      renderAll();
+      if (st.autoWrite?.active) startAutoPolling();
     } catch (err) {
-      if (err?.code === 'PROJECT_NOT_FOUND' || err?.status === 404) state.notFound = true;
-      else state.error = errorText(err);
+      if (!isActive()) return;
+      st.loading = false; st.loadError = errorText(err);
+      container.innerHTML = `<div class="page studio-page"><div class="card">${emptyState('info', '创作台加载失败', st.loadError, `<div class="row wrap justify-center"><button type="button" class="btn primary" data-studio-action="reload-page">${icon('refresh')} 重试</button><a class="btn ghost" href="#/works">返回作品列表</a></div>`)}</div></div>`;
     }
-    state.loading = false; paint();
-  };
+  }
 
-  const removeWork = async () => {
-    if (state.deleting) return;
-    const ok = await confirmDialog({
-      title: '删除这部作品？', confirmText: '确认删除', danger: true,
-      text: `将永久删除《${state.detail?.project?.title || ''}》及其大纲、章节、故事圣经与人物图片，无法恢复。`,
-    });
-    if (!ok) return;
-    state.deleting = true; paint();
+  function paintShell() {
+    container.innerHTML = `<div class="page studio-page" data-studio-root>
+      <div id="studioTop"></div>
+      <div class="studio-grid">
+        <aside class="studio-left card" id="studioLeft" aria-label="章节目录"></aside>
+        <section class="studio-center card" id="studioCenter" aria-label="创作区"></section>
+        <aside class="studio-right card" id="studioRight" aria-label="设定与人物"></aside>
+      </div>
+    </div>`;
+  }
+
+  function renderAll() {
+    if (!isActive() || !container.querySelector('#studioTop')) return;
+    renderTop(); renderLeft(); renderCenter(); renderRight();
+  }
+
+  async function reloadChapters() {
+    const chs = await api.get(`${base}/chapters`).catch(() => null);
+    if (chs?.items) st.chapters = chs.items;
+  }
+  async function reloadMessages() {
+    const msgs = await api.get(`${base}/messages?limit=500&offset=0`).catch(() => null);
+    if (msgs?.items) st.messages = msgs.items;
+  }
+  async function reloadImages() {
+    const imgs = await api.get(`${base}/images`).catch(() => null);
+    if (imgs?.items) st.images = imgs.items;
+  }
+  async function reloadCharacters() {
+    const chars = await api.get(`${base}/characters`).catch(() => null);
+    if (chars?.characters) st.characters = chars.characters;
+  }
+  async function reloadOutlineBundle() {
+    const [chs, ol, bible, chars] = await Promise.all([
+      api.get(`${base}/chapters`).catch(() => null), api.get(`${base}/outline`).catch(() => null),
+      api.get(`${base}/story-bible`).catch(() => null), api.get(`${base}/characters`).catch(() => null),
+    ]);
+    if (chs?.items) st.chapters = chs.items;
+    if (ol?.outline) st.outline = ol.outline;
+    if (bible?.storyBible) { st.bible = bible.storyBible; st.bibleDraft = clone(st.bible); }
+    if (chars?.characters) st.characters = chars.characters;
+  }
+
+  // ------------------------------------------------------------------ 顶部
+  function renderTop() {
+    const el = container.querySelector('#studioTop'); if (!el || !st.project) return;
+    const p = st.project;
+    const exportItems = [['txt', '全书 TXT', '合并为一个 .txt（含书名、卷/章标题；插图用占位符）'], ['md', 'Markdown', '单个 .md（图片引用指向 images/ 目录）'], ['mdzip', 'Markdown + 图片 ZIP', '推荐：.md 与 images/ 一起打包，图片可直接显示'], ['epub', 'EPUB 3', '电子书文件（含目录、插图与图注），可用常见阅读器打开']];
+    el.innerHTML = `<div class="studio-top">
+      <div class="studio-title-row">
+        <a class="btn ghost sm studio-back" href="#/works">${icon('arrow-left')} 作品列表</a>
+        <div class="studio-title-wrap"><h1 class="studio-title">${esc(p.title)}</h1><span class="tag accent">${esc(MODE_LABEL[p.writingMode] || p.writingMode)}</span><span class="tag">${esc(PACING_LABEL[p.pacing] || p.pacing)}</span>${p.writingMode === 'fanfic' && p.fanficSourceBookId ? '<span class="tag">同人来源书已指定</span>' : ''}</div>
+        <div class="studio-top-actions">
+          <div class="export-wrap">
+            <button type="button" class="btn secondary sm" data-studio-action="toggle-export" aria-expanded="${st.exportOpen}">${icon('download')} 导出 ▾</button>
+            ${st.exportOpen ? `<div class="export-menu" role="menu" aria-label="导出作品"><div class="export-menu-title">导出全书（只含已写章节，不调用 AI）</div>${exportItems.map(([k, label, desc]) => `<button type="button" class="export-item" role="menuitem" data-export="${k}"><b>${label}</b><span>${desc}</span></button>`).join('')}</div>` : ''}
+          </div>
+          <button type="button" class="btn danger-outline sm" data-studio-action="delete-project">${icon('trash')} 删除作品</button>
+        </div>
+      </div>
+      <div class="studio-switches">
+        <div class="studio-switch"><span class="studio-switch-label">写作模式</span><div class="seg" role="group" aria-label="写作模式"><button type="button" class="${p.writingMode === 'original' ? 'active' : ''}" aria-pressed="${p.writingMode === 'original'}" data-studio-action="set-mode" data-value="original">原创参照</button><button type="button" class="${p.writingMode === 'fanfic' ? 'active' : ''}" aria-pressed="${p.writingMode === 'fanfic'}" data-studio-action="set-mode" data-value="fanfic">同人续写·改写</button></div></div>
+        <div class="studio-switch"><span class="studio-switch-label">创作节奏</span><div class="seg accent" role="group" aria-label="创作节奏"><button type="button" class="${p.pacing === 'collab' ? 'active' : ''}" aria-pressed="${p.pacing === 'collab'}" data-studio-action="set-pacing" data-value="collab">人机协作</button><button type="button" class="${p.pacing === 'auto' ? 'active' : ''}" aria-pressed="${p.pacing === 'auto'}" data-studio-action="set-pacing" data-value="auto">全自动连写</button></div></div>
+        <div class="studio-switch-hint">${icon('info')} <span>${esc(WRITE_LABEL[p.writingMode] || '')} ${esc(PACE_LABEL[p.pacing] || '')}</span></div>
+      </div>
+    </div>`;
+  }
+
+  // ------------------------------------------------------------------ 左侧章节目录
+  function chapterRowHtml(ch) {
+    const full = chapterById(ch.id) || {};
+    const status = full.status || ch.status || 'pending';
+    const writing = Boolean(st.autoWrite?.active && st.autoWrite.currentChapterId === ch.id);
+    const active = st.chapterView?.chapterId === ch.id;
+    const label = writing ? '写作中' : (STATUS_LABEL[status] || status);
+    const words = Number(full.wordCount) || 0;
+    return `<button type="button" class="ch-row ${active ? 'active' : ''} ${writing ? 'writing' : ''}" data-studio-action="open-chapter" data-id="${esc(ch.id)}" title="${esc(ch.title || '')}">
+      <span class="ch-no">${String((Number(ch.index) || 0) + 1).padStart(2, '0')}</span>
+      <span class="ch-name">${esc(ch.title || '未命名章节')}</span>
+      <span class="ch-meta"><span class="ch-status st-${writing ? 'writing' : status}">${label}</span><span class="ch-words">${words ? `${fmtNum(words)} 字` : ''}</span></span>
+    </button>`;
+  }
+
+  function renderLeft() {
+    const el = container.querySelector('#studioLeft'); if (!el) return;
+    const volumes = asArray(st.outline?.volumes);
+    const seen = new Set();
+    const filter = st.chapterFilter || 'all';
+    const statusOf = (id) => chapterById(id)?.status || 'pending';
+    const matches = (id) => filter === 'all' || statusOf(id) === filter;
+    const counts = { all: st.chapters.length, pending: 0, draft: 0, done: 0 };
+    for (const c of st.chapters) { const s = c.status || 'pending'; if (counts[s] !== undefined) counts[s]++; }
+    let body = '';
+    if (volumes.length) {
+      for (const vol of volumes) {
+        const all = asArray(vol.chapters);
+        all.forEach((ch) => seen.add(ch.id));
+        const visible = all.filter((ch) => matches(ch.id));
+        if (visible.length === 0) continue;
+        body += `<div class="vol-block"><div class="vol-title">${esc(vol.title || '正文')}<span>${visible.length}${visible.length !== all.length ? `/${all.length}` : ''} 章</span></div>${visible.map(chapterRowHtml).join('')}</div>`;
+      }
+    }
+    const rest = st.chapters.filter((c) => !seen.has(c.id) && matches(c.id));
+    if (rest.length) body += `<div class="vol-block"><div class="vol-title">其它章节<span>${rest.length} 章</span></div>${rest.map(chapterRowHtml).join('')}</div>`;
+    if (!st.chapters.length) body = `<div class="studio-side-empty">${icon('book-open')}<p>还没有章节。<br>先生成大纲，章节目录会出现在这里。</p></div>`;
+    else if (!body) body = `<div class="studio-side-empty">${icon('list')}<p>没有符合筛选的章节。</p></div>`;
+    const filters = [['all', '全部'], ['pending', '待写'], ['draft', '草稿'], ['done', '已写']];
+    el.innerHTML = `<div class="studio-panel-head"><h2 class="studio-panel-title">章节目录</h2><span class="tag">${st.chapters.length} 章</span><button type="button" class="icon-btn sm" data-studio-action="toggle-chapters" title="${st.chaptersCollapsed ? '展开章节目录' : '收起章节目录'}" aria-label="${st.chaptersCollapsed ? '展开章节目录' : '收起章节目录'}">${icon(st.chaptersCollapsed ? 'chevron-right' : 'chevron-down')}</button></div>
+      <div class="ch-filters" role="group" aria-label="章节状态筛选">${filters.map(([k, l]) => `<button type="button" class="ch-filter ${filter === k ? 'active' : ''}" data-chapter-filter="${k}" aria-pressed="${filter === k}">${l} <span>${counts[k] || 0}</span></button>`).join('')}</div>
+      ${st.chaptersCollapsed ? `<div class="tiny muted studio-collapsed-hint">章节目录已收起${st.chapterView ? `（当前：第 ${(Number(chapterById(st.chapterView.chapterId)?.index) || 0) + 1} 章）` : ''}</div>` : `<div class="studio-chapters">${body}</div>`}`;
+  }
+
+  // ------------------------------------------------------------------ 中间：对话
+  function quickChips() {
+    const firstChar = st.characters[0]?.name || '主角';
+    return [
+      { label: '根据大纲写下一章', msg: '根据大纲写下一章' },
+      { label: '续写一段', msg: '续写一段' },
+      { label: `让${firstChar}更克制`, msg: `让${firstChar}更克制` },
+      { label: '加一个雨夜反转', msg: '加一个雨夜反转' },
+      { label: '扩写到 800 字', msg: '扩写到 800 字' },
+      { label: '改成第一人称', msg: '改成第一人称' },
+      { label: '润色这一章', msg: '润色这一章' },
+    ];
+  }
+
+  function messagesHtml() {
+    if (st.messages.length === 0) return `<div class="chat-welcome"><div class="empty-ic">${icon('sparkles')}</div><h3>${st.outline ? '开始对话式创作' : '先生成大纲，再开始写'}</h3><p>${st.outline ? '在下方输入你的要求，或点击快捷指令。你可以让它写下一章、续写、重写、扩写、润色，或者只和它讨论剧情。' : '还没有大纲。生成大纲后，章节目录与右侧故事圣经会自动初始化，然后就可以在对话里逐章创作。'}</p></div>`;
+    return st.messages.map((m) => {
+      const mine = m.role === 'user';
+      if (mine) return `<div class="msg user"><div class="msg-bubble">${esc(m.content)}</div></div>`;
+      const draft = m.hasDraft && m.chapterId;
+      const c = chapterById(m.chapterId) || outlineChapterById(m.chapterId);
+      const draftCard = draft ? `<button type="button" class="draft-card" data-studio-action="open-chapter" data-id="${esc(m.chapterId)}">
+          <span class="draft-ic">${icon('file')}</span>
+          <span class="draft-main"><b>${esc(c?.title || '章节草稿')}</b><span class="tiny muted">${ACTION_LABEL[m.action] || m.action || '草稿'} · ${fmtNum(c?.wordCount || 0)} 字${m.versionId ? ` · 版本 ${esc(String(m.versionId).slice(0, 10))}…` : ''}</span></span>
+          <span class="draft-open">查看草稿 ${icon('arrow-right')}</span>
+        </button>` : '';
+      return `<div class="msg assistant"><span class="msg-av">${icon('fish')}</span><div class="msg-col"><div class="msg-bubble">${esc(m.content)}</div>${draftCard}</div></div>`;
+    }).join('');
+  }
+
+  function autoBannerHtml() {
+    if (!st.outline) return '';
+    const aw = st.autoWrite || {};
+    const active = Boolean(aw.active);
+    if (st.project.pacing !== 'auto' && !active) return '';
+    // 章节列表接口只返回摘要（hasContent 布尔，不含正文）——判断待写章节必须用 hasContent
+    const pending = st.chapters.filter((c) => (typeof c.hasContent === 'boolean' ? !c.hasContent : !(c.content && c.content.trim())));
+    const cur = chapterById(aw.currentChapterId) || outlineChapterById(aw.currentChapterId);
+    const task = st.autoTask || aw.task || null;
+    const pct = active ? Math.max(0, Math.min(100, Number(task?.progress) || 0)) : 0;
+    let stateText;
+    if (active) stateText = aw.cancelling ? '正在取消…' : (aw.paused ? `已暂停${cur ? `（当前章：${cur.title}）` : '（当前章完成后生效）'}` : `正在写作${cur ? `：第 ${(Number(cur.index) || 0) + 1} 章 ${cur.title}` : '…'}`);
+    else if (pending.length === 0 && st.chapters.length > 0) stateText = '全部章节已写完';
+    else stateText = `还有 ${pending.length} 章未写`;
+    const buttons = active
+      ? `<button type="button" class="btn secondary sm" data-studio-action="${aw.paused ? 'auto-resume' : 'auto-pause'}" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>${aw.paused ? `${icon('arrow-right')} 继续` : `${icon('pause')} 暂停`}</button><button type="button" class="btn danger-outline sm" data-studio-action="auto-cancel" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>${icon('x')} 取消连写</button>`
+      : (pending.length > 0 ? `<button type="button" class="btn primary sm" data-studio-action="auto-start" ${st.autoBusy || !autoConfirmed() ? 'disabled' : ''} title="${autoConfirmed() ? '' : '请先确认大纲'}">${icon('zap')} 开始全自动连写</button>` : '');
+    return `<div class="auto-banner ${active ? 'is-active' : ''}">
+      <div class="auto-head"><div class="auto-title">${icon('zap')} 全自动连写 <span class="tiny muted">${esc(stateText)}</span></div><div class="row gap-6 wrap">${buttons}</div></div>
+      ${active ? `${progressHtml('data-auto-fill', pct)}<div class="tiny muted auto-sub">${Math.round(pct)}%${task?.stage ? ` · ${esc(stageLabel(task.stage))}` : ''}${aw.pendingChapterIds?.length ? ` · 剩余 ${aw.pendingChapterIds.length} 章` : ''}</div>` : ''}
+    </div>`;
+  }
+
+  function outlineBusyHtml() {
+    if (!st.outlineBusy) return '';
+    const pct = Math.max(0, Math.min(100, Number(st.outlineBusy.progress) || 0));
+    return `<div class="studio-task-card" role="status"><div class="row between gap-8"><b><span class="spinner sm"></span> 正在生成大纲…</b><span class="tiny muted">${esc(stageLabel(st.outlineBusy.stage) || '准备中')}</span></div>${progressHtml('data-outline-fill', pct)}<div class="tiny muted">${Math.round(pct)}%${st.outlineBusy.message ? ` · ${esc(st.outlineBusy.message)}` : ''}</div></div>`;
+  }
+
+  function renderChat() {
+    const hasOutline = Boolean(st.outline);
+    const confirmed = autoConfirmed();
+    const chips = quickChips();
+    const needConfirm = hasOutline && !confirmed && st.project.pacing === 'collab';
+    const top = `<div class="studio-center-head"><div><b class="studio-center-title">对话式创作</b><span class="tiny muted">把要求告诉知鱼：写下一章、续写、重写、扩写、润色，或只是聊聊想法。</span></div><div class="studio-head-tags">${hasOutline ? `<span class="tag ${confirmed ? 'ok' : 'warn'}">${confirmed ? `${icon('check')} 大纲已确认` : '大纲待确认'}</span><span class="tag">${fmtNum(st.chapters.length)} 章</span>` : '<span class="tag warn">尚未生成大纲</span>'}</div></div>`;
+    const emptyBlock = !hasOutline ? `<div class="chat-empty card"><div class="empty-ic">${icon('sparkles')}</div><h3>先为这部作品生成大纲</h3><p>知鱼会结合你选的口味档案、作品灵感与${st.project.writingMode === 'fanfic' ? '来源原书' : '写作偏好'}，生成故事设定（核心卖点、人物卡、世界观、主线节拍、伏笔）与分卷分章大纲。生成后可以在右侧查看、编辑并确认，再开始逐章写作。</p>
+        ${st.outlineError ? `<div class="import-error" role="alert">${icon('info')}<div><b>大纲生成失败</b><div>${esc(st.outlineError)}</div></div></div>` : ''}
+        <div class="field"><label class="f-label" for="outlineInstructions">给大纲的额外要求 <span class="opt">可选 · 最多 2000 字</span></label><textarea id="outlineInstructions" class="input" rows="2" maxlength="2000" placeholder="例如：节奏更慢一些，加强悬疑线；主角的动机更克制。" ${st.outlineBusy ? 'disabled' : ''}>${esc(st.outlineInstrDraft || '')}</textarea></div>
+        <button type="button" class="btn primary lg" data-studio-action="generate-outline" ${st.outlineBusy ? 'disabled' : ''}>${st.outlineBusy ? '<span class="spinner sm"></span> 正在生成大纲…' : `${icon('sparkles')} 生成大纲`}</button>
+        <div class="tiny muted u-mt8">由文字模型完成（不画图），耗时约 30–90 秒；${st.project.pacing === 'auto' ? '全自动连写模式下生成后会自动确认大纲，随后可点击「开始全自动连写」。' : '人机协作模式下生成后需要你确认大纲才能逐章写作。'}</div>
+      </div>` : '';
+    const chatBody = `<div class="chat-messages" id="chatMessages" tabindex="0" aria-label="创作对话">
+        ${st.messages.length === 0 && hasOutline ? messagesHtml() : ''}
+        ${messagesHtml()}
+        ${st.chatBusy ? `<div class="msg assistant typing"><span class="msg-av">${icon('fish')}</span><div class="msg-col"><div class="msg-bubble typing-bubble"><span class="spinner sm"></span> 书写中…</div></div></div>` : ''}
+      </div>
+      ${st.chatError ? `<div class="chat-error" role="alert">${icon('info')}<span class="grow">${esc(st.chatError)}</span>${st.lastFailedMessage ? `<button type="button" class="btn secondary sm" data-studio-action="retry-chat">${icon('refresh')} 重试</button>` : ''}</div>` : ''}
+      <div class="chat-composer">
+        <div class="chat-chips" aria-label="快捷指令">${chips.map((c) => `<button type="button" class="chip-btn" data-studio-action="quick-chip" data-message="${esc(c.msg)}" ${st.chatBusy || !hasOutline ? 'disabled' : ''} title="点击直接发送">${esc(c.label)}</button>`).join('')}</div>
+        <div class="chat-input-row">
+          <textarea id="chatInput" class="input chat-input" rows="2" maxlength="2000" placeholder="${hasOutline ? '告诉知鱼你想怎么写…（Enter 发送，Shift+Enter 换行）' : '先生成大纲后再开始对话'}" ${st.chatBusy || !hasOutline ? 'disabled' : ''} aria-label="创作要求">${esc(st.chatDraft)}</textarea>
+          <button type="button" class="btn primary chat-send" data-studio-action="send-chat" ${st.chatBusy || !hasOutline ? 'disabled' : ''}>${st.chatBusy ? '<span class="spinner sm"></span>' : icon('arrow-right')} 发送</button>
+        </div>
+        <div class="tiny muted chat-tip">Enter 发送 / Shift+Enter 换行；对话里的写改操作会保存为新版本；草稿卡可点开查看或编辑。</div>
+      </div>`;
+    return `${top}${autoBannerHtml()}${outlineBusyHtml()}${needConfirm ? `<div class="studio-notice warn">${icon('info')}<span class="grow">人机协作模式下需要先确认大纲，才能逐章写作。你可以在右侧「大纲」查看与编辑后确认。</span><button type="button" class="btn primary sm" data-studio-action="confirm-outline">${icon('check')} 确认大纲</button></div>` : ''}${hasOutline && st.project.pacing === 'auto' && !confirmed ? `<div class="studio-notice">${icon('info')}<span class="grow">全自动连写模式下大纲尚未确认。</span><button type="button" class="btn primary sm" data-studio-action="confirm-outline">${icon('check')} 确认大纲并开始连写</button></div>` : ''}${emptyBlock}${hasOutline ? chatBody : ''}`;
+  }
+
+  function renderCenter(opts = {}) {
+    const el = container.querySelector('#studioCenter'); if (!el) return;
+    if (st.chapterView) { renderChapterInto(el); return; }
+    el.innerHTML = `<div class="studio-center-inner chat-view">${renderChat()}</div>`;
+    applyProgressBars();
+    if (opts.scrollTop) el.scrollTop = 0;
+    if (!st.chapterView && st.outline) {
+      const msgs = el.querySelector('#chatMessages'); if (msgs) msgs.scrollTop = msgs.scrollHeight;
+      if (opts.focusInput) { const inp = el.querySelector('#chatInput'); if (inp) inp.focus(); }
+    }
+  }
+
+  // ------------------------------------------------------------------ 中间：章节阅读 / 编辑
+  function emptyChapterHint() {
+    return `<div class="chat-welcome"><div class="empty-ic">${icon('file')}</div><h3>这一章还没有正文</h3><p>点击上方「生成本章」让 AI 按大纲写这一章；也可以点「编辑」自己写，或回到对话里让知鱼根据你的要求写。</p></div>`;
+  }
+
+  function consistencyHtml() {
+    const cv = st.chapterView; const c = cv?.check;
+    if (!c) return '';
+    const issues = asArray(c.issues);
+    const counts = c.counts || {};
+    const sevClass = (s) => (s === '阻断' ? 'block' : s === '需改' ? 'need' : 'suggest');
+    return `<section class="consistency-panel ${c.ok ? 'ok' : 'needs'}" aria-label="一致性自检结果">
+      <div class="consistency-head"><div><b>${icon('shield')} 一致性自检结果</b><span class="tag ${c.ok ? 'ok' : 'warn'}">${c.ok ? '通过' : `需处理 ${Number(counts.blocking || 0) + Number(counts.needsFix || 0)} 项`}</span><span class="tiny muted">${esc(timeAgo(c.checkedAt))} · ${esc(c.model || '')}</span></div>
+        ${issues.some((x) => x.severity !== '建议') ? `<button type="button" class="btn secondary sm" data-studio-action="consistency-fix" ${cv.generating ? 'disabled' : ''}>${icon('sparkles')} 让 AI 按建议修</button>` : ''}</div>
+      <p class="consistency-summary">${esc(c.summary || '')}</p>
+      ${issues.length ? `<div class="issue-list">${issues.map((it) => `<div class="issue-card sev-${sevClass(it.severity)}"><div class="issue-top"><span class="tag">${esc(it.severity || '建议')}</span><span class="tag">${esc(it.typeLabel || it.category || '')}</span><span class="tiny muted">${esc(it.location || '')}</span></div><div class="issue-desc">${esc(it.description || it.conflict || '')}</div>${it.evidence || it.quote ? `<blockquote class="issue-quote">${esc(it.evidence || it.quote)}</blockquote>` : ''}${it.suggestion ? `<div class="issue-sug"><b>建议：</b>${esc(it.suggestion)}</div>` : ''}</div>`).join('')}</div>` : '<div class="tiny muted">未发现问题，可以继续写作或保存为完成。</div>'}
+    </section>`;
+  }
+
+  function editorBlocksHtml() {
+    const cv = st.chapterView;
+    const blocks = cv.blocks || [];
+    const list = blocks.length ? blocks : [{ type: 'text', text: '' }];
+    return list.map((b, i) => {
+      if (b.type === 'image') {
+        const url = projectImgUrl(b.id);
+        return `<div class="ce-image-block width-${b.width || 'medium'}" data-ce-image="${i}">
+          ${url ? `<img src="${esc(url)}" alt="${esc(b.caption || '插图')}" loading="lazy">` : `<div class="ce-missing">图片已不在项目图片库中（保存时会自动移除该标记）：${esc(b.caption || '')}</div>`}
+          <div class="ce-img-controls">
+            <input class="input" data-ce-caption="${i}" value="${esc(b.caption || '')}" placeholder="图注 / 情节描述（默认作为图片说明）" maxlength="120" aria-label="图注">
+            <select class="input ce-width-select" data-ce-width="${i}" aria-label="图片宽度"><option value="small" ${b.width === 'small' ? 'selected' : ''}>小（40%）</option><option value="medium" ${b.width === 'medium' || !b.width ? 'selected' : ''}>中（70%）</option><option value="large" ${b.width === 'large' ? 'selected' : ''}>大（100%）</option></select>
+            <button type="button" class="icon-btn sm" data-studio-action="ce-move-image" data-index="${i}" data-dir="-1" title="上移图片" aria-label="上移图片" ${i === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="icon-btn sm" data-studio-action="ce-move-image" data-index="${i}" data-dir="1" title="下移图片" aria-label="下移图片" ${i === blocks.length - 1 ? 'disabled' : ''}>↓</button>
+            <button type="button" class="icon-btn sm ce-del" data-studio-action="ce-delete-image" data-index="${i}" title="删除图片（只从本章移除，不删除图片库）" aria-label="删除图片">${icon('trash')}</button>
+          </div>
+        </div>`;
+      }
+      return `<div class="ce-text-wrap" data-ce-wrap="${i}"><textarea class="ce-text" data-ce-block="${i}" rows="3" placeholder="在这里写正文…（空行分段；选中或点击段落后再点「插入图片」，图片会插在该段之后）" aria-label="正文第 ${i + 1} 块">${esc(b.text || '')}</textarea></div>`;
+    }).join('');
+  }
+
+  function resizeEditors() {
+    for (const ta of $$('.ce-text', container)) {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.max(64, ta.scrollHeight + 2)}px`;
+    }
+  }
+
+  function renderChapterInto(el) {
+    const cv = st.chapterView; const chapter = cv.chapter;
+    if (!chapter) { el.innerHTML = `<div class="studio-center-inner"><div class="loading-block"><span class="spinner"></span> 正在读取章节…</div></div>`; return; }
+    const editing = cv.mode === 'edit';
+    const status = chapter.status || 'pending';
+    const content = chapter.content || '';
+    const hasContent = Boolean(content.trim());
+    const imagesById = new Map(st.images.map((im) => [im.id, im]));
+    const readHtml = content.trim() ? `<article class="chapter-read">${renderProjectContentHtml(content, { esc, imgUrl: (scheme, id) => (scheme === 'img' && imagesById.get(id) ? api.mediaUrl(imagesById.get(id).url) : '') })}</article>` : emptyChapterHint();
+    const aiButtons = editing ? '' : `<div class="chapter-ai-row">
+        ${['generate', 'continue', 'rewrite', 'expand', 'polish'].map((a) => `<button type="button" class="btn ${a === 'generate' ? 'primary' : 'secondary'} sm" data-studio-action="chapter-generate" data-value="${a}" ${cv.generating || cv.checking ? 'disabled' : ''}>${a === 'generate' ? `${icon('pen')} ` : a === 'rewrite' ? `${icon('refresh')} ` : ''}${CHAPTER_ACTION_LABEL[a]}</button>`).join('')}
+        <span class="tiny muted self-center">${hasContent ? '续写/重写/扩写/润色会保存为新版本；原插图标记会保留到结果末尾' : '本章还没有正文：可先生成，或点「编辑」自己写'}</span>
+      </div>`;
+    el.innerHTML = `<div class="studio-center-inner chapter-view">
+      <div class="studio-center-head chapter-head">
+        <div class="row gap-6 wrap"><button type="button" class="btn ghost sm" data-studio-action="back-to-chat">${icon('arrow-left')} 返回对话</button><span class="tag ${status === 'done' ? 'ok' : status === 'draft' ? 'accent' : ''}">${STATUS_LABEL[status] || status}</span><span class="tiny muted">${fmtNum(Number(chapter.wordCount) || 0)} 字</span>${cv.dirty ? '<span class="tag warn ce-dirty">未保存</span>' : ''}</div>
+        <div class="row gap-6 wrap chapter-tools">
+          ${editing
+      ? `<button type="button" class="btn secondary sm" data-studio-action="chapter-insert-image">${icon('image')} 插入图片</button><button type="button" class="btn primary sm" data-studio-action="save-chapter" ${cv.saving ? 'disabled' : ''}>${cv.saving ? '<span class="spinner sm"></span>' : icon('check')} 保存</button><button type="button" class="btn ghost sm" data-studio-action="cancel-edit" ${cv.saving ? 'disabled' : ''}>取消</button>`
+      : `<button type="button" class="btn secondary sm" data-studio-action="chapter-edit" ${cv.generating || cv.checking ? 'disabled' : ''}>${icon('edit')} 编辑</button><button type="button" class="btn secondary sm" data-studio-action="chapter-versions">${icon('clock')} 版本</button><button type="button" class="btn secondary sm" data-studio-action="chapter-check" ${cv.checking || cv.generating || !hasContent ? 'disabled' : ''}>${cv.checking ? '<span class="spinner sm"></span> 自检中…' : `${icon('shield')} 一致性自检`}</button><button type="button" class="btn ghost sm" data-studio-action="export-chapter">${icon('download')} 导出本章 TXT</button>`}
+        </div>
+      </div>
+      ${!editing ? aiButtons : `<div class="editor-toolbar"><span class="editor-hint">${icon('image')} 点击或选中要插入图片的段落，再点「插入图片」——图片会插在该段之后。保存后生成新版本。</span>${cv.error ? `<span class="tag warn">${esc(cv.error)}</span>` : ''}</div>`}
+      ${cv.error && !editing ? `<div class="import-error" role="alert">${icon('info')}<div><b>操作失败</b><div>${esc(cv.error)}</div></div></div>` : ''}
+      ${cv.generating ? `<div class="ce-busy"><span class="spinner"></span> AI 正在${esc(CHAPTER_ACTION_LABEL[cv.generating] || '处理')}…（可能需要数十秒，请稍候）</div>` : ''}
+      ${editing
+      ? `<div class="chapter-editor" id="chapterEditor"><h2 class="chapter-read-title">第 ${(Number(chapter.index) || 0) + 1} 章 ${esc(chapter.title || '')}</h2><div class="ce-blocks">${editorBlocksHtml()}</div></div>`
+      : `${consistencyHtml()}${readHtml}`}
+    </div>`;
+    if (editing) { resizeEditors(); const list = cv.blocks && cv.blocks.length ? cv.blocks : [{ type: 'text', text: '' }]; if (!cv.blocks || cv.blocks.length === 0) cv.blocks = list; }
+    applyProgressBars();
+  }
+
+  // ------------------------------------------------------------------ 右侧 tabs
+  function renderRight() {
+    const el = container.querySelector('#studioRight'); if (!el) return;
+    el.innerHTML = `<div class="studio-tabs" role="tablist" aria-label="设定与人物">
+        ${RIGHT_TABS.map(([k, label]) => `<button type="button" role="tab" aria-selected="${st.rightTab === k}" class="studio-tab ${st.rightTab === k ? 'active' : ''}" data-studio-action="right-tab" data-tab="${k}">${label}${k === 'characters' ? `<span class="tab-count">${st.characters.length}</span>` : ''}${k === 'outline' && st.outline && !autoConfirmed() ? '<span class="tab-dot" title="大纲待确认"></span>' : ''}</button>`).join('')}
+      </div>
+      <div class="studio-tab-body" id="studioTabBody">${renderRightBody()}</div>`;
+  }
+
+  function renderRightBody() {
+    if (st.rightTab === 'characters') return charactersPanelHtml();
+    if (st.rightTab === 'outline') return outlinePanelHtml();
+    return biblePanelHtml();
+  }
+
+  function charactersPanelHtml() {
+    const cards = st.characters;
+    return `<div class="right-tools"><span class="tiny muted">主要人物来自大纲与故事圣经；生成/上传的形象图会进入项目图片库。</span><button type="button" class="btn ghost sm" data-studio-action="extract-characters" ${st.charExtractBusy || st.autoWrite?.active ? 'disabled' : ''}>${st.charExtractBusy ? '<span class="spinner sm"></span>' : icon('sparkles')} 从正文提取</button></div>
+      ${cards.length === 0 ? `<div class="studio-side-empty">${icon('users')}<p>还没有人物卡。<br>生成大纲后会自动初始化；也可以写几章后点「从正文提取」。</p></div>` : `<div class="char-grid">${cards.map((c) => `<button type="button" class="char-card" data-studio-action="open-character" data-id="${esc(c.id)}">
+          ${c.hasImage && c.imageUrl ? `<img class="char-avatar" src="${esc(api.mediaUrl(c.imageUrl))}" alt="${esc(c.name)} 的形象图" loading="lazy">` : `<span class="char-avatar char-initial">${esc(charInitial(c.name))}</span>`}
+          <span class="char-info"><span class="char-name">${esc(c.name)} <span class="tag">${esc(c.role || '人物')}</span></span><span class="char-line">${esc(c.short || c.identity || '')}</span>${asArray(c.traits).length ? `<span class="char-traits">${c.traits.slice(0, 3).map((t) => `<span class="tag accent">${esc(t)}</span>`).join('')}</span>` : ''}<span class="char-role-line">${icon('pen')} ${esc(c.plotFunction || c.role || '—')}</span></span>
+        </button>`).join('')}</div>`}`;
+  }
+
+  function outlinePanelHtml() {
+    if (!st.outline) {
+      return `<div class="studio-side-empty">${icon('list')}<p>还没有大纲。<br>在中间点击「生成大纲」后，这里会展示故事设定与分卷分章。</p>${st.outlineBusy ? '<span class="tiny muted"><span class="spinner sm"></span> 正在生成…</span>' : ''}</div>`;
+    }
+    const o = st.outline; const confirmed = autoConfirmed();
+    const sc = o.storyCore || {}; const mp = o.mainPlot || {};
+    const chaptersTotal = asArray(o.volumes).reduce((n, v) => n + asArray(v.chapters).length, 0);
+    return `<div class="right-tools">
+        <span class="tag ${confirmed ? 'ok' : 'warn'}">${confirmed ? `${icon('check')} 大纲已确认` : '大纲待确认'}</span>
+        <div class="row gap-6 wrap">
+          ${!confirmed ? `<button type="button" class="btn primary sm" data-studio-action="confirm-outline">${icon('check')} 确认大纲</button>` : ''}
+          <button type="button" class="btn secondary sm" data-studio-action="outline-edit" ${st.autoWrite?.active ? 'disabled' : ''}>${icon('edit')} 编辑大纲</button>
+        </div>
+      </div>
+      <div class="outline-summary">
+        <div class="field"><div class="f-label">核心卖点 / 一句话</div><div class="outline-text">${esc(sc.logline || '—')}</div></div>
+        <div class="grid-2"><div class="field"><div class="f-label">主题</div><div class="outline-text">${esc(sc.theme || '—')}</div></div><div class="field"><div class="f-label">钩子</div><div class="outline-text">${esc(sc.hook || '—')}</div></div></div>
+        <details class="ev"><summary>主线节拍（${asArray(Object.keys(mp)).length} 项）</summary><div class="outline-beats">${[['inciting', '激励事件'], ['turn1', '转折一'], ['midpoint', '中点'], ['turn2', '转折二'], ['climax', '高潮'], ['ending', '结局']].map(([k, l]) => `<div><b>${l}：</b>${esc(mp[k] || '—')}</div>`).join('')}</div></details>
+        ${asArray(o.foreshadowing).length ? `<details class="ev"><summary>伏笔（${o.foreshadowing.length}）</summary><ul class="ev-list">${o.foreshadowing.map((f) => `<li><span class="ev-text">${esc(f.content)}</span><span class="ev-src">埋设：${esc(f.setup || '—')} · 回收：${esc(f.reveal || '—')} · ${esc(f.status || '')}</span></li>`).join('')}</ul></details>` : ''}
+      </div>
+      <div class="outline-vols">
+        <div class="f-label">分卷分章 <span class="opt">${asArray(o.volumes).length} 卷 · ${chaptersTotal} 章 · 点击跳转</span></div>
+        ${asArray(o.volumes).map((v) => `<div class="outline-vol"><div class="outline-vol-title">${esc(v.title || '正文')}</div>${asArray(v.chapters).map((c) => {
+      const full = chapterById(c.id) || {}; const status = full.status || 'pending';
+      return `<button type="button" class="outline-ch-row" data-studio-action="open-chapter" data-id="${esc(c.id)}"><span class="ch-no">${String((Number(c.index) || 0) + 1).padStart(2, '0')}</span><span class="grow"><b>${esc(c.title || '')}</b><span class="tiny muted outline-goal">${esc(c.goal || '')}</span></span><span class="tag st-${status}">${STATUS_LABEL[status] || status}</span></button>`;
+    }).join('')}</div>`).join('')}
+      </div>
+      ${!confirmed ? `<div class="field-note">${st.project.pacing === 'collab' ? '人机协作模式：确认大纲后才能逐章写作；编辑大纲后需要重新确认。' : '全自动连写模式：确认大纲后可在对话区点击「开始全自动连写」。'}</div>` : ''}`;
+  }
+
+  function biblePanelHtml() {
+    const d = st.bibleDraft;
+    if (!d) return `<div class="studio-side-empty">${icon('book-open')}<p>还没有故事圣经。<br>生成大纲后会自动初始化人物、世界、伏笔与时间线。</p></div>`;
+    const chars = asArray(d.characters); const world = d.world || {}; const timeline = asArray(d.timeline); const fores = asArray(d.foreshadowing);
+    return `<div class="right-tools"><span class="tiny muted">可直接编辑人物 / 世界 / 时间线 / 伏笔，保存后写入故事圣经。</span><div class="row gap-6 wrap">
+        <button type="button" class="btn secondary sm" data-studio-action="update-bible" ${st.bibleBusy || st.autoWrite?.active ? 'disabled' : ''}>${st.bibleBusy ? '<span class="spinner sm"></span> 更新中…' : `${icon('refresh')} 根据最新章节更新`}</button>
+        <button type="button" class="btn primary sm" data-studio-action="save-bible" ${st.savingBible || st.autoWrite?.active ? 'disabled' : ''}>${st.savingBible ? '<span class="spinner sm"></span>' : icon('check')} 保存故事圣经</button>
+      </div></div>
+      ${st.autoWrite?.active ? '<div class="field-note warn">全自动连写进行中：故事圣经由任务自动维护，手动编辑暂不可用（可暂停并等当前章完成，或取消连写后再改）。</div>' : ''}
+      <div class="bible-section"><div class="bible-head"><b>人物（${chars.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-char">${icon('plus')} 添加人物</button></div>
+        ${chars.length === 0 ? '<div class="tiny muted">暂无人物</div>' : chars.map((c, i) => `<div class="bible-card">
+          <div class="row gap-6"><input class="input" data-bible-kind="character" data-index="${i}" data-field="name" value="${esc(c.name || '')}" placeholder="姓名" aria-label="人物姓名"><input class="input" data-bible-kind="character" data-index="${i}" data-field="role" value="${esc(c.role || '')}" placeholder="定位/身份" aria-label="人物定位"></div>
+          <div class="row gap-6 u-mt8"><input class="input" data-bible-kind="character" data-index="${i}" data-field="identity" value="${esc(c.identity || '')}" placeholder="身份" aria-label="人物身份"><input class="input" data-bible-kind="character" data-index="${i}" data-field="currentState" value="${esc(c.currentState || '')}" placeholder="当前状态" aria-label="当前状态"></div>
+          <textarea class="input u-mt8" rows="2" data-bible-kind="character" data-index="${i}" data-field="short" placeholder="一句话简介" aria-label="人物简介">${esc(c.short || '')}</textarea>
+          <textarea class="input u-mt8" rows="3" data-bible-kind="character" data-index="${i}" data-field="detailed" placeholder="详细设定（性格、经历、目标…）" aria-label="人物详述">${esc(c.detailed || '')}</textarea>
+          <div class="row between u-mt8"><span class="tiny muted">出场：${esc(asArray(c.appearIn).join('、') || '—')}</span><button type="button" class="icon-btn sm" data-studio-action="bible-del-char" data-index="${i}" title="删除人物" aria-label="删除人物">${icon('trash')}</button></div>
+        </div>`).join('')}</div>
+      <div class="bible-section"><div class="bible-head"><b>世界设定</b></div>
+        <div class="bible-card"><input class="input" data-bible-world="era" value="${esc(world.era || '')}" placeholder="时代 / 背景" aria-label="时代背景"><input class="input u-mt8" data-bible-world="powerSystem" value="${esc(world.powerSystem || '')}" placeholder="力量体系 / 特殊规则" aria-label="力量体系"><textarea class="input u-mt8" rows="3" data-bible-world="rules" placeholder="世界规则（每行一条）" aria-label="世界规则">${esc(asArray(world.rules).join('\n'))}</textarea></div>
+      </div>
+      <div class="bible-section"><div class="bible-head"><b>时间线（${timeline.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-timeline">${icon('plus')} 添加事件</button></div>
+        ${timeline.length === 0 ? '<div class="tiny muted">暂无时间线</div>' : timeline.map((t, i) => `<div class="bible-card bible-row-3"><input class="input" data-bible-kind="timeline" data-index="${i}" data-field="time" value="${esc(t.time || '')}" placeholder="时间点" aria-label="时间点"><input class="input" data-bible-kind="timeline" data-index="${i}" data-field="event" value="${esc(t.event || '')}" placeholder="事件" aria-label="事件"><input class="input" data-bible-kind="timeline" data-index="${i}" data-field="chapter" value="${esc(t.chapter || '')}" placeholder="章节" aria-label="章节"><button type="button" class="icon-btn sm" data-studio-action="bible-del-timeline" data-index="${i}" title="删除事件" aria-label="删除事件">${icon('trash')}</button></div>`).join('')}</div>
+      <div class="bible-section"><div class="bible-head"><b>伏笔（${fores.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-foreshadow">${icon('plus')} 添加伏笔</button></div>
+        ${fores.length === 0 ? '<div class="tiny muted">暂无伏笔</div>' : fores.map((f, i) => `<div class="bible-card">
+          <textarea class="input" rows="2" data-bible-kind="foreshadowing" data-index="${i}" data-field="content" placeholder="伏笔内容" aria-label="伏笔内容">${esc(f.content || '')}</textarea>
+          <div class="row gap-6 u-mt8"><input class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="setupChapter" value="${esc(f.setupChapter || '')}" placeholder="埋设章节" aria-label="埋设章节"><input class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="revealChapter" value="${esc(f.revealChapter || '')}" placeholder="回收章节" aria-label="回收章节"><select class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="status" aria-label="伏笔状态">${[['planned', '计划'], ['planted', '已埋设'], ['advanced', '推进中'], ['resolved', '已回收']].map(([k, l]) => `<option value="${k}" ${(f.status || 'planned') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><button type="button" class="icon-btn sm" data-studio-action="bible-del-foreshadow" data-index="${i}" title="删除伏笔" aria-label="删除伏笔">${icon('trash')}</button></div>
+        </div>`).join('')}</div>`;
+  }
+
+  // ------------------------------------------------------------------ 对话发送
+  async function sendChat(rawMessage) {
+    if (st.chatBusy) return;
+    const message = String(rawMessage ?? st.chatDraft ?? '').trim();
+    if (!message) { toast('请输入创作要求', 'warn'); return; }
+    if (!st.outline) { toast('先生成大纲，再开始对话式创作', 'warn'); return; }
+    if (message.length > 2000) { toast('单条要求不能超过 2000 字', 'warn'); return; }
+    st.chatBusy = true; st.chatError = ''; st.chatDraft = ''; st.lastFailedMessage = message;
+    if (!st.chapterView) renderCenter();
     try {
-      await api.del(`/projects/${encodeURIComponent(id)}`);
+      const data = await api.post(`${base}/chat`, { message, action: 'auto' });
+      if (!isActive()) return;
+      st.chatBusy = false; st.lastFailedMessage = null;
+      if (data?.messages?.user) st.messages.push(data.messages.user);
+      if (data?.messages?.assistant) st.messages.push(data.messages.assistant);
+      await Promise.all([reloadChapters(), reloadOutlineBundle()]); // 章节状态/字数 + 圣经/人物可能因写后任务刷新
+      if (st.chapterView) { await refreshOpenChapter(); }
+      renderTop(); renderLeft(); renderRight(); renderCenter({ scrollTop: true });
+      if (Array.isArray(data?.warnings) && data.warnings.length) toast(`模型提示：${data.warnings[0]}`, 'info');
+    } catch (err) {
+      if (!isActive()) return;
+      st.chatBusy = false; st.chatError = errorText(err);
+      renderCenter();
+      toast(st.chatError, 'error');
+    }
+  }
+
+  // ------------------------------------------------------------------ 大纲
+  async function generateOutline() {
+    if (st.outlineBusy) return;
+    const instructions = String((st.outlineInstrDraft || container.querySelector('#outlineInstructions')?.value || '')).trim();
+    if (instructions.length > 2000) { toast('额外要求不能超过 2000 字', 'warn'); return; }
+    st.outlineError = ''; st.outlineBusy = { taskId: null, progress: 0, stage: 'starting', message: '' };
+    renderCenter(); renderRight();
+    let un = null;
+    try {
+      const data = await api.post(`${base}/outline/generate`, instructions ? { instructions } : {});
+      if (!isActive()) return;
+      const taskId = data.taskId || data.task?.id;
+      st.outlineBusy = { taskId, progress: Number(data.task?.progress) || 0, stage: data.task?.stage || 'starting', message: '' };
+      renderCenter();
+      un = api.subscribeTask(taskId, {
+        onTask(t) { if (!isActive()) return; st.outlineBusy = { taskId, progress: Number(t.progress) || 0, stage: t.stage || '', message: t.message || '' }; const c = container.querySelector('#studioCenter'); if (c && !st.chapterView) { renderCenter(); } },
+        onDone: async (t) => { try { un?.(); } catch { /* ignore */ } unsubs.delete(un);
+          if (!isActive()) return;
+          st.outlineBusy = null;
+          if (t.status === 'completed') {
+            await reloadOutlineBundle(); renderTop(); renderLeft(); renderRight();
+            if (!st.chapterView) renderCenter({ scrollTop: true });
+            st.rightTab = 'outline'; renderRight();
+            const conf = autoConfirmed();
+            toast(st.project.pacing === 'auto' ? (conf ? '大纲已生成并自动确认；可点击「开始全自动连写」' : '大纲已生成') : '大纲已生成；请在右侧查看、编辑并确认', 'success');
+          } else {
+            st.outlineError = t.error?.message || '大纲生成失败，请查看模型设置后重试'; renderCenter(); toast(st.outlineError, 'error');
+          }
+        },
+        onError(err) { if (!isActive()) return; st.outlineBusy = null; st.outlineError = errorText(err); renderCenter(); toast(st.outlineError, 'error'); },
+      });
+      unsubs.add(un);
+    } catch (err) {
+      if (!isActive()) return;
+      st.outlineBusy = null; st.outlineError = errorText(err);
+      renderCenter(); renderRight(); toast(st.outlineError, 'error');
+    }
+  }
+
+  async function confirmOutline() {
+    if (!st.outline) return;
+    try {
+      const data = await api.post(`${base}/outline/confirm`, {});
+      if (!isActive()) return;
+      if (data?.outline) st.outline = data.outline;
+      renderRight(); renderCenter();
+      const startAuto = st.project.pacing === 'auto';
+      toast(startAuto ? '大纲已确认，正在开始全自动连写…' : '大纲已确认，现在可以在对话里逐章写作了', 'success');
+      if (startAuto) await startAutoWrite();
+    } catch (err) { toast(errorText(err), 'error'); }
+  }
+
+  function openOutlineEditor() {
+    if (!st.outline) return;
+    const draft = { storyCore: clone(st.outline.storyCore || {}), mainPlot: clone(st.outline.mainPlot || {}), volumes: clone(asArray(st.outline.volumes)), foreshadowing: clone(asArray(st.outline.foreshadowing)) };
+    if (draft.volumes.length === 0) draft.volumes.push({ title: '正文', chapters: [] });
+    let el = null; let err = ''; let saving = false;
+    const html = () => {
+      const coreFields = [['logline', '核心卖点 / 一句话'], ['theme', '主题'], ['hook', '钩子 / 卖点']];
+      const beatFields = [['inciting', '激励事件'], ['turn1', '转折一'], ['midpoint', '中点'], ['turn2', '转折二'], ['climax', '高潮'], ['ending', '结局']];
+      return `<div class="modal-head"><div><h2 class="modal-title">编辑大纲</h2><p class="modal-sub">可以修改故事设定、卷标题与章节；新增章节会出现在章节目录中（状态待写）。${st.project.pacing === 'collab' ? '保存后大纲会回到「待确认」，需要重新确认才能继续写作。' : '全自动连写模式下保存会自动确认大纲。'}</p></div><button type="button" class="icon-btn" data-ol-action="cancel" aria-label="关闭" ${saving ? 'disabled' : ''}>${icon('x')}</button></div>
+        <div class="modal-body">
+          ${err ? `<div class="import-error" role="alert">${icon('info')}<div><b>无法保存大纲</b><div>${esc(err)}</div></div></div>` : ''}
+          <h3 class="ol-h">故事设定</h3>
+          <div class="grid-2">${coreFields.map(([k, l]) => `<div class="field"><label class="f-label">${l} <span class="opt">≤300 字</span></label><textarea class="input" rows="2" data-ol-core="${k}" maxlength="300">${esc(draft.storyCore[k] || '')}</textarea></div>`).join('')}</div>
+          <details class="wm-adv"><summary>主线节拍（六段）</summary><div class="grid-2 u-mt8">${beatFields.map(([k, l]) => `<div class="field"><label class="f-label">${l}</label><textarea class="input" rows="2" data-ol-beat="${k}" maxlength="500">${esc(draft.mainPlot[k] || '')}</textarea></div>`).join('')}</div></details>
+          <h3 class="ol-h">分卷分章 <span class="tiny muted">每卷至少 1 章，最多 20 卷 / 100 章</span></h3>
+          ${draft.volumes.map((v, vi) => `<div class="ol-vol" data-ol-vol-block="${vi}">
+            <div class="row between gap-6"><input class="input" data-ol-vol="title" data-vi="${vi}" value="${esc(v.title || '')}" placeholder="卷标题" maxlength="80" aria-label="第 ${vi + 1} 卷标题"><button type="button" class="icon-btn sm" data-ol-action="del-volume" data-vi="${vi}" title="删除本卷" ${draft.volumes.length <= 1 ? 'disabled' : ''}>${icon('trash')}</button></div>
+            ${asArray(v.chapters).map((c, ci) => `<div class="ol-chapter">
+              <div class="row gap-6"><span class="ch-no">${String(ci + 1).padStart(2, '0')}</span><input class="input grow" data-ol-vi="${vi}" data-ol-ci="${ci}" data-ol-field="title" value="${esc(c.title || '')}" placeholder="章节标题" maxlength="120" aria-label="章节标题"><input class="input ol-words" type="number" min="100" max="10000" step="100" data-ol-vi="${vi}" data-ol-ci="${ci}" data-ol-field="targetWords" value="${esc(c.targetWords || 2500)}" aria-label="目标字数"><button type="button" class="icon-btn sm" data-ol-action="del-chapter" data-vi="${vi}" data-ci="${ci}" title="删除本章" aria-label="删除本章">${icon('trash')}</button></div>
+              <textarea class="input u-mt8" rows="2" data-ol-vi="${vi}" data-ol-ci="${ci}" data-ol-field="goal" placeholder="本章目标 / 冲突" maxlength="500" aria-label="本章目标">${esc(c.goal || '')}</textarea>
+              <div class="grid-2 u-mt8"><input class="input" data-ol-vi="${vi}" data-ol-ci="${ci}" data-ol-field="keyEvent" value="${esc(c.keyEvent || '')}" placeholder="关键事件 / 爽点" maxlength="300" aria-label="关键事件"><input class="input" data-ol-vi="${vi}" data-ol-ci="${ci}" data-ol-field="endHook" value="${esc(c.endHook || '')}" placeholder="章末钩子" maxlength="300" aria-label="章末钩子"></div>
+            </div>`).join('') || '<div class="tiny muted">这一卷还没有章节，点击下方添加。</div>'}
+            <button type="button" class="btn ghost sm" data-ol-action="add-chapter" data-vi="${vi}">${icon('plus')} 在本卷添加章节</button>
+          </div>`).join('')}
+          <button type="button" class="btn secondary sm" data-ol-action="add-volume" ${draft.volumes.length >= 20 ? 'disabled' : ''}>${icon('plus')} 添加一卷</button>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-ol-action="cancel" ${saving ? 'disabled' : ''}>取消</button><button type="button" class="btn primary" data-ol-action="save" ${saving ? 'disabled' : ''}>${saving ? '<span class="spinner sm"></span> 保存中…' : `${icon('check')} 保存大纲`}</button></div>`;
+    };
+    const paint = () => { if (el) el.innerHTML = html(); };
+    openModal({
+      className: 'modal-wide modal-outline', ariaLabel: '编辑大纲', html: html(),
+      onMount(node) {
+        el = node;
+        node.addEventListener('input', (ev) => {
+          const t = ev.target;
+          if (t.dataset.olCore) { draft.storyCore[t.dataset.olCore] = t.value; return; }
+          if (t.dataset.olBeat) { draft.mainPlot[t.dataset.olBeat] = t.value; return; }
+          if (t.dataset.olVol === 'title') { draft.volumes[Number(t.dataset.vi)].title = t.value; return; }
+          if (t.dataset.olField !== undefined) { const v = draft.volumes[Number(t.dataset.olVi)]; const c = v?.chapters[Number(t.dataset.olCi)]; if (c) c[t.dataset.olField] = t.value; }
+        });
+        node.addEventListener('click', async (ev) => {
+          const btn = ev.target.closest('[data-ol-action]'); if (!btn || btn.disabled) return;
+          const action = btn.dataset.olAction; const vi = Number(btn.dataset.vi); const ci = Number(btn.dataset.ci);
+          if (action === 'cancel') { if (!saving) closeModal(); return; }
+          if (action === 'add-chapter') { if (draft.volumes[vi]) draft.volumes[vi].chapters.push({ title: '', goal: '', keyEvent: '', endHook: '', targetWords: Number(st.project.chapterLength) || 2500 }); paint(); return; }
+          if (action === 'del-chapter') { const v = draft.volumes[vi]; if (v && v.chapters.length > 1) v.chapters.splice(ci, 1); else { toast('每一卷至少保留 1 章', 'warn'); } paint(); return; }
+          if (action === 'add-volume') { if (draft.volumes.length < 20) { draft.volumes.push({ title: `第 ${draft.volumes.length + 1} 卷`, chapters: [{ title: '', goal: '', keyEvent: '', endHook: '', targetWords: Number(st.project.chapterLength) || 2500 }] }); paint(); } return; }
+          if (action === 'del-volume') { if (draft.volumes.length <= 1) return; draft.volumes.splice(vi, 1); paint(); return; }
+          if (action === 'save') {
+            if (saving) return; err = '';
+            const total = draft.volumes.reduce((n, v) => n + v.chapters.length, 0);
+            if (draft.volumes.length === 0 || draft.volumes.length > 20) { err = '卷数需在 1~20 之间。'; paint(); return; }
+            if (total === 0 || total > 100) { err = '章节总数需在 1~100 之间。'; paint(); return; }
+            for (let i = 0; i < draft.volumes.length; i++) { const v = draft.volumes[i]; if (!String(v.title || '').trim()) { err = `第 ${i + 1} 卷缺少卷标题。`; paint(); return; } if (v.chapters.length === 0) { err = `第 ${i + 1} 卷至少需要 1 章。`; paint(); return; } for (const c of v.chapters) { if (!String(c.title || '').trim()) { err = '章节标题不能为空。'; paint(); return; } const tw = Number(c.targetWords); if (!Number.isFinite(tw) || tw < 100 || tw > 10000) { err = '目标字数需在 100~10000 之间。'; paint(); return; } } }
+            saving = true; paint();
+            try {
+              const payload = {
+                storyCore: draft.storyCore, mainPlot: draft.mainPlot,
+                volumes: draft.volumes.map((v) => ({ id: v.id, title: String(v.title || '').trim(), chapters: v.chapters.map((c) => ({ id: c.id, title: String(c.title || '').trim(), goal: String(c.goal || '').slice(0, 500), keyEvent: String(c.keyEvent || '').slice(0, 300), endHook: String(c.endHook || '').slice(0, 300), targetWords: Number(c.targetWords) })) })),
+                foreshadowing: draft.foreshadowing,
+              };
+              const data = await api.put(`${base}/outline`, payload);
+              saving = false; closeModal();
+              await reloadOutlineBundle();
+              renderTop(); renderLeft(); renderRight(); renderCenter();
+              toast(st.project.pacing === 'auto' ? '大纲已保存并自动确认' : '大纲已保存；请在右侧重新确认大纲', 'success');
+            } catch (e) { saving = false; err = errorText(e); paint(); }
+          }
+        });
+      },
+      onClose() { el = null; },
+    });
+  }
+
+  // ------------------------------------------------------------------ 人物图鉴
+  async function extractCharacters() {
+    if (st.charExtractBusy) return;
+    st.charExtractBusy = true; renderRight();
+    try {
+      const data = await api.post(`${base}/characters/extract`, {});
+      st.characters = asArray(data?.characters);
+      await reloadOutlineBundle();
+      renderRight();
+      toast(`人物图鉴已刷新：新增 ${asArray(data?.added).length} 人，更新 ${asArray(data?.updated).length} 人`, 'success');
+    } catch (err) { toast(errorText(err), 'error'); }
+    st.charExtractBusy = false; renderRight();
+  }
+
+  function openCharacterModal(characterId) {
+    let el = null; let detail = null; let err = ''; let busy = null; let promptText = ''; let loadErr = '';
+    const html = () => {
+      if (loadErr) return `<div class="modal-head"><div><h2 class="modal-title">人物详情</h2></div><button type="button" class="icon-btn" data-char-action="close" aria-label="关闭">${icon('x')}</button></div><div class="modal-body"><div class="import-error" role="alert">${icon('info')}<div><b>加载失败</b><div>${esc(loadErr)}</div></div></div><div class="row wrap justify-center"><button type="button" class="btn secondary" data-char-action="reload">${icon('refresh')} 重试</button></div></div>`;
+      if (!detail) return '<div class="modal-loading"><span class="spinner"></span> 正在读取人物详情…</div>';
+      const c = detail.character; const apps = asArray(detail.appearances); const hist = asArray(c.imageHistory);
+      const img = c.imageUrl ? `<img class="char-portrait" src="${esc(api.mediaUrl(c.imageUrl))}" alt="${esc(c.name)} 的形象图">` : `<div class="char-portrait char-portrait-empty"><span class="char-avatar char-initial lg">${esc(charInitial(c.name))}</span><span class="tiny muted">还没有形象图</span></div>`;
+      return `<div class="modal-head"><div><h2 class="modal-title">${esc(c.name)} <span class="tag">${esc(c.role || '人物')}</span></h2><p class="modal-sub">${esc(c.identity || '')} ${c.short ? `· ${esc(c.short)}` : ''}</p></div><button type="button" class="icon-btn" data-char-action="close" aria-label="关闭" ${busy ? 'disabled' : ''}>${icon('x')}</button></div>
+        <div class="modal-body char-detail-grid">
+          <div class="char-portrait-col">
+            ${img}
+            ${err ? `<div class="import-error" role="alert">${icon('info')}<div>${esc(err)}</div></div>` : ''}
+            <div class="field u-mt8"><label class="f-label" for="charPrompt">形象图追加描述 <span class="opt">可选 · ≤500 字</span></label><textarea id="charPrompt" class="input" rows="2" maxlength="500" placeholder="例如：站在雾港码头，灰蓝大衣，回头看向镜头" ${busy ? 'disabled' : ''}>${esc(promptText)}</textarea></div>
+            <div class="row gap-6 wrap">
+              <button type="button" class="btn primary sm" data-char-action="generate" ${busy ? 'disabled' : ''}>${busy === 'generate' ? '<span class="spinner sm"></span> 正在生成形象图…' : `${icon('sparkles')} 生成形象图`}</button>
+              <input type="file" id="charUpload" accept="image/png,image/jpeg,image/webp" hidden ${busy ? 'disabled' : ''}>
+              <button type="button" class="btn secondary sm" data-char-action="pick-upload" ${busy ? 'disabled' : ''}>${busy === 'upload' ? '<span class="spinner sm"></span> 上传中…' : `${icon('upload')} 上传本地图片`}</button>
+            </div>
+            <div class="field-note">形象图走「设置 → 画图模型」配置（硅基流动预设）；上传仅支持 PNG/JPG/WEBP。生成或上传的图片会自动进入本项目图片库，可在章节插图中直接选用。</div>
+            ${hist.length > 1 ? `<div class="f-label u-mt8">历史形象图（${hist.length}）</div><div class="char-history">${hist.slice().reverse().map((h) => `<img src="${esc(api.mediaUrl(h.url || `/api/v1/projects/${encodeURIComponent(pid)}/media/${encodeURIComponent(h.fileName || '')}`))}" alt="历史形象图" loading="lazy">`).join('')}</div>` : ''}
+          </div>
+          <div class="char-info-col">
+            <div class="char-meta-grid"><div><span class="k">身份</span><span>${esc(c.identity || '—')}</span></div><div><span class="k">定位</span><span>${esc(c.role || '—')}</span></div><div><span class="k">性格</span><span>${esc(asArray(c.traits).join('、') || '—')}</span></div><div><span class="k">剧情作用</span><span>${esc(c.plotFunction || '—')}</span></div><div><span class="k">当前状态</span><span>${esc(c.currentState || '—')}</span></div></div>
+            <div class="f-label u-mt8">详细设定</div><div class="char-text">${esc(c.detailed || c.short || '—')}</div>
+            ${asArray(c.relations).length ? `<div class="f-label u-mt8">人物关系</div><div class="char-text">${c.relations.map((r) => `${esc(r.with || '')}：${esc(r.relation || '')}`).join('；')}</div>` : ''}
+            <div class="f-label u-mt8">出场情节（${apps.length}）</div>
+            ${apps.length === 0 ? '<div class="tiny muted">还没有在已写章节中出场。</div>' : apps.map((a) => `<div class="char-appear"><b>第 ${(Number(a.index) || 0) + 1} 章 ${esc(a.title || '')}</b><p>${esc(a.excerpt || '')}</p></div>`).join('')}
+          </div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-char-action="close" ${busy ? 'disabled' : ''}>关闭</button></div>`;
+    };
+    const paint = () => { if (el) el.innerHTML = html(); };
+    const load = async () => {
+      loadErr = '';
+      try { detail = await api.get(`${base}/characters/${encodeURIComponent(characterId)}`); } catch (e) { loadErr = errorText(e); }
+      paint();
+    };
+    openModal({
+      className: 'modal-wide modal-character', ariaLabel: '人物详情', html: '<div class="modal-loading"><span class="spinner"></span> 正在读取人物详情…</div>',
+      onMount(node) {
+        el = node;
+        node.addEventListener('input', (ev) => { if (ev.target.id === 'charPrompt') promptText = ev.target.value; });
+        node.addEventListener('change', async (ev) => {
+          if (ev.target.id !== 'charUpload') return;
+          const file = ev.target.files?.[0]; ev.target.value = '';
+          if (!file || busy) return;
+          busy = 'upload'; err = ''; paint();
+          try {
+            const fd = new FormData(); fd.append('file', file, file.name || 'image');
+            await api.upload(`${base}/characters/${encodeURIComponent(characterId)}/image/upload`, fd);
+            await Promise.all([reloadCharacters(), reloadImages()]);
+            busy = null; await load(); renderRight(); toast('已上传并设为人物形象图（已进入项目图片库）', 'success');
+          } catch (e) { busy = null; err = errorText(e); paint(); toast(err, 'error'); }
+        });
+        node.addEventListener('click', async (ev) => {
+          const btn = ev.target.closest('[data-char-action]'); if (!btn || btn.disabled) return;
+          const action = btn.dataset.charAction;
+          if (action === 'close') { if (!busy) closeModal(); return; }
+          if (action === 'reload') { load(); return; }
+          if (action === 'pick-upload') { el?.querySelector('#charUpload')?.click(); return; }
+          if (action === 'generate') {
+            if (busy) return; busy = 'generate'; err = ''; paint();
+            try {
+              const payload = promptText.trim() ? { prompt: promptText.trim().slice(0, 500) } : {};
+              await api.post(`${base}/characters/${encodeURIComponent(characterId)}/image/generate`, payload);
+              await Promise.all([reloadCharacters(), reloadImages()]);
+              busy = null; await load(); renderRight(); toast('形象图已生成并保存（已进入项目图片库）', 'success');
+            } catch (e) { busy = null; err = errorText(e); paint(); toast(err, 'error'); }
+          }
+        });
+      },
+      onClose() { el = null; },
+    });
+    load();
+  }
+
+  // ------------------------------------------------------------------ 故事圣经保存 / 更新
+  async function saveBible() {
+    if (st.savingBible || st.autoWrite?.active) return;
+    const d = st.bibleDraft || {};
+    st.savingBible = true; renderRight();
+    try {
+      const payload = {
+        characters: asArray(d.characters).filter((c) => String(c.name || '').trim() || String(c.role || '').trim() || String(c.detailed || '').trim() || String(c.short || '').trim()),
+        world: { era: d.world?.era || '', powerSystem: d.world?.powerSystem || '', rules: asArray(d.world?.rules).map((x) => String(x).trim()).filter(Boolean), entries: asArray(d.world?.entries) },
+        timeline: asArray(d.timeline), foreshadowing: asArray(d.foreshadowing),
+      };
+      const data = await api.put(`${base}/story-bible`, payload);
+      st.bible = data.storyBible; st.bibleDraft = clone(st.bible);
+      await Promise.all([reloadCharacters(), reloadChapters()]);
+      st.savingBible = false; renderRight(); renderLeft(); toast('故事圣经已保存', 'success');
+    } catch (e) { st.savingBible = false; renderRight(); toast(errorText(e), 'error'); }
+  }
+
+  async function updateBibleFromChapter() {
+    if (st.bibleBusy || st.autoWrite?.active) return;
+    st.bibleBusy = true; renderRight();
+    try {
+      const data = await api.post(`${base}/story-bible/update`, {});
+      if (data?.storyBible) { st.bible = data.storyBible; st.bibleDraft = clone(st.bible); }
+      await Promise.all([reloadCharacters(), reloadChapters()]);
+      st.bibleBusy = false; renderRight(); renderLeft();
+      toast(`故事圣经已更新（${asArray(data?.changes).length} 项变更${data?.chapterNumber ? ` · 第 ${data.chapterNumber} 章` : ''}）`, 'success');
+    } catch (e) { st.bibleBusy = false; renderRight(); toast(errorText(e), 'error'); }
+  }
+
+  function mutateBibleDraft(fn) { if (!st.bibleDraft) return; fn(st.bibleDraft); renderRight(); }
+
+  // ------------------------------------------------------------------ 全自动连写
+  function stopAutoPolling() { if (st.autoPollTimer) { clearInterval(st.autoPollTimer); st.autoPollTimer = null; } }
+  function startAutoPolling() {
+    stopAutoPolling();
+    if (!st.autoWrite?.active) return;
+    st.autoPollTimer = setInterval(async () => {
+      if (!isActive()) { stopAutoPolling(); return; }
+      try {
+        const aw = await api.get(`${base}/auto-write`);
+        if (!isActive()) return;
+        const wasActive = Boolean(st.autoWrite?.active);
+        const prevKey = `${st.autoWrite?.currentChapterId || ''}|${st.autoWrite?.paused ? 1 : 0}|${st.autoWrite?.cancelling ? 1 : 0}`;
+        st.autoWrite = aw; st.autoTask = aw?.task || st.autoTask;
+        const nextKey = `${aw?.currentChapterId || ''}|${aw?.paused ? 1 : 0}|${aw?.cancelling ? 1 : 0}`;
+        if (wasActive && !aw.active) {
+          stopAutoPolling();
+          await Promise.all([reloadOutlineBundle(), reloadMessages(), reloadImages()]);
+          if (st.chapterView) await refreshOpenChapter();
+          renderTop(); renderLeft(); renderRight(); renderCenter();
+          if (aw.interrupted) toast('全自动连写被中断；已写章节保留，可再次开始', 'warn');
+          else if (aw.lastError) toast(`全自动连写结束：${aw.lastError.message || aw.lastError.code || ''}`, 'warn');
+          else toast('全自动连写已完成或停止，已刷新章节', 'success');
+        } else {
+          await reloadChapters();
+          renderLeft();
+          // 当前章/暂停/取消状态变化或正在看章节时才重绘中间区（避免每 1.3s 重绘聊天区打断输入焦点）
+          if (st.chapterView) await refreshOpenChapter();
+          else if (prevKey !== nextKey) renderCenter();
+          else { const el = container.querySelector('[data-auto-fill]'); if (el) setProgressWidth(el, Number(st.autoTask?.progress) || 0); }
+        }
+      } catch { /* 瞬时失败下次轮询继续 */ }
+    }, 1300);
+  }
+
+  async function startAutoWrite() {
+    if (st.autoBusy) return;
+    st.autoBusy = true; renderCenter();
+    try {
+      const r = await api.post(`${base}/auto-write`, {});
+      st.autoWrite = { ...r.state, active: true, taskId: r.taskId }; st.autoTask = r.task || { id: r.taskId, status: r.status, progress: 0 };
+      st.autoBusy = false;
+      toast('已开始全自动连写；可暂停/继续/取消', 'success');
+      startAutoPolling();
+      // 用任务订阅补足进度事件
+      let un = null;
+      un = api.subscribeTask(r.taskId, {
+        onTask(t) { if (!isActive()) return; st.autoTask = t; const c = container.querySelector('#studioCenter'); if (c && !st.chapterView) renderCenter(); },
+        onDone() { try { un?.(); } catch { /* ignore */ } unsubs.delete(un); if (isActive()) startAutoPolling(); },
+        onError() { try { un?.(); } catch { /* ignore */ } unsubs.delete(un); },
+      });
+      unsubs.add(un);
+      renderCenter();
+    } catch (e) { st.autoBusy = false; renderCenter(); toast(errorText(e), 'error'); }
+  }
+
+  async function autoAction(kind) {
+    if (st.autoBusy) return;
+    st.autoBusy = true; renderCenter();
+    try {
+      const data = await api.post(`${base}/auto-write/${kind}`, {});
+      if (data && typeof data === 'object') { const { paused, cancelling, ...rest } = data; st.autoWrite = { ...(st.autoWrite || {}), ...rest }; if (typeof paused === 'boolean') st.autoWrite.paused = paused; if (kind === 'cancel') st.autoWrite.cancelling = true; }
+      toast(kind === 'pause' ? '已请求暂停（当前章完成后生效）' : kind === 'resume' ? '已继续全自动连写' : '已请求取消连写（会中断当前生成）', 'info');
+      if (kind !== 'cancel') startAutoPolling();
+    } catch (e) { toast(errorText(e), 'error'); }
+    st.autoBusy = false; renderCenter();
+  }
+
+  // ------------------------------------------------------------------ 章节：打开 / 刷新 / 编辑
+  async function refreshOpenChapter() {
+    const cv = st.chapterView; if (!cv) return;
+    try {
+      const data = await api.get(`${base}/chapters/${encodeURIComponent(cv.chapterId)}`);
+      if (!isActive()) return;
+      if (st.chapterView?.chapterId !== cv.chapterId) return;
+      const ch = data.chapter;
+      const prevMode = cv.mode; const prevDirty = cv.dirty;
+      st.chapterView = { ...cv, chapter: ch, check: prevMode === 'edit' ? cv.check : (ch.consistency || null), mode: prevMode, dirty: prevMode === 'edit' ? prevDirty : false };
+      renderCenter();
+    } catch { /* 保留当前视图 */ }
+  }
+
+  async function openChapter(chapterId, mode = 'read') {
+    if (!chapterId) return;
+    st.selectedChapterId = chapterId;
+    st.exportOpen = false;
+    st.chapterView = { chapterId, chapter: null, mode, blocks: [], dirty: false, activeBlock: -1, generating: null, checking: false, saving: false, check: null, error: '' };
+    renderLeft(); renderCenter();
+    try {
+      const data = await api.get(`${base}/chapters/${encodeURIComponent(chapterId)}`);
+      if (!isActive() || st.chapterView?.chapterId !== chapterId) return;
+      const ch = data.chapter;
+      st.chapterView.chapter = ch; st.chapterView.check = ch.consistency || null;
+      if (!chapterById(chapterId)) { await reloadChapters(); renderLeft(); }
+      else { const idx = st.chapters.findIndex((c) => c.id === chapterId); if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], ...ch }; }
+      if (mode === 'edit') enterEditState();
+      renderCenter();
+    } catch (err) {
+      if (!isActive()) return;
+      const cv = st.chapterView;
+      st.chapterView = { ...(cv || { chapterId, mode }), chapter: null, error: errorText(err) };
+      renderLeft(); renderCenter();
+      const el = container.querySelector('#studioCenter'); if (el) el.innerHTML = `<div class="studio-center-inner">${emptyState('info', '章节读取失败', errorText(err), `<div class="row wrap justify-center"><button type="button" class="btn primary" data-studio-action="retry-open-chapter" data-id="${esc(chapterId)}">${icon('refresh')} 重试</button><button type="button" class="btn ghost" data-studio-action="back-to-chat">返回对话</button></div>`)}</div>`;
+    }
+  }
+
+  function enterEditState() {
+    const cv = st.chapterView; if (!cv) return;
+    const blocks = parseBlocks(cv.chapter?.content || '');
+    cv.blocks = blocks.length ? blocks : [{ type: 'text', text: '' }];
+    cv.mode = 'edit'; cv.dirty = false; cv.activeBlock = -1; cv.error = '';
+  }
+
+  function markDirty() {
+    const cv = st.chapterView; if (!cv) return;
+    if (!cv.dirty) { cv.dirty = true; const hdr = container.querySelector('#studioCenter .ce-dirty'); if (!hdr) { const tags = container.querySelector('#studioCenter .chapter-head .row'); if (tags) { const s = document.createElement('span'); s.className = 'tag warn ce-dirty'; s.textContent = '未保存'; tags.appendChild(s); } } }
+    const btn = container.querySelector('#studioCenter [data-studio-action="save-chapter"]'); if (btn) btn.disabled = false;
+  }
+
+  function getBlocksForEdit() {
+    const cv = st.chapterView; if (!cv.blocks || cv.blocks.length === 0) cv.blocks = [{ type: 'text', text: '' }];
+    return cv.blocks;
+  }
+
+  function insertImageBlock(img) {
+    const cv = st.chapterView; if (!cv || cv.mode !== 'edit') return;
+    if (!imageById(img.id)) st.images.unshift(img);
+    const blocks = getBlocksForEdit();
+    const anchor = Number.isInteger(cv.activeBlock) && cv.activeBlock >= 0 && cv.activeBlock < blocks.length ? cv.activeBlock : blocks.length - 1;
+    blocks.splice(anchor + 1, 0, { type: 'image', scheme: 'img', id: img.id, caption: img.caption || '', width: 'medium' });
+    cv.activeBlock = -1; cv.dirty = true; cv.error = '';
+    renderCenter();
+    toast('图片已插入' + (anchor >= 0 ? '所选段落之后' : '章末') + '；可修改图注与宽度，保存后生效', 'success');
+  }
+
+  async function saveChapter() {
+    const cv = st.chapterView; if (!cv || cv.saving) return;
+    cv.saving = true; cv.error = ''; renderCenter();
+    try {
+      const content = serializeBlocks(getBlocksForEdit());
+      if (!content.trim()) { cv.saving = false; cv.error = '正文不能为空（可以只插入图片，但至少需要一个段落或一张图）'; renderCenter(); toast(cv.error, 'warn'); return; }
+      const data = await api.put(`${base}/chapters/${encodeURIComponent(cv.chapterId)}`, { content });
+      if (!isActive()) return;
+      const ch = data.chapter; const version = data.version;
+      const idx = st.chapters.findIndex((c) => c.id === cv.chapterId); if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], ...ch };
+      st.chapterView = { ...cv, chapter: ch, mode: 'read', blocks: [], dirty: false, saving: false, check: null, error: '', versionsDirty: true };
+      renderLeft(); renderCenter();
+      toast(version ? `已保存并生成新版本（${fmtNum(version.wordCount)} 字，插图不计字数）` : '已保存（内容没有变化，未生成新版本）', 'success');
+    } catch (e) {
+      if (!isActive()) return;
+      cv.saving = false; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error');
+    }
+  }
+
+  function openActionPrompt(action) {
+    const label = CHAPTER_ACTION_LABEL[action] || action;
+    const placeholders = { generate: '可选：本章的额外写作要求（如：节奏慢一点，多写对白）', continue: '可选：续写方向（如：雨夜反转，角色更克制；续写 600 字）', rewrite: '可选：重写要求（如：改成第一人称；让对白更克制）', expand: '可选：扩写要求（如：扩写到 800 字，增加港口雾气的细节）', polish: '可选：润色要求（如：去 AI 腔、统一冷峻基调）' };
+    let el = null; let text = '';
+    const html = () => `<div class="modal-head"><div><h2 class="modal-title">${esc(label)}</h2><p class="modal-sub">${action === 'generate' ? 'AI 会按本章大纲与前情生成整章正文并保存为新版本。' : `AI 会对当前章节执行「${esc(label)}」并保存为新版本；你可以在下方补充要求（可留空）。`}</p></div><button type="button" class="icon-btn" data-ce-prompt="cancel" aria-label="关闭">${icon('x')}</button></div>
+      <div class="modal-body"><div class="field"><label class="f-label" for="cePromptInput">额外要求 <span class="opt">可选 · ≤2000 字</span></label><textarea id="cePromptInput" class="input" rows="3" maxlength="2000" placeholder="${esc(placeholders[action] || '')}">${esc(text)}</textarea></div><div class="field-note">模型输出质量依赖上游；生成结果会保留为版本，可随时在版本历史中恢复旧版。</div></div>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-ce-prompt="cancel">取消</button><button type="button" class="btn primary" data-ce-prompt="ok">${icon('sparkles')} 开始${esc(label)}</button></div>`;
+    openModal({
+      className: 'modal-md modal-ce-prompt', ariaLabel: `${label}要求`, html: html(),
+      onMount(node) {
+        el = node;
+        node.addEventListener('input', (ev) => { if (ev.target.id === 'cePromptInput') text = ev.target.value; });
+        node.addEventListener('click', (ev) => {
+          const b = ev.target.closest('[data-ce-prompt]'); if (!b) return;
+          if (b.dataset.cePrompt === 'cancel') { closeModal(); return; }
+          closeModal({ action, instructions: (el?.querySelector('#cePromptInput')?.value || text || '').trim() });
+        });
+      },
+      onClose(res) {
+        if (res && res.action === action) chapterGenerate(action, res.instructions || '').catch((e) => toast(errorText(e), 'error'));
+      },
+    });
+  }
+
+  async function chapterGenerate(action, instructions = '') {
+    const cv = st.chapterView; if (!cv || cv.generating) return;
+    cv.generating = action; cv.error = ''; renderCenter();
+    try {
+      const data = await api.post(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/generate`, { action, ...(instructions ? { instructions } : {}) });
+      if (!isActive()) return;
+      const ch = data.chapter;
+      if (st.chapterView?.chapterId === cv.chapterId) {
+        st.chapterView = { ...st.chapterView, chapter: ch, mode: 'read', blocks: [], dirty: false, generating: null, check: null, error: '', activeBlock: -1 };
+      }
+      const idx = st.chapters.findIndex((c) => c.id === cv.chapterId); if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], ...ch };
+      renderLeft(); renderCenter();
+      const warns = asArray(data.warnings);
+      toast(`已${CHAPTER_ACTION_LABEL[data.action] || data.action || action}并保存为新版本（${fmtNum(Number(ch.wordCount) || 0)} 字）`, 'success');
+      if (warns.length) toast(`模型提示：${warns[0]}`, 'info');
+    } catch (e) {
+      if (!isActive()) return;
+      cv.generating = null; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error');
+    }
+  }
+
+  async function runConsistencyCheck() {
+    const cv = st.chapterView; if (!cv || cv.checking) return;
+    cv.checking = true; cv.error = ''; renderCenter();
+    try {
+      const data = await api.post(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/check`, {});
+      if (!isActive()) return;
+      cv.checking = false; cv.check = data;
+      const idx = st.chapters.findIndex((c) => c.id === cv.chapterId); if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], consistency: data };
+      renderCenter();
+      toast(data.ok ? '一致性自检通过：未发现需处理的问题' : `一致性自检完成：发现需处理问题`, data.ok ? 'success' : 'warn');
+    } catch (e) { if (!isActive()) return; cv.checking = false; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error'); }
+  }
+
+  async function fixByConsistency() {
+    const cv = st.chapterView; const c = cv?.check; if (!cv || !c || cv.generating) return;
+    const issues = asArray(c.issues);
+    let msg = '请根据一致性自检的建议修订本章，保持其余情节不变：' + issues.slice(0, 6).map((it, i) => `${i + 1}) ${it.severity || ''} ${it.typeLabel || it.category || ''}：${it.description || it.conflict || ''} 建议：${it.suggestion || ''}`).join('；');
+    if (msg.length > 2000) msg = `${msg.slice(0, 1990)}…`;
+    cv.generating = 'fix'; cv.error = ''; renderCenter();
+    try {
+      const data = await api.post(`${base}/chat`, { message: msg, action: 'custom', chapterId: cv.chapterId });
+      if (!isActive()) return;
+      if (data?.messages?.user) st.messages.push(data.messages.user);
+      if (data?.messages?.assistant) st.messages.push(data.messages.assistant);
+      await reloadChapters();
+      const idx = st.chapters.findIndex((x) => x.id === cv.chapterId);
+      const ch = idx >= 0 ? st.chapters[idx] : null;
+      let full = ch;
+      if (ch) { const fresh = await api.get(`${base}/chapters/${encodeURIComponent(cv.chapterId)}`).catch(() => null); if (fresh?.chapter) full = fresh.chapter; }
+      if (st.chapterView?.chapterId === cv.chapterId) st.chapterView = { ...st.chapterView, chapter: full || cv.chapter, generating: null, check: (full?.consistency) || null, error: '' };
+      renderLeft(); renderCenter(); renderRight();
+      toast('已按自检建议修订并保存为新版本（可在版本历史对比）', 'success');
+    } catch (e) { if (!isActive()) return; cv.generating = null; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error'); }
+  }
+
+  // ---- 章节版本历史（并排对比 + 恢复）
+  async function openVersionsModal() {
+    const cv = st.chapterView; if (!cv) return;
+    let el = null; let items = []; let currentId = cv.chapter.currentVersionId || null; let selectedId = null; let selected = null; let loading = true; let loadErr = ''; let busy = false; let err = '';
+    const chapterTitle = cv.chapter.title || '';
+    const renderContent = (content) => (content && content.trim() ? `<div class="ver-content">${renderProjectContentHtml(content, { esc, imgUrl: (scheme, id) => (scheme === 'img' && imageById(id) ? api.mediaUrl(imageById(id).url) : '') })}</div>` : '<div class="tiny muted">（空白）</div>');
+    const html = () => {
+      if (loading) return '<div class="modal-loading"><span class="spinner"></span> 正在读取版本历史…</div>';
+      if (loadErr) return `<div class="modal-head"><div><h2 class="modal-title">版本历史</h2></div><button type="button" class="icon-btn" data-ver-action="close" aria-label="关闭">${icon('x')}</button></div><div class="modal-body"><div class="import-error" role="alert">${icon('info')}<div>${esc(loadErr)}</div></div><div class="row wrap justify-center"><button type="button" class="btn secondary" data-ver-action="reload">${icon('refresh')} 重试</button></div></div>`;
+      const fresh = items.slice().reverse();
+      return `<div class="modal-head"><div><h2 class="modal-title">版本历史 · ${esc(chapterTitle)}</h2><p class="modal-sub">每次生成、改写、手动保存与恢复都会存为版本（每章保留最近 200 版）。选择左侧任一版本，与当前版本并排对比；恢复不会删除任何历史。</p></div><button type="button" class="icon-btn" data-ver-action="close" aria-label="关闭" ${busy ? 'disabled' : ''}>${icon('x')}</button></div>
+        <div class="modal-body ver-modal-body">
+          ${err ? `<div class="import-error" role="alert">${icon('info')}<div>${esc(err)}</div></div>` : ''}
+          <div class="ver-layout">
+            <div class="ver-list" role="listbox" aria-label="版本列表">${fresh.length === 0 ? '<div class="tiny muted">本章还没有版本（保存或生成正文后会生成版本）。</div>' : fresh.map((v) => `<button type="button" class="ver-item ${selectedId === v.versionId ? 'active' : ''}" data-ver-action="select" data-id="${esc(v.versionId)}" ${busy ? 'disabled' : ''}>
+                <span class="ver-top"><b>${esc(ACTION_LABEL[v.action] || v.action || '版本')}</b>${v.isCurrent ? '<span class="tag ok">当前</span>' : ''}${selectedId === v.versionId ? '<span class="tag accent">对比中</span>' : ''}</span>
+                <span class="tiny muted">${esc(fmtDateTime(v.createdAt))} · ${fmtNum(v.wordCount || 0)} 字${v.imageCount ? ` · ${v.imageCount} 图` : ''}</span>
+                <span class="ver-preview">${esc(v.preview || '')}</span>
+              </button>`).join('')}</div>
+            <div class="ver-detail">${selected
+        ? `<div class="ver-detail-head"><div><b>${esc(ACTION_LABEL[selected.action] || selected.action || '版本')}</b> <span class="tiny muted">${esc(fmtDateTime(selected.createdAt))} · ${fmtNum(selected.wordCount || 0)} 字${selected.instructions ? ` · ${esc(selected.instructions)}` : ''}</span></div><button type="button" class="btn primary sm" data-ver-action="restore" ${busy || selected.isCurrent ? 'disabled' : ''} title="${selected.isCurrent ? '这就是当前版本' : '恢复为当前版本（新建一个版本，不删除历史）'}">${busy ? '<span class="spinner sm"></span>' : icon('refresh')} ${selected.isCurrent ? '当前版本' : '恢复此版本'}</button></div>
+            <div class="ver-compare"><div class="ver-col"><div class="ver-col-title">当前版本</div>${renderContent(cv.chapter.content || '')}</div><div class="ver-col"><div class="ver-col-title">所选版本</div>${renderContent(selected.content || '')}</div></div>`
+        : `<div class="ver-empty">${icon('clock')}<p>从左侧选择一个版本，查看内容并与当前版本并排对比。</p></div>`}</div>
+          </div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-ver-action="close" ${busy ? 'disabled' : ''}>关闭</button></div>`;
+    };
+    const paint = () => { if (el) el.innerHTML = html(); };
+    const load = async () => {
+      loading = true; loadErr = '';
+      try { const data = await api.get(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/versions`); items = asArray(data?.items); currentId = data?.currentVersionId || currentId; } catch (e) { loadErr = errorText(e); }
+      loading = false; paint();
+    };
+    openModal({
+      className: 'modal-wide modal-versions', ariaLabel: '版本历史', html: '<div class="modal-loading"><span class="spinner"></span> 正在读取版本历史…</div>',
+      onMount(node) {
+        el = node;
+        node.addEventListener('click', async (ev) => {
+          const b = ev.target.closest('[data-ver-action]'); if (!b || b.disabled) return;
+          const action = b.dataset.verAction;
+          if (action === 'close') { if (!busy) closeModal(); return; }
+          if (action === 'reload') { load(); return; }
+          if (action === 'select') {
+            selectedId = b.dataset.id; busy = true; err = ''; paint();
+            try { const data = await api.get(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/versions/${encodeURIComponent(selectedId)}`); selected = data.version; } catch (e) { err = errorText(e); selected = null; }
+            busy = false; paint(); return;
+          }
+          if (action === 'restore') {
+            if (!selected || selected.isCurrent) return;
+            busy = true; err = ''; paint();
+            try {
+              const data = await api.post(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/versions/${encodeURIComponent(selected.versionId)}/restore`, {});
+              busy = false; closeModal();
+              if (!isActive()) return;
+              const idx = st.chapters.findIndex((c) => c.id === cv.chapterId); if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], ...data.chapter };
+              if (st.chapterView?.chapterId === cv.chapterId) st.chapterView = { ...st.chapterView, chapter: data.chapter, mode: 'read', blocks: [], dirty: false, check: null, error: '' };
+              renderLeft(); renderCenter();
+              toast(`已恢复为所选版本的内容并生成新版本（旧历史保留）`, 'success');
+            } catch (e) { busy = false; err = errorText(e); paint(); toast(err, 'error'); }
+          }
+        });
+      },
+      onClose() { el = null; },
+    });
+    load();
+  }
+
+  // ------------------------------------------------------------------ 导出 / 删除 / 设置保存
+  async function exportBook(format) {
+    st.exportOpen = false; renderTop();
+    const fallback = { txt: '全书.txt', md: '全书.md', mdzip: '全书-Markdown.zip', epub: '全书.epub' }[format] || 'export.bin';
+    try {
+      const url = `${base}/export?format=${encodeURIComponent(format)}`;
+      toast(`正在生成导出文件…`, 'info');
+      const r = await downloadWithAuth(url, { fallbackName: fallback });
+      toast(`已开始下载：${r.filename}`, 'success');
+    } catch (e) { toast(errorText(e), 'error'); }
+  }
+
+  async function exportChapter() {
+    const cv = st.chapterView; if (!cv) return;
+    try {
+      toast('正在生成单章 TXT…', 'info');
+      const r = await downloadWithAuth(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/export?format=txt`, { fallbackName: 'chapter.txt' });
+      toast(`已开始下载：${r.filename}`, 'success');
+    } catch (e) { toast(errorText(e), 'error'); }
+  }
+
+  async function deleteProject() {
+    const ok = await confirmDialog({ title: '删除这部作品？', text: `将删除《${st.project.title}》的大纲、章节、版本、故事圣经、图片库与全部创作数据，无法恢复。参考书库中的书不受影响。`, confirmText: '删除作品', danger: true });
+    if (!ok) return;
+    try {
+      await api.del(base);
+      stopAutoPolling();
       store.invalidate('works');
-      emit('works:changed');
+      document.dispatchEvent(new CustomEvent('works:changed'));
       toast('作品已删除', 'success');
       navigate('/works');
-    } catch (err) {
-      state.deleting = false; paint();
-      toast(errorText(err), 'error');
+    } catch (e) { toast(errorText(e), 'error'); }
+  }
+
+  async function onSetMode(value) {
+    if (st.project.writingMode === value) return;
+    try {
+      if (value === 'fanfic' && !st.project.fanficSourceBookId) {
+        const books = await store.loadBooks(true).catch(() => []);
+        if (!books.length) { toast('同人续写·改写需要先到参考书库导入来源原书', 'warn'); return; }
+        openSourceBookPicker(books, async (bookId) => {
+          try {
+            const data = await api.patch(base, { writingMode: 'fanfic', fanficSourceBookId: bookId });
+            st.project = data.project; renderTop(); renderCenter(); renderRight();
+            toast('已切换为「同人续写·改写」并指定来源原书：后续生成会参考原书人物、设定、前情与文风', 'success');
+          } catch (e) { toast(errorText(e), 'error'); }
+        });
+        return;
+      }
+      const data = await api.patch(base, { writingMode: value });
+      st.project = data.project; renderTop(); renderCenter(); renderRight();
+      toast(value === 'fanfic' ? '已切换为「同人续写·改写」：后续写作会沿用来源原书的人物/设定/文风；已有大纲与正文不会自动改动' : '已切换为「原创参照」：后续写作会写全新的故事，不再沿用原书人物与世界观；已有大纲与正文不会自动改动', 'success');
+    } catch (e) { toast(errorText(e), 'error'); }
+  }
+
+  function openSourceBookPicker(books, onChoose) {
+    openModal({
+      className: 'modal-md modal-sourcebook', ariaLabel: '选择同人来源原书',
+      html: `<div class="modal-head"><div><h2 class="modal-title">选择同人来源原书</h2><p class="modal-sub">同人续写·改写必须指定来源原书；原书正文片段与口味档案会在写作时作为素材。请确保你有相应授权。</p></div><button type="button" class="icon-btn" data-sb-close aria-label="关闭">${icon('x')}</button></div>
+        <div class="modal-body"><div class="sb-list">${books.map((b) => `<button type="button" class="sb-item" data-sb-pick data-id="${esc(b.id)}"><b>《${esc(b.title)}》</b><span class="tiny muted">${esc(b.author || '佚名')} · ${fmtNum(b.chapterCount || 0)} 章${b.sample ? ' · 示例' : ''}</span></button>`).join('')}</div></div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-sb-close>取消</button></div>`,
+      onMount(el) {
+        el.addEventListener('click', (ev) => {
+          const pick = ev.target.closest('[data-sb-pick]'); if (pick) { const id = pick.dataset.id; closeModal(); onChoose(id); return; }
+          if (ev.target.closest('[data-sb-close]')) closeModal();
+        });
+      },
+    });
+  }
+
+  async function onSetPacing(value) {
+    if (st.project.pacing === value) return;
+    try {
+      const data = await api.patch(base, { pacing: value });
+      st.project = data.project; renderTop(); renderCenter(); renderRight();
+      toast(value === 'auto' ? '已切换为「全自动连写」：确认大纲后可一键连续写作，自动维护故事圣经与一致性自检；已有正文不会改动' : '已切换为「人机协作」：确认大纲后由你在对话里逐章指挥写作；已有正文不会改动', 'success');
+    } catch (e) { toast(errorText(e), 'error'); }
+  }
+
+  // ------------------------------------------------------------------ 事件委托
+  const onClick = async (ev) => {
+    const filterBtn = ev.target.closest('[data-chapter-filter]');
+    if (filterBtn) { st.chapterFilter = filterBtn.dataset.chapterFilter || 'all'; renderLeft(); return; }
+    const exportBtn = ev.target.closest('[data-export]');
+    if (exportBtn) { await exportBook(exportBtn.dataset.export); return; }
+    if (st.exportOpen && !ev.target.closest('.export-wrap')) { st.exportOpen = false; renderTop(); }
+    const ceActionBtn = ev.target.closest('[data-ce-action]');
+    if (ceActionBtn) {
+      const cv = st.chapterView; if (!cv) return;
+      const action = ceActionBtn.dataset.ceAction; const index = Number(ceActionBtn.dataset.index);
+      if (action === 'move-up' || action === 'move-down') return; // 图片上/下移走 data-studio-action
+      if (action === 'delete-image') {
+        const b = cv.blocks[index]; if (!b) return;
+        cv.blocks.splice(index, 1); if (cv.blocks.length === 0) cv.blocks.push({ type: 'text', text: '' });
+        cv.activeBlock = -1; cv.dirty = true; renderCenter(); return;
+      }
+      return;
+    }
+    const btn = ev.target.closest('[data-studio-action]'); if (!btn || btn.disabled) return;
+    const action = btn.dataset.studioAction;
+    if (action === 'reload-page') { loadInitial(); return; }
+    if (action === 'retry-open-chapter') { openChapter(btn.dataset.id || st.chapterView?.chapterId, 'read'); return; }
+    if (action === 'toggle-export') { st.exportOpen = !st.exportOpen; renderTop(); return; }
+    if (action === 'delete-project') { await deleteProject(); return; }
+    if (action === 'set-mode') { await onSetMode(btn.dataset.value); return; }
+    if (action === 'set-pacing') { await onSetPacing(btn.dataset.value); return; }
+    if (action === 'toggle-chapters') { st.chaptersCollapsed = !st.chaptersCollapsed; renderLeft(); return; }
+    if (action === 'right-tab') { st.rightTab = btn.dataset.tab; renderRight(); return; }
+    if (action === 'open-chapter') { await openChapter(btn.dataset.id, 'read'); return; }
+    if (action === 'back-to-chat') { st.chapterView = null; st.exportOpen = false; renderLeft(); renderCenter({ scrollTop: true }); return; }
+    if (action === 'generate-outline') { await generateOutline(); return; }
+    if (action === 'confirm-outline') { await confirmOutline(); return; }
+    if (action === 'outline-edit') { openOutlineEditor(); return; }
+    if (action === 'auto-start') { await startAutoWrite(); return; }
+    if (action === 'auto-pause') { await autoAction('pause'); return; }
+    if (action === 'auto-resume') { await autoAction('resume'); return; }
+    if (action === 'auto-cancel') { await autoAction('cancel'); return; }
+    if (action === 'send-chat') { await sendChat(st.chatDraft); return; }
+    if (action === 'retry-chat') { if (st.lastFailedMessage) { st.chatError = ''; await sendChat(st.lastFailedMessage); } return; }
+    if (action === 'quick-chip') { await sendChat(btn.dataset.message); return; }
+    if (action === 'extract-characters') { await extractCharacters(); return; }
+    if (action === 'open-character') { openCharacterModal(btn.dataset.id); return; }
+    if (action === 'chapter-edit') { enterEditState(); renderCenter(); setTimeout(() => { const first = container.querySelector('.ce-text'); if (first) { first.focus(); } }, 30); return; }
+    if (action === 'cancel-edit') {
+      const cv = st.chapterView; if (!cv) return;
+      if (cv.dirty) { const ok = await confirmDialog({ title: '放弃未保存的修改？', text: '当前编辑内容尚未保存，放弃后恢复为上次保存的正文。', confirmText: '放弃修改', danger: true }); if (!ok) return; }
+      st.chapterView = { ...cv, mode: 'read', blocks: [], dirty: false, error: '', activeBlock: -1 }; renderCenter(); return;
+    }
+    if (action === 'save-chapter') { await saveChapter(); return; }
+    if (action === 'chapter-insert-image') {
+      const cv = st.chapterView; if (!cv || cv.mode !== 'edit') return;
+      openImagePicker({ projectId: pid, title: '插入图片到章节', onPick: (img) => { if (img) insertImageBlock(img); } });
+      return;
+    }
+    if (action === 'ce-move-image') {
+      const cv = st.chapterView; if (!cv) return; const i = Number(btn.dataset.index); const dir = Number(btn.dataset.dir); const j = i + dir;
+      if (!cv.blocks || i < 0 || j < 0 || j >= cv.blocks.length) return;
+      const [it] = cv.blocks.splice(i, 1); cv.blocks.splice(j, 0, it); cv.activeBlock = -1; cv.dirty = true; renderCenter(); return;
+    }
+    if (action === 'ce-delete-image') {
+      const cv = st.chapterView; if (!cv) return; const i = Number(btn.dataset.index);
+      if (!cv.blocks || !cv.blocks[i]) return; cv.blocks.splice(i, 1); if (cv.blocks.length === 0) cv.blocks.push({ type: 'text', text: '' }); cv.activeBlock = -1; cv.dirty = true; renderCenter(); return;
+    }
+    if (action === 'chapter-versions') { await openVersionsModal(); return; }
+    if (action === 'chapter-check') { await runConsistencyCheck(); return; }
+    if (action === 'consistency-fix') { await fixByConsistency(); return; }
+    if (action === 'chapter-generate') { openActionPrompt(btn.dataset.value); return; }
+    if (action === 'export-chapter') { await exportChapter(); return; }
+    if (action === 'save-bible') { await saveBible(); return; }
+    if (action === 'update-bible') { await updateBibleFromChapter(); return; }
+    if (action === 'bible-add-char') { mutateBibleDraft((d) => { d.characters = asArray(d.characters); d.characters.push({ name: '', role: '', identity: '', short: '', detailed: '', currentState: '', traits: [], appearIn: [] }); }); return; }
+    if (action === 'bible-del-char') { mutateBibleDraft((d) => { d.characters = asArray(d.characters); d.characters.splice(Number(btn.dataset.index), 1); }); return; }
+    if (action === 'bible-add-timeline') { mutateBibleDraft((d) => { d.timeline = asArray(d.timeline); d.timeline.push({ time: '', event: '', chapter: '' }); }); return; }
+    if (action === 'bible-del-timeline') { mutateBibleDraft((d) => { d.timeline = asArray(d.timeline); d.timeline.splice(Number(btn.dataset.index), 1); }); return; }
+    if (action === 'bible-add-foreshadow') { mutateBibleDraft((d) => { d.foreshadowing = asArray(d.foreshadowing); d.foreshadowing.push({ content: '', setupChapter: '', revealChapter: '', status: 'planned' }); }); return; }
+    if (action === 'bible-del-foreshadow') { mutateBibleDraft((d) => { d.foreshadowing = asArray(d.foreshadowing); d.foreshadowing.splice(Number(btn.dataset.index), 1); }); return; }
+  };
+
+  const onInput = (ev) => {
+    const t = ev.target;
+    if (t.id === 'chatInput') { st.chatDraft = t.value; return; }
+    if (t.id === 'outlineInstructions') { st.outlineInstrDraft = t.value; return; }
+    if (t.id === 'charPrompt') return;
+    if (t.dataset.ceBlock !== undefined) {
+      const cv = st.chapterView; if (!cv) return; const i = Number(t.dataset.ceBlock); if (!cv.blocks?.[i]) return;
+      cv.blocks[i].text = t.value; cv.activeBlock = i;
+      t.style.height = 'auto'; t.style.height = `${Math.max(64, t.scrollHeight + 2)}px`;
+      markDirty(); return;
+    }
+    if (t.dataset.ceCaption !== undefined) {
+      const cv = st.chapterView; if (!cv) return; const i = Number(t.dataset.ceCaption); if (cv.blocks?.[i]) { cv.blocks[i].caption = t.value; markDirty(); } return;
+    }
+    if (t.dataset.bibleKind !== undefined) {
+      const d = st.bibleDraft; if (!d) return;
+      // data-bible-kind="character" 对应 draft.characters（复数），timeline / foreshadowing 同名
+      const key = t.dataset.bibleKind === 'character' ? 'characters' : t.dataset.bibleKind;
+      const list = asArray(d[key]); const item = list[Number(t.dataset.index)]; if (!item) return;
+      item[t.dataset.field] = t.value; return;
+    }
+    if (t.dataset.bibleWorld !== undefined) {
+      const d = st.bibleDraft; if (!d) return; d.world = d.world || {}; if (t.dataset.bibleWorld === 'rules') d.world.rules = t.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean); else d.world[t.dataset.bibleWorld] = t.value; return;
     }
   };
 
-  const onClick = (ev) => {
-    const btn = ev.target.closest('[data-work-action]');
-    if (!btn) return;
-    if (btn.dataset.workAction === 'retry') load();
-    else if (btn.dataset.workAction === 'delete') removeWork();
+  const onChange = async (ev) => {
+    const t = ev.target;
+    if (t.dataset?.ceWidth !== undefined) {
+      const cv = st.chapterView; if (!cv) return; const i = Number(t.dataset.ceWidth); if (cv.blocks?.[i]) { cv.blocks[i].width = ['small', 'medium', 'large'].includes(t.value) ? t.value : 'medium'; markDirty(); const fig = t.closest('.ce-image-block'); if (fig) { fig.classList.remove('width-small', 'width-medium', 'width-large'); fig.classList.add(`width-${cv.blocks[i].width}`); } }
+      return;
+    }
+    if (t.dataset?.bibleKind === 'foreshadowing' && t.dataset?.field === 'status') { const d = st.bibleDraft; const list = asArray(d?.['foreshadowing']); const item = list[Number(t.dataset.index)]; if (item) item.status = t.value; }
   };
+
+  const onKeydown = (ev) => {
+    const t = ev.target;
+    if (t.id === 'chatInput' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); if (!st.chatBusy) sendChat(st.chatDraft); return; }
+    if (t.dataset?.ceBlock !== undefined && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); saveChapter(); }
+  };
+
+  const onFocusin = (ev) => {
+    const t = ev.target;
+    if (t.dataset?.ceBlock !== undefined) { const cv = st.chapterView; if (cv) cv.activeBlock = Number(t.dataset.ceBlock); }
+  };
+
   container.addEventListener('click', onClick);
-  ctx.onCleanup(() => container.removeEventListener('click', onClick));
-  await load();
+  container.addEventListener('input', onInput);
+  container.addEventListener('change', onChange);
+  container.addEventListener('keydown', onKeydown);
+  container.addEventListener('focusin', onFocusin);
+  ctx.onCleanup(() => {
+    dead = true; stopAutoPolling();
+    for (const un of unsubs) { try { un?.(); } catch { /* ignore */ } }
+    unsubs.clear();
+    container.removeEventListener('click', onClick);
+    container.removeEventListener('input', onInput);
+    container.removeEventListener('change', onChange);
+    container.removeEventListener('keydown', onKeydown);
+    container.removeEventListener('focusin', onFocusin);
+  });
+
+  await loadInitial();
 }

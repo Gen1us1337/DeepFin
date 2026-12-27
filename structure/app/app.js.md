@@ -55,3 +55,8 @@ console.log(await res.json());
 - 鉴权：`isSsePath` 改为 `allowsQueryToken(pathname)` —— GET 的 `/api/v1/events`、`/api/v1/tasks/:id/events`、`/api/v1/projects/:id/media/:file` 允许 `?token=`；其余路径 token 开启时仍需 Bearer。
 - `close()` 先 `updateChecker.stop()`，其余关闭逻辑（hub、server、tasks、plugins）不变。
 - 测试：`tests/projects-api.test.mjs`（启动自动检查、媒体 ?token、全部新路由）、`tests/creation.test.mjs`。
+
+---
+
+## 里程碑 4 增补
+- import `ProjectImageService`：在 projects 装配中创建 `imageLibrary = new ProjectImageService({ store: projectStore, settings, logger })`，注入 `projectService/chapterService/characterService` 的 `imageLibrary`，并在 `services.imageLibrary` 暴露；`allowsQueryToken` 增加 `GET /api/v1/books/:id/assets/:assetId`（与既有 media、export、chapters 导出等一致支持 `?token=`）。

@@ -31,3 +31,8 @@ data/taste/global.json、data/books/<id>/profile.json、data/projects/<id>/{chap
 - 口味档案是默认偏好而非硬限制；用户要求与大纲在提示词中优先级更高。
 - 例句检索失败不会使章节生成失败（上下文为空并记录 `meta.examplesMode`）。
 测试：`tests/creation.test.mjs`（口味、前情、人物、伏笔、原书素材）。
+
+---
+
+## 里程碑 4 增补
+- `buildRecap` 的上一章结尾、原书章节节选、`splitPassages` 全部先经 `extractPlainText` 去插图标记（参考书 `asset:` 与作品 `img:` 均不进入模型上下文）；口味分析/摘要/写作提示词只含文字。

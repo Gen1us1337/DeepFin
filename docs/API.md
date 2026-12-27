@@ -1078,3 +1078,155 @@ await api.put(`/books/${bookId}/profile`, { overall: '偏爱冷色意象与克�
 | `PROFILE_NOT_FOUND`（既有） | 404 | `PUT /books/:id/profile` 时该书尚无档案（未分析） |
 | `TASK_NOT_FOUND`（既有） | 404 | 取消/查询不存在的任务 |
 | 401 `UNAUTHORIZED` | 401 | Token 启用后缺少/错误令牌；公开设置不回显明文 |
+
+---
+
+## 14. 里程碑 4 · 创作台、章节插图与图片库、导出增强、EPUB 插图导入
+
+本章只列里程碑 4 新增/变更的部分；统一响应包 `{ ok: true, data }` / `{ ok: false, error: { code, message, details? } }`、鉴权（`Authorization: Bearer <token>` 或媒体/下载/SSE 的 `?token=`）、`/api/v1` 前缀均沿用第 1~13 章。**导入、导出、图片处理全部是确定性代码，不调用任何大模型**；执行 LLM 的只有既有的 01–09 创作/分析管线。
+
+### 14.1 章节正文的扩展 Markdown 与插图标记
+
+作品章节 `content` 仍是 Markdown 文本，只新增一种独占一行的插图标记：
+
+```
+![图注](img:<imageId>){width=small|medium|large}
+```
+
+- `img:<imageId>` 必须是**本项目图片库** `images.json` 中存在的图片；`imageId` 形如 `img_xxxxxxxx_xxxxxxxx`。不存在的、已删除的、格式不合法的、以及非 `img:` 协议（如 `asset:`、`http:`、`file:`、`data:`）的标记一律被移除（所在行删除）。
+- `width` 仅接受 `small|medium|large`，缺省/非法按 `medium`；前端显示为 40% / 70% / 100%，EPUB 中对应 `width-small|width-medium|width-large` 的 CSS 类。
+- 图注最长 120 字，去除方括号与换行；为空时前端/导出显示「插图」。同一条正文里可多次引用同一张图；一个标记必须独占一行（标记前后的空白/多余内容会被清理）。
+- 保存（`PUT /chapters/:cid`）时，如果标记被写在一行文字中间，服务端会把它「提升」为独立行并放在该行文字之后（`explodeInlineImageMarkers`），再校验清理。
+- **字数口径**：`wordCount` / `charCount` 只统计纯文本（去掉全部空白字符后按字符数计，中文按字）；**插图标记与图注不计字数**。
+- **纯文本隔离**：发给模型的正文、前情摘要、一致性自检、故事圣经更新、口味分析、章节试读字数等均使用 `extractPlainText(content)` 的去图正文；AI 改写（重写/扩写/润色）在生成后会通过 `preserveImagesAfterEdit` 把原有插图标记保留并追加到新正文末尾（续写保留原含图正文；手动编辑则完全以你提交的内容为准，仅做校验清理）。
+- **读取时清理**：`GET /projects/:id/chapters/:cid` 返回的 `content`/`wordCount` 已按清理后的内容计算（不写盘）；章节列表的 `hasContent` 用「有可渲染内容（文字或有效插图）」判断。版本列表 `preview` 为纯文本，新增 `imageCount`（该版本引用的有效图片数，可重复引用计数）。
+- 版本 `GET /versions/:vid` 返回的 `content` 同样经过清理（失效图片标记被移除），`imageCount` 同上；`restore` 恢复的是清理后的内容。
+- 手动保存 `PUT /chapters/:cid` body `{ content }`：空内容（清理后既无文字也无有效图片）返回 400 `VALIDATION_ERROR`；保存成功生成新版本，返回 `{ chapter, version }`（既有字段不变）。
+
+示例：手动保存
+
+```http
+PUT /api/v1/projects/p_xxx/chapters/ch_xxx HTTP/1.1
+Content-Type: application/json
+
+{ "content": "雾从港口漫上来。![雾港码头](img:img_abc_123){width=large}\n\n柜台上的信堆得很高。" }
+```
+
+服务端保存为两段文字中间夹一个独占行的图片标记（图注 120 字内、宽度 `large`）；返回的 `chapter.wordCount` 不含图注与标记。
+
+### 14.2 作品图片库（项目图片库）
+
+作品目录下新增 `images.json`（索引，schemaVersion 1）与 `images/`（文件）。`images.json` 记录字段：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | `img_<时间前缀>_<随机>` |
+| `type` | `generated`（AI 生成）或 `uploaded`（上传） |
+| `file` / `mime` / `bytes` | 文件名（即 `<id>.<ext>`）、MIME、字节数 |
+| `characterId` | 关联人物（人物形象图）；自由图片为 `null` |
+| `caption` | 图注 / 情节描述（≤300 字，默认上传时可为空；人物形象图默认「<人物名>·形象图」） |
+| `style` / `prompt` / `model` | 画风、提示词、模型（画图工坊后续会写入；现有人物形象图 `prompt`/`model` 由生成接口填入） |
+| `width` / `height` | 像素尺寸（当前为 `null`，后续增强） |
+| `createdAt` / `source` | ISO 时间；`character-image` / `character-upload` / `upload` / `import` 等来源 |
+| `url` | 响应中附加：`/api/v1/projects/<id>/media/<file>`（读取时带 Token 可用 `?token=`） |
+
+| 方法 & 路径 | 说明 | 请求 | 成功响应 | 错误 |
+|---|---|---|---|---|
+| `GET /api/v1/projects/:id/images` | 列出本项目图片（按创建时间倒序） | — | `200 { items: [image], total }`（每项含 `url`） | 404 `PROJECT_NOT_FOUND` |
+| `POST /api/v1/projects/:id/images` | 上传本地图片到图片库 | `multipart/form-data`：`file`（必填，PNG/JPG/WEBP）+ 可选 `caption`；或直接发送原始字节（`Content-Type: image/png|jpeg|webp`，`?caption=...&filename=...`） | `201 { image }` | 400 `IMAGE_INVALID`（缺少文件、空、GIF/SVG/伪装扩展名/魔数不符、caption 超 300 字）；413 `PAYLOAD_TOO_LARGE`（超过 `security.maxImageBytes`，默认 8MB）；415 `UNSUPPORTED_MEDIA_TYPE`（JSON 等非图片请求） |
+| `PATCH /api/v1/projects/:id/images/:imageId` | 更新图注/情节描述 | `{ "caption": "..." }`，仅允许 `caption` 字段（0~300 字；空字符串允许） | `200 { image }` | 400 `VALIDATION_ERROR`（未知字段/缺少 caption/超长）；404 `IMAGE_NOT_FOUND` |
+| `DELETE /api/v1/projects/:id/images/:imageId` | 删除图片（同时删文件；解除故事圣经人物的 `image`/`imageHistory` 引用；不修改正文，失效标记在读取/保存/导出时被清理） | — | `200 { deleted: true, id }` | 404 `IMAGE_NOT_FOUND` |
+| `GET /api/v1/projects/:id/media/:file`（既有） | 读取图片库文件（受控：只服务 `images/` 内 png/jpg/jpeg/gif/webp，防路径穿越；`Cache-Control: private, max-age=300`；支持 `?token=`） | — | `200` 图片字节流 | 404 `MEDIA_NOT_FOUND` |
+
+**校验细节**：只接受 PNG（`89 50 4E 47`）、JPEG（`FF D8 FF`）、WEBP（`RIFF....WEBP`）三种魔数；GIF/SVG 即使扩展名是 `.png` 也拒绝（`IMAGE_INVALID`）。文件名一律由服务端生成，不使用用户文件名落盘。
+
+**人物形象图并入同一图库**：`POST /projects/:id/characters/:cid/image/generate` 与 `POST .../image/upload`（既有接口）成功后，会经 `ProjectImageService.registerCharacterImage` 在图库登记一条 `characterId` 记录（生成图 `type: 'generated'`、上传图 `type: 'uploaded'`；caption 默认「<人物名>·形象图」），响应在旧字段之外新增 `libraryImage`（失败仅记录 warning，不影响人物接口成功）。旧数据（只有 `character.image`、未登记图库）的兼容：首次 `GET /projects/:id/images` 或章节校验调用 `validIds/list` 时，会按 `file` 去重把旧人物形象图懒登记到 `images.json`（不回写旧人物对象）。
+
+**人物上传接口限制**（既有，补充口径）：`POST /projects/:id/characters/:cid/image/upload` 同样要求 PNG/JPG/WEBP 魔数、≤ `security.maxImageBytes`；GIF/SVG 拒绝。
+
+### 14.3 导出增强（确定性代码，不调用 AI）
+
+| 方法 & 路径 | 查询参数 | 说明 | 成功响应 | 错误 |
+|---|---|---|---|---|
+| `GET /api/v1/projects/:id/chapters/:cid/export` | `format=txt`（默认；当前仅支持 `txt`） | 单章导出 TXT：一章一个 `.txt`，第一行为章节标题 `第N章 标题`，正文纯文本（去掉 Markdown 强调标记），插图位置输出占位行 `[插图：图注]`（无图注 `[插图]`） | `200 text/plain; charset=utf-8`（UTF-8 无 BOM） | 404 `PROJECT_NOT_FOUND`/`CHAPTER_NOT_FOUND`；400 `VALIDATION_ERROR`（format 非 txt、章节无正文） |
+| `GET /api/v1/projects/:id/export` | `format=txt|md|mdzip|epub`（默认 `txt`） | 全书导出，只包含**已写章节**（`status` 为 draft/done 且内容非空；pending 跳过） | 见下表 | 404 `PROJECT_NOT_FOUND`；400 `VALIDATION_ERROR`（format 非法；`mdzip`/`epub` 时没有任何已写章节；txt/md 允许无已写章节，只输出书名/标题） |
+
+单章导出的响应头：`Content-Type: text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="chapter-<cid>.txt"; filename*=UTF-8''<第NNN章-标题.txt>`（文件名规则 `第003章-标题`，标题做文件名安全替换），并带：`X-Export-Format: txt`、`X-Export-Chapters: 1`、`X-Export-WordCount: <纯文本字数>`、`X-Export-Images: <正文中插图标记出现次数>`（无图时为 0）。示例文件名：`第003章-雾港来信.txt`。
+
+全书导出各格式：
+
+| format | Content-Type | 文件结构 | 插图处理 |
+|---|---|---|---|
+| `txt` | `text/plain; charset=utf-8` | 书名行 + 各卷标题 + 各章 `第N章 标题` + 正文；`X-Export-Format: txt` | 独占行占位 `[插图：图注]` / `[插图]`（不打包图片） |
+| `md` | `text/markdown; charset=utf-8` | 单个 `.md`：`# 书名`、卷标题、章标题、正文；引用改为 `![图注](images/<file>){width=...}` | **不内嵌图片**；图片链接指向与 `.md` 同级的 `images/` 目录，需自行携带图片；缺失图片退化为占位说明 |
+| `mdzip` | `application/zip` | ZIP：`<书名>.md` + `images/<file>`（只打包被正文引用且存在的图片）；下载文件名为 `<书名>-Markdown.zip` | Markdown 内图片引用相对路径 `images/<file>`，解压即可直接用 Markdown 阅读器显示 |
+| `epub` | `application/epub+zip` | EPUB 3.x（纯 Node 标准库打包）：首条 `mimetype`（stored，未压缩，内容 `application/epub+zip`）→ `META-INF/container.xml` → `OEBPS/content.opf`（`version="3.0"`，`dc:title`/`dc:language`/`dc:identifier`（`urn:uuid:` 由书名派生）/`dcterms:modified`）→ `OEBPS/nav.xhtml`（EPUB3 导航）→ `OEBPS/toc.ncx`（兼容旧阅读器）→ `OEBPS/css/style.css` → `OEBPS/text/chap-0001.xhtml` …（每章一个 XHTML，含 `<h2>` 标题、段落 `<p>`、`<figure class="illustration width-…"><img src="../images/…" alt=""/><figcaption>图注</figcaption></figure>`，所有文本/属性 XML 转义）→ `OEBPS/images/<file>`（只含被有效引用的图片） | 图注作为 `<figcaption>`；缺失图片输出 `<p class="figure-missing">［插图缺失：图注］</p>`；不打包未引用图片 |
+
+全书导出的公共响应头：`Content-Disposition`（`filename*=UTF-8''<书名>.<ext>`；mdzip 为 `<书名>-Markdown.zip`）、`X-Export-Format: txt|md|mdzip|epub`、`X-Export-Chapters: <已写章节数>`、`X-Export-WordCount: <各章纯文本字数之和>`、`X-Export-Images: <正文中有效插图标记出现次数>`（mdzip/epub 实际打包的图片文件为去重后存在且被引用的图片）。TXT、EPUB、MD 都是确定性转换，不调用任何模型（测试断言导出前后 LLM mock 请求计数不变）。
+
+### 14.4 EPUB 导入解析原书插图
+
+`POST /api/v1/books/import`（既有接口）解析 EPUB 时新增插图处理（TXT 无变化）：
+
+- **识别**：章节 XHTML 中的 `<img src="…">`（及 `data-src` 懒加载属性）、`<svg><image xlink:href|href="…">`；`src` 可为 EPUB 包内相对路径或 `OEBPS/...` 绝对包内路径。SVG 矢量文件本身、远程 `http(s)`、`data:`、`mailto:`、`javascript:` 一律不导入并写入导入 `warnings`。
+- **校验与限额**：按文件头魔数只接受 PNG / JPEG / GIF / WEBP；**每本书最多 200 张、单张 ≤ 5MB、合计 ≤ 30MB**；超限/无法识别的图片被跳过并 warning；文件名由服务端生成（`a0001.png` …），原始名只记录在元数据中，不落盘为路径。
+- **落盘**：图片写入 `data/books/<bookId>/assets/<assetId>.<ext>`，并写 `assets.json`（`{ schemaVersion:1, assets:[{id,file,mime,bytes,originalName,caption,width?,height?,createdAt}] }`）。`meta.json` 新增 `imageCount`（成功导入的原书插图数）与 `assetCount`。
+- **章节正文**：图片在原位置被替换成独占行的 `![图注](asset:<assetId>){width=medium}` 标记（图注取 `alt`/`title`，清洗后 ≤120 字；无 alt 则为空）。`chapters.json` 的 `charCount` 仍只统计纯文本（不包含插图与标记）。原书章节接口 `GET /books/:id/chapters/:index` 返回的 `content` 含有 `asset:` 标记，前端阅读/试读时渲染成图片；**口味分析、故事圣经、摘要等文本处理全部通过 `extractPlainText` 去掉插图标记**。
+- **读取路由**：`GET /api/v1/books/:id/assets/:assetId`（新增）返回原书插图字节流；`assetId` 必须匹配 `^[A-Za-z0-9_-]{1,40}$` 且存在于 `assets.json`；只读取 `assets/` 下的 png/jpg/jpeg/gif/webp；响应 `Cache-Control: private, max-age=600`、`X-Content-Type-Options: nosniff`；支持 `?token=`（已加入媒体查询令牌白名单）；不存在返回 404 `ASSET_NOT_FOUND`。书籍列表/详情/导入结果中的 `imageCount` 可用于展示「N 张原书插图（仅预览/阅读显示，口味分析只用文字）」。
+- 未导入 SVG 的原文 `<svg>` 内容在纯文本提取时仍按既有 HTML→文本逻辑处理，不会变成可执行脚本；导入的 XHTML/OPF 从不直接提供给浏览器渲染。
+
+### 14.5 里程碑 4 新增错误码与字段/行为变更
+
+| 项 | 值/位置 | 说明 |
+|---|---|---|
+| `IMAGE_NOT_FOUND`（新增错误码） | 404 | 图片库 PATCH/DELETE 或人物关联引用了不存在的图片 |
+| `ASSET_NOT_FOUND`（新增错误码） | 404 | `GET /books/:id/assets/:assetId` 找不到资源（ID 非法或文件不存在） |
+| `CHAPTER_NOT_FOUND`（既有） | 404 | 单章导出/章节读取不存在章节 |
+| `VALIDATION_ERROR`（既有） | 400 | 手动保存空内容；恢复版本后内容为空或无可渲染内容；导出 format 非法；mdzip/epub 无已写章节；大纲/故事圣经校验 |
+| `PAYLOAD_TOO_LARGE`（既有） | 413 | 上传图片超过 `security.maxImageBytes` |
+| `character.image/generate` & `image/upload` 响应 | 新增 `libraryImage` | 与图库记录一致（失败时无该字段并写 warning，旧字段不变） |
+| `GET /chapters/:cid` | 语义变更 | `content` 为清理后内容（失效图片标记不返回）；`wordCount` 为纯文本字数 |
+| `GET /chapters/:cid/versions` & 单版本 | 新增 `imageCount`；`preview` 为纯文本 | `action` 新增 `restore`（恢复版本）、`save` 手动保存（既有） |
+| `GET /books/:id`、`GET /books` | 新增 `imageCount` | 原书插图数量；`charCount` 不计插图 |
+| `GET /books/:id/assets/:assetId` | 新路由 | 原书插图受控读取（见 §14.4） |
+| `GET /projects/:id/export` | 新格式 & 新响应头 | `format=mdzip|epub` 与 `X-Export-*` 头（见 §14.3）；`format=md` 图片链接改为 `images/<file>` |
+| `GET /projects/:id/chapters/:cid/export` | 新路由 | 单章 TXT |
+| 全自动连写 / 对话 / 大纲 / 人物 / 故事圣经 | 无破坏性变更 | 写后自检/圣经更新/摘要仍只吃纯文本 |
+| 演示数据 `POST /demo/seed` | 无变更 | 示例书无插图 |
+
+### 14.6 示例：读取导出与图片库（Node 18+）
+
+```js
+const base = 'http://127.0.0.1:8787/api/v1';
+const headers = token ? { Authorization: `Bearer ${token}` } : {};
+
+// 读取章节（返回清理后的正文与纯文本字数）
+const { data: { chapter } } = await (await fetch(`${base}/projects/${pid}/chapters/${cid}`, { headers })).json();
+
+// 上传图片（multipart）
+const fd = new FormData();
+fd.append('file', new Blob([pngBytes], { type: 'image/png' }), 'dock.png');
+fd.append('caption', '雾港码头');
+const up = await (await fetch(`${base}/projects/${pid}/images`, { method: 'POST', headers, body: fd })).json();
+const imageId = up.data.image.id;
+
+// 手动保存含图文正文（保存后生成新版本；图片标记须属于本项目图片库）
+await fetch(`${base}/projects/${pid}/chapters/${cid}`, {
+  method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ content: `雾从港口漫上来。\n\n![雾港码头](img:${imageId}){width=medium}\n\n柜台上的信堆得很高。` }),
+});
+
+// 单章 TXT 与全书 EPUB（确定性，无 AI）
+const one = await fetch(`${base}/projects/${pid}/chapters/${cid}/export?format=txt`, { headers });
+const file = one.headers.get('content-disposition'); // attachment; filename*=UTF-8''第001章-…
+const epub = await fetch(`${base}/projects/${pid}/export?format=epub`, { headers });
+const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未压缩 + OEBPS/…
+```
+
+### 14.7 里程碑 4 已知限制（API 口径）
+
+- 单章导出目前仅支持 `format=txt`；其他 format 返回 400（全书导出支持四种）。
+- `format=md` 为单文件 Markdown，不内嵌图片；需要图片自包含时请用 `format=mdzip` 或 `format=epub`。
+- 图片库记录 `width/height` 暂为 `null`（未解析像素尺寸）；画图工坊（下一里程碑）将复用本图片库与 `style/prompt/model` 字段。
+- EPUB 由自实现打包器生成，未引入独立 `epubcheck`；测试校验了 ZIP 结构、首条 `mimetype(stored)`、`container.xml`/OPF/nav/章节 XHTML/图片条目与转义。
+- AI 改写（重写/扩写/润色）保留原插图标记到新正文末尾，不保持图片在原文中的精确位置；需要精确排布时请使用章节编辑器手动移动图片块。

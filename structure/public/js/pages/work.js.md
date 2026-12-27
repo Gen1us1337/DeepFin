@@ -25,3 +25,26 @@ if (justCreated === id) { sessionStorage.removeItem('deepfin.justCreated'); show
 - 本页**没有**章节/大纲/对话/自动连写交互（创作台为里程碑 4），仅占位说明与基础信息；后端创作 API 已在里程碑 2 就绪（`docs/API.md` 第 12 节）。
 - 删除不可恢复（二次确认文案已写明）；会级联删除该作品目录（后端处理）。
 - 口味档案权重、来源书等展示字段取决于详情响应；缺失时以「—」占位，不报错。
+
+---
+
+## 里程碑 4：整页重写为「对话式创作台」（覆盖此前占位页说明）
+
+## 职责
+`#/work/:id` 页面：顶部作品名/模式与节奏分段（保存 PATCH、切换同人无来源书时弹出来源书选择）/导出菜单（全书 TXT、MD、MD+图片 ZIP、EPUB）/删除作品（二次确认后回 `#/works`）；三栏：章节目录（按卷、筛选 chips 全部/待写/草稿/已写、状态/字数、可收起、当前章高亮/写作中）、中间对话式创作或章节阅读/编辑、右侧 tabs（人物图鉴/大纲/故事圣经）。
+
+## 主要函数（文件内闭包）
+- 数据加载：`loadInitial()`（并行 GET project/chapters/messages/characters/story-bible/images/auto-write + 已存在时 outline）、`reloadChapters/Messages/Images/Characters/OutlineBundle()`；清理函数 `ctx.onCleanup` 停止轮询、取消任务订阅、移除容器事件监听。
+- 渲染：`renderTop()`、`renderLeft()`（卷分组、状态筛选 `st.chapterFilter`、`data-chapter-filter`）、`renderChat()`（欢迎/空大纲引导/快捷 chips/消息气泡/草稿卡 `.draft-card`/typing/错误重试/输入框）、`autoBannerHtml()`（进行中/暂停/取消/全部章节已写完；**待写判断使用 `hasContent`**）、`outlineBusyHtml()`、`renderChapterInto()`、`consistencyHtml()`、`editorBlocksHtml()`、`renderRight()/renderRightBody()/charactersPanelHtml()/outlinePanelHtml()/biblePanelHtml()`。
+- 对话与大纲：`sendChat(message)`、`generateOutline()`（`subscribeTask` 更新进度；完成后切到大纲 tab）、`confirmOutline()`（全自动节奏随后调用 `startAutoWrite()`）、`openOutlineEditor()`（`.modal-outline`：故事设定/主线节拍/分卷分章增删改，前端校验后 PUT /outline）。
+- 章节：`openChapter(id, mode)`、`refreshOpenChapter()`、`enterEditState()`、`saveChapter()`（`serializeBlocks` → PUT，成功后回阅读态并刷新版本）、`openActionPrompt(action)`（`.modal-ce-prompt`，关闭时带 `{action,instructions}` 给 `onClose`）→ `chapterGenerate(action, instructions)`、`runConsistencyCheck()`、`fixByConsistency()`（把问题汇总发 `POST /chat {action:'custom', chapterId}`）、`openVersionsModal()`（`.modal-versions`：版本列表/并排对比/恢复）、`insertImageBlock(img)`（插在 `activeBlock+1`，否则章末，默认用图片 caption）、`exportChapter()`（`downloadWithAuth` → toast 文件名）。
+- 右栏：`openCharacterModal(id)`（`.modal-character`：详情/出场/生成形象图/上传本地图/历史图）、`extractCharacters()`、`saveBible()`（PUT /story-bible；`data-bible-kind="character"` 映射 draft.characters）、`updateBibleFromChapter()`（POST /story-bible/update）、`mutateBibleDraft(fn)`。
+- 全自动连写：`startAutoWrite()`、`autoAction('pause'|'resume'|'cancel')`、`startAutoPolling()`（每 1.3s GET /auto-write；仅在当前章/暂停/取消状态变化时重绘对话区，避免打断输入焦点；结束时刷新大纲/消息/图片/章节并 toast）、`stopAutoPolling()`。
+- 导出/切换：`exportBook(format)`、`deleteProject()`、`onSetMode(value)`、`onSetPacing(value)`、`openSourceBookPicker(books,onChoose)`。
+
+## 事件与状态
+- 事件委托：容器 click/input/change/keydown/focusin；`data-studio-action` 动作（reload-page、toggle-export、delete-project、set-mode、set-pacing、toggle-chapters、right-tab、open-chapter、back-to-chat、generate-outline、confirm-outline、outline-edit、auto-start/pause/resume/cancel、send-chat、retry-chat、quick-chip、extract-characters、open-character、chapter-edit/cancel-edit/save-chapter/chapter-insert-image/ce-move-image/ce-delete-image/chapter-versions/chapter-check/consistency-fix/chapter-generate/export-chapter、save-bible/update-bible/bible-add-char|del-char|add-timeline|del-timeline|add-foreshadow|del-foreshadow）；导出项 `[data-export]`；章节筛选 `[data-chapter-filter]`。
+- 编辑块：文字块 `textarea.ce-text[data-ce-block]`（自动高度、记住 `activeBlock`）；图片块 `.ce-image-block[data-ce-image]`（`[data-ce-caption]`、`[data-ce-width]`、上/下移、删除）；保存 `PUT /chapters/:cid {content}`；字数由后端纯文本口径计算（插图/图注不计）。
+- 弹窗结果传递：`openModal` 返回 state 不返回 Promise——带结果关闭走 `closeModal(result)` + `onClose(result)`（`openActionPrompt` 即此模式）；其他模态框在 `onMount(el)` 内绑定事件委托。
+- 依赖：`../api.js`、`../store.js`、`../router.js`、`../ui.js`（icon/esc/.../setProgressWidth/stageLabel/isModelConfigError）、`../imagePicker.js`、`../content.js`、`../download.js`。
+- 已知限制：草稿卡与章节列表来自摘要接口（无正文，用 `hasContent`）；AI 改写会把旧图标记放末尾；旧版占位页的 `.created-banner` 等选择器已不存在（E2E 已更新）。

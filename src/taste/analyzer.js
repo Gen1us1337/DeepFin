@@ -1,6 +1,7 @@
 import { AppError, ErrorCodes, isAppError } from '../core/errors.js';
 import { throwIfCancelled } from '../core/tasks.js';
 import { buildBlocks } from './chunker.js';
+import { extractPlainText } from '../creation/contentMarkdown.js';
 import { buildMapMessages, buildReduceMessages, PROMPT_SOURCES, formatExistingProfile } from './prompts.js';
 import { makeQuoteValidator, sanitizeMapExtraction, sanitizeBookProfile } from './validate.js';
 import { buildReportMarkdown } from './report.js';
@@ -161,7 +162,11 @@ export class BookAnalyzer {
     const nowIso = () => this.now().toISOString();
 
     const meta = await this.bookStore.getMeta(bookId);
-    const chapters = await this.bookStore.getChapters(bookId);
+    // 口味分析只用纯文字（导入 EPUB 的原书插图以 asset: 标记行存在，不参与分块/引文/字数）
+    const chapters = (await this.bookStore.getChapters(bookId)).map((c) => {
+      const plain = extractPlainText(c.content || '');
+      return { ...c, content: plain, charCount: plain.replace(/\s+/g, '').length };
+    });
     const validator = makeQuoteValidator(chapters);
     const blocks = buildBlocks(chapters, { targetChars: retr.chunkTargetChars, maxChars: retr.chunkMaxChars, overlapChars: retr.chunkOverlapChars });
     if (blocks.length === 0) {

@@ -2,6 +2,7 @@ import { AppError, ErrorCodes } from '../core/errors.js';
 import { newId } from '../core/ids.js';
 import { buildBibleUpdateMessages } from './prompts.js';
 import { buildRecap, formatStoryBibleText } from './context.js';
+import { extractPlainText } from './contentMarkdown.js';
 import {
   sanitizeBibleUpdate, toText, toStrArray, stripWhitespace,
 } from './validate.js';
@@ -265,7 +266,7 @@ export function upsertChapterSummary(summary, { chapter, chapterSummary, endingS
 
 /** 本地兜底摘要（当自动更新关闭或 LLM 失败时）：取正文开头与结尾。 */
 export function localSummaryFromChapter(chapter) {
-  const plain = String(chapter.content || '').replace(/\s+/g, ' ').trim();
+  const plain = extractPlainText(chapter.content || '').replace(/\s+/g, ' ').trim();
   if (!plain) return { chapterSummary: '', endingState: '' };
   const chapterSummary = plain.slice(0, 140) + (plain.length > 140 ? '…' : '');
   const endingState = plain.slice(-110);
@@ -406,11 +407,12 @@ export class BibleService {
         chapter = chapters.find((c) => c.id === chapterId);
         if (!chapter) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, '章节不存在', { status: 404, details: { chapterId } });
       } else {
-        const withContent = chapters.filter((c) => c.content && c.content.trim()).sort((a, b) => b.index - a.index);
+        const withContent = chapters.filter((c) => extractPlainText(c.content || '').trim()).sort((a, b) => b.index - a.index);
         chapter = withContent[0] || null;
       }
       if (!chapter) throw new AppError(ErrorCodes.VALIDATION_ERROR, '还没有已生成的正文，无法更新故事圣经', { status: 400, details: { field: 'chapterId' } });
-      if (!chapter.content || !chapter.content.trim()) throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节还没有正文，无法更新故事圣经', { status: 400, details: { field: 'chapterId' } });
+      const chapterPlain = extractPlainText(chapter.content || '');
+      if (!chapterPlain.trim()) throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节还没有正文，无法更新故事圣经', { status: 400, details: { field: 'chapterId' } });
       this.llm.ensureConfigured();
       const bible = await this.store.getBible(projectId);
       const summary = await this.store.getSummary(projectId);
@@ -422,11 +424,11 @@ export class BibleService {
         chapterBrief: `目标：${chapter.goal || ''}；关键事件：${chapter.keyEvent || ''}；章末钩子：${chapter.endHook || ''}`,
         storyBible: formatStoryBibleText(bible, { maxChars: 4200 }),
         recap,
-        chapterText: String(chapter.content).slice(0, 9000),
+        chapterText: chapterPlain.slice(0, 9000),
       });
       // 思考型模型（deepseek-flash）需给 reasoning + JSON 正文留足预算（实测 3000 级别偏小）
       const res = await this.llm.chatJson({ messages, temperature: 0.2, maxTokens: 8192, timeoutMs: 180000, retries: 1, signal, thinking: false });
-      const update = sanitizeBibleUpdate(res.data, { chapterNumber: chapter.index + 1, chapterText: chapter.content });
+      const update = sanitizeBibleUpdate(res.data, { chapterNumber: chapter.index + 1, chapterText: chapterPlain });
       const nowIso = this.now().toISOString();
       // 重新读取并合并（避免长 LLM 调用期间圣经被修改导致覆盖）
       const merged = await this.store.mutateBible(projectId, (fresh) => mergeBibleUpdate(fresh, update, { chapter, source, nowIso }));

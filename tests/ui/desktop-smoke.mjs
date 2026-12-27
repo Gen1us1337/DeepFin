@@ -205,6 +205,28 @@ try {
     return { summary: `六分区齐全；API 基地址 ${baseUrl} 与动态端口一致；密钥框为空不回显` };
   });
 
+  await step('桌面窗口内进入创作台：示例数据 → 新建作品 → 对话式创作台渲染正常、作品写入数据目录', async () => {
+    const seedRes = await fetch(`http://127.0.0.1:${backendPort}/api/v1/demo/seed`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert(seedRes.status === 201, `示例数据创建失败：${seedRes.status}`);
+    await page.evaluate(`location.hash = '/works'`);
+    await page.waitForExpression(`document.querySelector('.works-page .page-head [data-works-action="new"]')`, { timeoutMs: 10000, label: '作品页（桌面）' });
+    await page.evaluate(`(() => { document.querySelector('.works-page .page-head [data-works-action="new"]').click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('.modal-work #wmTitle')`, { timeoutMs: 10000, label: '新建作品弹窗（桌面）' });
+    await page.evaluate(`(() => { const set = (sel, val) => { const el = document.querySelector(sel); const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val); el.dispatchEvent(new Event('input', { bubbles: true })); }; set('#wmTitle', '桌面端创作台验证'); set('#wmInsp', '在桌面窗口里验证进入创作台与读取数据。'); return true; })()`);
+    await page.evaluate(`(() => { document.querySelector('.modal-work [data-wm-action="submit"]').click(); return true; })()`);
+    await page.waitForExpression(`location.hash.startsWith('#/work/') && document.querySelector('.studio-page #studioCenter .studio-center-inner') && !document.querySelector('#view > .page > .loading-block')`, { timeoutMs: 15000, label: '桌面窗口创作台' });
+    const text = await page.evaluate(`document.querySelector('.studio-page')?.innerText || ''`);
+    for (const s of ['桌面端创作台验证', '对话式创作', '生成大纲', '章节目录', '人物图鉴', '大纲', '故事圣经', '导出']) assert(text.includes(s), `创作台缺少「${s}」`);
+    const projDirs = (await fsp.readdir(path.join(dataDir, 'projects'), { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+    assert(projDirs.length >= 1, '新建作品应写入可写数据目录 projects/');
+    await page.waitForExpression(`document.querySelector('.studio-page') && document.querySelector('#studioTop .studio-title')`, { timeoutMs: 6000 });
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, `进入创作台出现 JS/CSP 报错：${page.jsErrors.concat(page.cspViolations).join(' | ')}`);
+    await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
+    await sleep(280);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-studio.png')); screenshots.push('docs/screenshots/desktop-exe-studio.png');
+    return { summary: `示例数据 + 新建作品后进入 #/work/<id> 创作台：标题/模式分段/章节目录/对话区/右侧 tabs（人物图鉴·大纲·故事圣经）/导出入口齐全；数据目录 projects/ 已落盘；JS/CSP 错误 0` };
+  });
+
   await step('关闭窗口 → 应用退出 → 后端端口释放', async () => {
     let windowClosed = false;
     try { await page.evaluate('window.close()'); windowClosed = true; } catch { windowClosed = false; }

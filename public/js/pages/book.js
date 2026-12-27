@@ -12,6 +12,7 @@ import {
 } from '../ui.js';
 import { subscribeTask, isTerminalStatus } from '../api.js';
 import { openWorkModal } from '../workModal.js';
+import { renderBookChapterHtml } from '../content.js';
 
 function clip(s, n) { const t = String(s || ''); return t.length > n ? `${t.slice(0, n)}…` : t; }
 function degradedText(profile) {
@@ -183,7 +184,10 @@ export async function renderBook(container, ctx) {
       if (open) {
         if (!prev || prev.loading) body = `<div class="chapter-text chapter-loading"><span class="spinner sm"></span> 正在读取正文…</div>`;
         else if (prev.error) body = `<div class="chapter-text chapter-error">${esc(prev.error)}</div>`;
-        else body = `<div class="chapter-text">${esc(prev.text || '（本章正文为空）')}${prev.truncated ? `<span class="chapter-more">…… 仅预览前段（全章约 ${fmtWords(prev.charCount || 0)}）</span>` : ''}</div>`;
+        else {
+          const rendered = renderBookChapterHtml(prev.content || '', { esc, assetUrl: (aid) => api.withToken(`/api/v1/books/${encodeURIComponent(id)}/assets/${encodeURIComponent(aid)}`), maxChars: 900 });
+          body = `<div class="chapter-text">${rendered.html || '（本章正文为空）'}${rendered.truncated ? `<span class="chapter-more">…… 仅预览前段（全章约 ${fmtWords(prev.charCount || 0)}）</span>` : ''}</div>`;
+        }
       }
       return `<div class="chapter-item">
         <button type="button" class="chapter-toggle" data-book-action="toggle-chapter" data-index="${ch.index}" aria-expanded="${open}">${icon('chevron-right', open ? 'rot90' : '')}<span class="ch-title">${esc(ch.title || `第 ${ch.index + 1} 章`)}</span><span class="ch-chars">${fmtWords(ch.charCount || 0)}</span><span class="ch-tag">${open ? '收起' : '试读'}</span></button>
@@ -231,7 +235,7 @@ export async function renderBook(container, ctx) {
         <div class="bh-main">
           <div class="bh-tags">${b.sample ? '<span class="tag accent">示例数据</span>' : ''}${tags}<span class="tag ${done ? 'ok' : 'warn'}">${icon(done ? 'check' : 'clock')} ${done ? '已分析' : (b.status === 'analyzing' ? '分析中' : '待分析')}</span></div>
           <h1 class="bh-title">${esc(b.title || '未命名')}</h1>
-          <div class="bh-meta"><span>${esc(b.author || '佚名')}</span><span class="sep">·</span><span>${fmtWords(b.charCount || 0)}</span><span class="sep">·</span><span>${b.chapterCount || 0} 章</span>${b.formatName ? `<span class="sep">·</span><span>${esc(b.formatName)}</span>` : ''}</div>
+          <div class="bh-meta"><span>${esc(b.author || '佚名')}</span><span class="sep">·</span><span>${fmtWords(b.charCount || 0)}</span><span class="sep">·</span><span>${b.chapterCount || 0} 章</span>${Number(b.imageCount) > 0 ? `<span class="sep">·</span><span>${Number(b.imageCount)} 张原书插图（仅预览/阅读显示，口味分析只用文字）</span>` : ''}${b.formatName ? `<span class="sep">·</span><span>${esc(b.formatName)}</span>` : ''}</div>
           <div class="bh-time">${icon('clock')} ${b.analysis?.lastAnalyzedAt ? `上次分析：${esc(fmtDateTime(b.analysis.lastAnalyzedAt))}（${esc(timeAgo(b.analysis.lastAnalyzedAt))}）` : '还没有分析过 · 点击右侧「开始分析」生成口味报告'}${p?.analyzedAt && b.analysis?.lastAnalyzedAt !== p.analyzedAt ? ` · 档案时间 ${esc(fmtDateTime(p.analyzedAt))}` : ''}</div>
         </div>
         <div class="bh-actions">
@@ -569,7 +573,8 @@ export async function renderBook(container, ctx) {
         const data = await api.get(`/books/${encodeURIComponent(id)}/chapters/${index}`);
         const ch = data?.chapter || {};
         const full = String(ch.content || '');
-        state.previews[index] = { loading: false, text: full.slice(0, 900), truncated: full.length > 900, charCount: ch.charCount || full.replace(/\s+/g, '').length };
+        // 原书插图以 ![图注](asset:<assetId>) 标记保留在正文中，预览时渲染为图片块（口味分析仍只用文字）
+        state.previews[index] = { loading: false, content: full, charCount: ch.charCount || full.replace(/\s+/g, '').length };
       } catch (err) {
         state.previews[index] = { loading: false, error: errorText(err) };
       }

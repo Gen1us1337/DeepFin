@@ -30,3 +30,13 @@ const p = await projectService.create({ title:'雾港来信', inspiration:'等�
 const md = await projectService.exportProject(p.id, 'md');
 ```
 测试：`tests/projects-api.test.mjs`、`tests/creation.test.mjs`（`computeProjectStats`）。
+
+---
+
+## 里程碑 4 增补
+- **构造**：新增 `imageLibrary`（ProjectImageService，可空）。
+- **exportProject(id, format)**：`format` 扩展为 `txt|md|mdzip|epub`（`assertExportable`：mdzip/epub 需至少 1 章已写，否则 400 `VALIDATION_ERROR`；txt/md 允许 0 章）。返回 `{ filename, content? , buffer?, contentType, chapters, wordCount, imageCount }`。
+  - txt/md：从正文解析 `img:<imageId>` 图片标记，查作品图片库记录得到 `file`；md 图片引用写 `images/<file>`。
+  - mdzip/epub：读取被引用且存在的图片文件 Buffer 组装 `Map<file, Buffer>`，调用 `buildMarkdownZip`/`buildEpub`；缺失图片不打包（EPUB 退化 `figure-missing` 段落）；不调用任何模型。
+- 依赖新增 `node:fs/promises`、`./contentMarkdown.js`/`./exporter.js` 的导出构造器。
+- 路由层为导出响应新增 `X-Export-Images`、`X-Export-Format` 等头（见 `api/routes.projects.js.md`）。

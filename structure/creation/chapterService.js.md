@@ -35,3 +35,14 @@ const r = await chapterService.generate({ projectId: pid, chapterId: cid, action
 
 ## 里程碑 2 真实冒烟修复
 - 05 生成 `max_tokens = clamp(targetWords×3+2000, 4096, 8192)`、08 各操作 `×3+1500`（保底 4096），仍保持思考模式：修复真实 deepseek-flash 因 reasoning 占预算导致章节只写一半（曾目标 1000 字仅 581 字；调大后 1049 字）。
+
+---
+
+## 里程碑 4 增补
+- **构造**：新增 `imageLibrary`（ProjectImageService，可空）；新增私有 `_sanitizeContent(projectId, content)`：`normalizeContentWithImages(content, { validImageIds: await imageLibrary.validIds(projectId), keepSchemes: ['img'] })`，写出前统一清理失效/非项目图标记。
+- **新增方法** `exportChapter(projectId, chapterId) -> { filename, content, contentType, chapters:1, wordCount, imageCount }`：读取章节（空正文 400），用 `buildChapterTxt` 生成单章 TXT（文件名 `第NNN章-标题.txt`；插图输出 `[插图：图注]`/`[插图]`）；不调用模型。
+- **getChapter**：返回前清理失效标记（不写盘），`wordCount` 用 `countContentWords`（纯文本、插图/图注不计）。
+- **生成/改写上下文**：`_buildContexts` 等发往 LLM 的正文改用 `extractPlainText`；`_editText` 的 rewrite/expand/polish 输出经 `preserveImagesAfterEdit(新正文, 原含图正文)` 保留原图标记到末尾（续写保留原含图正文），提交前清理，`_commit` 字数用 `countContentWords`。
+- **saveManual**：保存前 `explodeInlineImageMarkers`（行内标记提升到段后）→ `_sanitizeContent`；清理后空内容 400 `VALIDATION_ERROR`；`status='pending'` 时用 `hasRenderableContent` 判断；字数纯文本；返回新版本（含 `imageCount`）。
+- **listVersions / restoreVersion**：preview 用纯文本并新增 `imageCount`；恢复前清理，空/无可渲染内容 400；恢复生成新版本（`action:'restore'`）。
+- 测试：`tests/studio.test.mjs`、`tests/creation.test.mjs`、`tests/projects-api.test.mjs`。

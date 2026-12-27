@@ -55,3 +55,19 @@ $ node tests/ui/real-ui.mjs
 - 依赖具体 DOM 选择器与动作名（`data-*-action`）；重构前端时需同步维护本脚本与 `structure` 文档。
 - `counts` 字段包含 mock 状态（含少量提示词片段/正文样例，仅写本地 gitignored 结果文件，不提交）。
 - 结果文件与 `_fail.png` 已 gitignore；正式截图 `docs/screenshots/{light,dark}-*.png` 入库。
+
+---
+
+## 里程碑 4 增补
+- 脚本扩展为 **29 步**（原 M3 的 22 步改造 + M4 新增/改写）；截图由 16 张扩展为 **25 张**（去掉 `dark-work-placeholder`，新增 light/dark × `studio-chat / studio-read / studio-edit / studio-character / studio-export`；`light-work-created.png` 现为创作台初始空态）。2026-12-27 运行：29/29 通过，80.6s，JS 异常 0 / console.error 0 / CSP 违规 0。
+- 主要改动/新增步骤：
+  1. 新建作品后不再进占位页：断言 `.studio-page`、对话式创作/生成大纲/章节目录/人物图鉴/大纲/故事圣经/导出；`[data-work-action="delete"]` 改 `[data-studio-action="delete-project"]`。
+  2. 「创作台：模式/节奏分段保存…」：PATCH 节奏 collab；切原创→切同人弹 `.modal-sourcebook` 选来源书；填 `#outlineInstructions` 生成 5 章大纲（SSE 完成、`outlineCalls` 增加、`confirmedAt` 为空）→ `confirm-outline` → 已确认。
+  3. 「对话写下一章 → 对话改写 → 草稿卡」：快捷 chip → `.draft-card`；再发「让林晚更克制」→ 4 条消息；点草稿卡进 `.chapter-view .chapter-read`。
+  4. 「章节在线编辑…」：`chapter-edit` → focus 第一段 → 打开 picker → `#pickerFile` 上传 `build/icon.png` 自动插入；再开 picker 保存图注（PATCH）并 `[data-pick-action="pick"]` 插入；断言默认带入图注、改图注/宽度 large、保存 → 阅读视图 2 张 `.ce-figure` 图片 `naturalWidth>0`、`wordCount` 不变、正文含 `![雾港码头·插图](img:…){width=large}`、版本 +1。
+  5. 「章节版本…」：再编辑追加「【手动补句】…」保存 → 打开 `.modal-versions` → 选非当前手动保存版本 → `.ver-compare` → `restore` → 旧版含 2 图且无补句、版本 +1（`action:'restore'`）；mock 设 `consistencyMode='needs'` → 自检面板「需改/建议/时间线一致性」→ `consistency-fix` 完成；`chapter-generate polish` 弹窗填要求 → `editCalls`/润色记录；`export-chapter` → toast 文件名匹配 `第NNN章-*.txt`。
+  6. 「创作台右栏…」：人物详情/生成形象图/上传 `build/icon.png`（图片库 `characterId` 记录 ≥2、卡片头像出现）；大纲编辑增删章节 + 卷名加「·改」保存 → `confirmedAt=null` → 重新确认；圣经改人物 short + 新增时间线 → 保存校验 → `update-bible`（`bibleUpdateCalls` 增加、toast）。
+  7. 「全自动连写…」：切 auto；`slowAuto=true`（slowHandler 对「你是一位小说写手」延迟 650ms）→ start → pause → resume → cancel（API `active=false`）→ `slowAuto=false` → 再次 start → 等 API 5 章全 `hasContent` 且 `active=false` → 断言界面 `.auto-banner` 显示「全部章节已写完」且无 `auto-start`；导出菜单断言 → 点 EPUB → toast「已开始下载」含 `.epub`；fetch txt/md/mdzip/epub 均 200 且 `X-Export-Chapters=5`；EPUB 首条 `mimetype`、container/opf/nav、5 个 `OEBPS/text/chap-*.xhtml`、含 `OEBPS/images/`。
+  8. 「导入含图 EPUB…」：用 `createZip` 现场构造「图说雾港」（1 章 2 张 PNG，alt 雾港码头/灯塔剪影）→ 导入成功 → 书信息头「2 张原书插图」→ 展开章节 `.chapter-text .ce-figure img` ×2 且 `naturalWidth>0`，正文/图注齐全。
+  9. 截图步骤：每主题额外导航创作台拍 5 张（chat、阅读滚动到第一张插图、编辑并滚动到插入图片块、人物详情、导出菜单）；取消编辑无脏数据不触发确认。
+- 其它：`slowHandler` 增加 `slowAuto`；导入 `readZipEntries`；分析取消断言改为 `waitFor` 轮询（消除竞态）。仍不调用真实 API（mock 上游），成本 0。

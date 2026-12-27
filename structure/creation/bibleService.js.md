@@ -34,3 +34,8 @@ const r = await bibleService.updateFromChapter(pid, { source:'manual_update' });
 
 ## 里程碑 2 真实冒烟修复
 - `updateFromChapter` 的 `chatJson` 传 `thinking: false`、maxTokens 8192（结构化增量提取无需长思考，提速并防 reasoning 耗尽预算）。
+
+---
+
+## 里程碑 4 增补
+- `localSummaryFromChapter` 与 `updateFromChapter` 的章节正文、摘要、筛选与引文校验均改用 `extractPlainText`（插图与图注不参与故事圣经更新/字数）；手动 `updateManual` 对人物/世界/时间线/伏笔校验口径不变。

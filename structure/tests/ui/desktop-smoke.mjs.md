@@ -47,3 +47,9 @@ $ node tests/ui/desktop-smoke.mjs
 - 本机（Windows Server 2019 17763）需由启动器对旧内核关闭 Chromium 沙箱；直接运行原始便携版验证时需自行加 `--no-sandbox` 或 `ELECTRON_DISABLE_SANDBOX=1`（见 `docs/DESKTOP.md` 已知限制）。
 - 自测数据使用 `sample-book.txt`（3 章 mock 文本），不含真实用户数据与密钥；运行前已存在的用户数据目录不会被删除。
 - 测试环境 `%APPDATA%` 可能不可写（如受限运行环境）：便携版数据/运行目录位于 exe 同目录，避开该限制；安装版默认 `%APPDATA%\DeepFin\data` 在普通 Windows 用户环境可用。
+
+---
+
+## 里程碑 4 增补
+- 新增第 7 步「桌面窗口内进入创作台」（关闭窗口前）：Node fetch 对 `http://127.0.0.1:<port>/api/v1/demo/seed` POST `{}` 注入示例数据 → 页面 `location.hash='/works'` → 点 `.works-page .page-head [data-works-action="new"]` → 填 `#wmTitle='桌面端创作台验证'`、`#wmInsp`（原生 setter + input 事件）→ 点 submit → 等 `#/work/` + `.studio-page #studioCenter .studio-center-inner` 且无加载块 → 断言创作台文本含 桌面端创作台验证/对话式创作/生成大纲/章节目录/人物图鉴/大纲/故事圣经/导出 → 数据目录 `data/projects/` 有作品目录 → 无 JS/CSP 错误 → 截图 `docs/screenshots/desktop-exe-studio.png`。
+- 步骤数由 6 变为 7；截图新增 `desktop-exe-studio.png`。运行结果见 `docs/DESKTOP.md`。

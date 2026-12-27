@@ -222,6 +222,19 @@ function registerBookRoutes(router, services) {
     sendOk(res, { chapter });
   });
 
+  // 受控原书插图（导入 EPUB 时解析出的插图；只服务 assets.json 白名单内、经魔数校验的 PNG/JPG/GIF/WEBP）
+  router.get('/api/v1/books/:id/assets/:assetId', async ({ res, params }) => {
+    const asset = await services.bookStore.readAsset(params.id, params.assetId);
+    if (!asset) throw new AppError(ErrorCodes.ASSET_NOT_FOUND, '原书插图不存在', { status: 404, details: { assetId: params.assetId } });
+    res.writeHead(200, {
+      'Content-Type': asset.mime,
+      'Content-Length': asset.buffer.length,
+      'Cache-Control': 'private, max-age=300',
+      'Content-Disposition': 'inline',
+    });
+    res.end(asset.buffer);
+  });
+
   router.patch('/api/v1/books/:id/chapters/:index', async ({ req, res, params }) => {
     const index = parseChapterIndex(params.index);
     const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });

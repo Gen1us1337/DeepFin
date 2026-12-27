@@ -1,8 +1,9 @@
-﻿# structures.md — structure 文档总索引与总说明
+# structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**里程碑 3 完成（正式前端 + Electron 桌面应用 → Windows .exe）** · 共 **117** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 13、electron 2、examples 2、models 4、plugins 4、public 20（根 4 + js 16）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 18（含 ui 3）、update 1。
-> 里程碑 3 新增：`public/` 正式前端 17 个文件（index/styles.app/favicon + `js/*` 9 + `js/pages/*` 7；`styles.css` 基线重抽取；旧占位 `public/app.js` 及文档删除）、`electron/`（2）、`scripts/`（make-icon / run-desktop / build-launcher，含启动器 C# 源码）、`src/taste/profileEditor.js`、`tests/frontend-api.test.mjs`、`tests/ui/`（cdp / real-ui / desktop-smoke 3 份文档）；同步更新 backend tasks/errors/analyzer/globalTaste/routes、tests/helpers、root package/gitignore/start.bat 文档与 docs。
+> 当前状态：**里程碑 4 完成（对话式创作台 + 章节在线编辑与插图 + 导出增强 + EPUB 插图导入 + 重新打包 exe）** · 共 **124** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 16、electron 2、examples 2、models 4、plugins 4、public 23（根 4 + js 19）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 19（含 ui 3）、update 1。
+> 里程碑 4 新增：`src/creation/contentMarkdown.js`、`projectImages.js`、`exporter.js`（3）；`public/js/content.js`、`download.js`、`imagePicker.js`（3）；`tests/studio.test.mjs`（1）。同步更新（“里程碑 4 增补”）：creation 的 chapterService/projectService/characterService/consistencyService/context/bibleService，storage 的 projectStore/bookStore，books 的 epubParser/importService，taste/analyzer，core/errors，app/app.js，api/routes.js + routes.projects.js，public 的 pages/work.js（整页重写为创作台）/pages/book.js/styles.app.css，tests/ui/real-ui.mjs（29 步/25 图）与 desktop-smoke.mjs（7 步）；docs 更新 README、API §14、ARCHITECTURE §18、FRONTEND §9、DEVELOPMENT §14、DESKTOP §8。
+> 里程碑 3 历史：正式前端 `public/` 17 文件（index/styles.app/favicon + `js/*` 9 + `js/pages/*` 7）、`electron/`（2）、`scripts/`（make-icon / run-desktop / build-launcher）、`src/taste/profileEditor.js`、`tests/frontend-api.test.mjs`、`tests/ui/`（cdp / real-ui / desktop-smoke）。
 > 维护约定：每个新建/修改的代码、配置、脚本、测试、示例、静态资源文件都要同步更新对应 `.md`；删除/重命名文件要同步移动/删除文档并更新本索引。
 
 ## 怎么读
@@ -129,15 +130,18 @@
 
 - [routes.js](structure/api/routes.js.md) — 全部 `/api/v1` 路由、参数校验与响应映射表。
 
-## 12. public 正式前端（20 = 根 4 + js 16）
+## 12. public 正式前端（23 = 根 4 + js 19）
 
 **根静态资源（4）**
 - [index.html](structure/public/index.html.md) — 单页外壳挂载点（#sidebar/#view/#overlayRoot/#toastRoot），无内联脚本/样式。
 - [styles.css](structure/public/styles.css.md) — 从原型抽取的 E/F 基线 token 与通用组件类（无外链）。
-- [styles.app.css](structure/public/styles.app.css.md) — 应用补充样式：报告/档案编辑/新建作品/口味/插件/设置/鉴权/响应式。
+- [styles.app.css](structure/public/styles.app.css.md) — 应用补充样式：报告/档案编辑/新建作品/口味/插件/设置/鉴权/创作台三栏与图片编辑/响应式。
 - [favicon.svg](structure/public/favicon.svg.md) — 青蓝圆角底白鱼品牌图标（64×64）。
 
-**核心模块（9）**
+**核心模块（12）**
+- [js/content.js](structure/public/js/content.js.md) — 里程碑 4：正文扩展 Markdown ↔ 编辑器 blocks、纯文本/字数、TXT 正文、作品（`img:`）与原书（`asset:`）HTML 渲染（`renderProjectContentHtml`/`renderBookChapterHtml`）。
+- [js/download.js](structure/public/js/download.js.md) — 里程碑 4：带 Bearer 的文件下载（自动补 `/api/v1`、`filename*` 解析、Blob `<a download>`、401 事件、`downloadWithAuth`/`filenameFromDisposition`）。
+- [js/imagePicker.js](structure/public/js/imagePicker.js.md) — 里程碑 4：图片库选择器模态框（上传本地图自动选中、图注保存、从图库插入、`openImagePicker({projectId,onPick,title})`）。
 - [js/api.js](structure/public/js/api.js.md) — 统一 API 客户端：fetch 封装/ApiError/Token/上传/`subscribeTask`（SSE+轮询回退）/取消。
 - [js/theme.js](structure/public/js/theme.js.md) — 亮暗主题解析（?theme= > localStorage > light）、应用、事件。
 - [js/router.js](structure/public/js/router.js.md) — hash 路由解析/hashchange/导航/待滚动目标。
@@ -153,7 +157,7 @@
 - [js/pages/book.js](structure/public/js/pages/book.js.md) — 单书口味报告（分析/取消/重跑、证据、章节试读、补充、手动编辑档案、CTA）。
 - [js/pages/taste.js](structure/public/js/pages/taste.js.md) — 我的口味（全局画像、结构化偏好、偏好情节+例句、补充、重新归纳/取消）。
 - [js/pages/works.js](structure/public/js/pages/works.js.md) — 我的作品列表（统计/筛选/作品卡）。
-- [js/pages/work.js](structure/public/js/pages/work.js.md) — 作品占位页（作品已创建、基础信息、删除二次确认、创作台即将上线）。
+- [js/pages/work.js](structure/public/js/pages/work.js.md) — 里程碑 4：**对话式创作台**（顶部模式/节奏/导出/删除、章节目录与筛选、对话式创作/大纲生成/全自动连写、章节阅读/编辑/选段插图/版本对比恢复/一致性自检/生成动作/单章 TXT、右栏人物图鉴/大纲/故事圣经）。
 - [js/pages/settings.js](structure/public/js/pages/settings.js.md) — 设置六区（模型 API/人设口吻/外观/自动更新/应用间通信/关于）。
 - [js/pages/plugins.js](structure/public/js/pages/plugins.js.md) — 插件市场（已安装/市场/占位/zip 安装/启停/卸载）。
 
@@ -171,12 +175,13 @@
 - [run-desktop.mjs](structure/scripts/run-desktop.mjs.md) — `npm run desktop` 包装：清除 `ELECTRON_RUN_AS_NODE` 后启动 Electron 开发窗口。
 - [build-launcher.mjs](structure/scripts/build-launcher.mjs.md) — 用系统 csc.exe 编译 `dist/知鱼 DeepFin.exe` 启动器（含 `scripts/launcher/DeepFinLauncher.cs` 的入口/参数/退出码/旧内核沙箱兼容说明）。
 
-## 15. tests 测试（18）
+## 15. tests 测试（19）
 
+- [studio.test.mjs](structure/tests/studio.test.mjs.md) — 里程碑 4：插图标记纯函数、图片库+章节插图、导出四格式（TXT/MD/MD-ZIP/EPUB）、含图 EPUB 导入与文本隔离（4 用例；npm test 共 87）。
 - [frontend-api.test.mjs](structure/tests/frontend-api.test.mjs.md) — 里程碑 3：手动编辑档案 API、`applyManualProfileEdit`、取消分析/重建任务、TaskManager 取消语义（4 用例）。
 - [ui/cdp.mjs](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（无头 Edge 启动、表达式求值、文件输入、截图、错误/CSP 采集）。
-- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（22 步 + 亮暗 16 张截图；mock 上游 + 真实后端）。
-- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；6 步；目录/导入/设置/退出释放端口）。
+- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（里程碑 4：**29 步 + 25 张亮暗截图**；含创作台全流程/选段插图/版本/自检/生图/大纲/圣经/全自动连写/导出/含图 EPUB 导入；mock 上游 + 真实后端）。
+- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；里程碑 4：**7 步**；目录/导入/设置/进入创作台/退出释放端口；3 张截图）。
 - [helpers.mjs](structure/tests/helpers.mjs.md) — 测试启动器、mock 上游、口味 mock 处理器、EPUB 夹具、SSE 读取（M3：`waitForTask` 终态加 `cancelled`）。
 - [core.test.mjs](structure/tests/core.test.mjs.md) — core 基础模块单测。
 - [books.test.mjs](structure/tests/books.test.mjs.md) — 解析、章节、存储、导入错误路径单测。
@@ -297,3 +302,37 @@
 - 实测：`npm test` **83 个用例全绿**（79 M2 + 4 M3）；`node tests/ui/real-ui.mjs` **22/22 步通过**（约 50s；16 张亮/暗截图 `docs/screenshots/{light,dark}-*.png`、`light-work-created.png`、`dark-work-placeholder.png`；JS 异常 0、CSP 违规 0、console.error 0）；`node tests/ui/desktop-smoke.mjs` **6/6 步通过**（32.4s；`dist/知鱼 DeepFin.exe` → 便携版 → Electron 窗口；标题/品牌/侧栏、preload 只读、未暴露 require/process、`packaged=true`、`portableMode=true`、数据目录 `dist/data`、真实导入 TXT 落盘、设置页六区与密钥不回显、关闭后端口释放；截图 `docs/screenshots/desktop-exe-{library,settings}.png`）。本轮真实 API 调用 **0 次**（全 mock）。详细验证见 `docs/FRONTEND.md §7`、`docs/DESKTOP.md §5` 与最终交付回报。
 - 已知取舍/限制：`#/work/<id>` 仍为创作台占位（里程碑 4）；旧内核（Windows Server 2019 17763 等）需经启动器运行（其自动关闭 Chromium 沙箱，现代 Windows 保持沙箱开启）；NSIS 安装包未做真实安装自动化测试；便携版首次解压较慢（本机约 30s）；未做代码签名（SmartScreen 提示）；`styles.app.css` 汇总页面补充样式（~330 行）；`settings.js` 单文件 ~700 行（六区独立渲染 + 根委托）；截图与自测数据均为 mock 示例，不含真实密钥/用户数据。`_fail.png`、`_desktop-fail.png`、`tests/smoke/last-ui-result.json`、`last-desktop-result.json`、`tests/.tmp/`、`.deepfin-userdata/`、`.deepfin-runtime/`、`dist/` 均不入库。
 - 维护提示：后续修改 `public/`、`electron/`、`scripts/` 或后端取消/手动编辑端点时，请同步对应 `.md`、`docs/FRONTEND.md` / `DESKTOP.md` / `API.md`、`tests/ui/*.mjs`；改前端/electron 后需重新 `npm.cmd run build:win` 并跑 `smoke:ui`/`smoke:desktop`。
+
+---
+
+## 18. 里程碑 4 新增文档（7）
+
+### creation 创作引擎（3）
+
+- [creation/contentMarkdown.js.md](structure/creation/contentMarkdown.js.md) — 插图标记纯函数：`parseImageLine/formatImageMarker/normalizeContentWithImages/extractPlainText/countContentWords/toTxtContent/explodeInlineImageMarkers/preserveImagesAfterEdit` 等。
+- [creation/projectImages.js.md](structure/creation/projectImages.js.md) — 项目图片库服务：`ProjectImageService`（list/validIds/get/registerCharacterImage/upload/update/remove；上传魔数+大小校验、旧人物图懒登记、删除解除人物引用）。
+- [creation/exporter.js.md](structure/creation/exporter.js.md) — 确定性导出：`buildChapterTxt/buildBookTxt/buildBookMarkdown/buildMarkdownZip/buildEpub/assertExportable`（EPUB 3 mimetype 首条未压缩、XHTML/figure、图片打包；无 AI）。
+
+### public/js 前端模块（3）
+
+- [public/js/content.js.md](structure/public/js/content.js.md) — 前端正文解析/序列化/渲染（作品 `img:` 与参考书 `asset:` 插图、字数口径、TXT 正文、900 字截断）。
+- [public/js/download.js.md](structure/public/js/download.js.md) — 带鉴权下载（Bearer、`/api/v1` 前缀补全、`Content-Disposition filename*`、Blob 下载、401 事件）。
+- [public/js/imagePicker.js.md](structure/public/js/imagePicker.js.md) — 图片库选择器（`openImagePicker`；上传/图注保存/选择；模态框选择器）。
+
+### tests（1）
+
+- [tests/studio.test.mjs.md](structure/tests/studio.test.mjs.md) — 里程碑 4 后端测试 4 用例（标记纯函数、图片库+章节、导出四格式、含图 EPUB 导入）。
+
+### 同步更新的既有文档（“里程碑 4 增补”）
+
+- 后端：`creation/chapterService.js.md`（`_sanitizeContent`、`exportChapter`、纯文本上下文/编辑保留标记、版本 `imageCount`）、`creation/projectService.js.md`（`exportProject` 四格式 + 图片 Map）、`creation/characterService.js.md`（`imageLibrary`/`libraryImage`）、`creation/consistencyService.js.md`、`creation/context.js.md`、`creation/bibleService.js.md`、`taste/analyzer.js.md`（纯文本隔离）、`storage/projectStore.js.md`（images 索引/删文件）、`storage/bookStore.js.md`（assets 落盘/`readAsset`/纯文本 charCount）、`books/epubParser.js.md`（图片资产/`htmlToTextWithAssets`）、`books/importService.js.md`（assets 透传）、`core/errors.js.md`（`IMAGE_NOT_FOUND`/`ASSET_NOT_FOUND`）、`app/app.js.md`（imageLibrary 装配 + allowsQueryToken）、`api/routes.projects.js.md`（图片库/单章导出/导出格式）、`api/routes.js.md`（书籍资产路由）。
+- 前端/测试：`public/js/pages/work.js.md`（整页重写为创作台）、`public/js/pages/book.js.md`（原书插图预览 + imageCount）、`public/styles.app.css.md`（创作台样式段）、`tests/ui/real-ui.mjs.md`（29 步/25 图）、`tests/ui/desktop-smoke.mjs.md`（第 7 步桌面创作台）。
+- 文档：`docs/API.md §14`、`docs/ARCHITECTURE.md §18`、`docs/FRONTEND.md §9`、`docs/DEVELOPMENT.md §14`、`docs/DESKTOP.md §8`、`README.md`（M4 能力 + 使用须知与注意事项 + 截图/测试/目录结构更新）。
+
+## 本轮摘要（里程碑 4 收尾）
+
+- 后端新增：`src/creation/contentMarkdown.js`（插图标记/纯文本/字数/TXT 占位/保留标记）、`src/creation/projectImages.js`（项目图片库：list/validIds/get/registerCharacterImage/upload/update/remove + 旧数据懒登记）、`src/creation/exporter.js`（单章 TXT、全书 TXT/MD/MD-ZIP/EPUB 3）；`ProjectStore` 新增 images 索引读写/删文件；`BookStore` 支持 assets 落盘/`readAsset`、纯文本 `charCount`；`epubParser` 解析 `<img>`/`<svg><image>` 为 `asset:` 标记与资产（光栅魔数、200 张/5MB/30MB 限制、SVG/远程跳过）；`chapterService` 清理/字数/导出单章/纯文本上下文/AI 改写保留图标记；`projectService` 四格式导出；`characterService` 人物图入同一图库；`consistencyService/context/bibleService/analyzer` 纯文本隔离；路由新增 4 个图片库端点、单章导出、书籍资产路由，全书导出扩展 mdzip/epub 与 `X-Export-*` 头；错误码 `IMAGE_NOT_FOUND`/`ASSET_NOT_FOUND`。
+- 前端：`pages/work.js` 整页重写为对话式创作台（顶部模式/节奏/导出/删除；章节目录按卷+筛选；对话式创作/大纲生成 SSE/编辑/确认/全自动连写轮询+暂停继续取消；章节阅读/编辑/选段插图/版本并排对比恢复/一致性自检与按建议修/生成四操作/单章 TXT；右栏人物图鉴详情·生图·上传/大纲编辑/故事圣经编辑与更新）；新增 `content.js`/`download.js`/`imagePicker.js`；`pages/book.js` 书页显示原书插图与数量；`styles.app.css` 追加创作台样式（约 380 行）。
+- 测试与验证（2026-12-27）：`npm test` **87/87**（新增 `tests/studio.test.mjs` 4 用例）；`node tests/ui/real-ui.mjs` **29/29 步**（94.4s，**25 张截图**，JS 异常 0/CSP 0/console.error 0）；`node tests/ui/desktop-smoke.mjs` **7/7 步**（进入创作台，新增 `desktop-exe-studio.png`；详见 `docs/DESKTOP.md §8`）；真实 DeepSeek/硅基流动调用 **0 次**（全 mock）。
+- 已知取舍/限制：单章导出仅 TXT；MD 单文件不内嵌图片（自包含用 MD-ZIP/EPUB）；EPUB 为自实现打包器（无独立 epubcheck；mimetype 首条 stored）；图片库 `width/height` 暂为 null；上传仅 PNG/JPG/WEBP、≤8MB；AI 重写/扩写/润色把原图标记放末尾；画图工坊留待下一里程碑（复用同一图片库与 `style/prompt/model` 字段）；NSIS 安装向导未做自动化安装；便携版解压耗时；未签名。
+- 维护提示：修改插图标记规则只改 `src/creation/contentMarkdown.js` 并同步 `public/js/content.js`；新增导出格式在 `exporter.js` 写纯函数 + `tests/studio.test.mjs` 结构断言；改 `work.js` 交互时同步 `tests/ui/real-ui.mjs` 选择器与本文档；改 `public/` 后重新 `npm.cmd run build:win` 并跑 `smoke:ui`/`smoke:desktop`。

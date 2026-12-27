@@ -1,4 +1,4 @@
-﻿# 架构与数据流（docs/ARCHITECTURE.md）
+# 架构与数据流（docs/ARCHITECTURE.md）
 
 > 范围：里程碑 1（基础层、数据层、书库、插件、模型适配、口味分析、例句检索、本地 API、测试）。正式前端工作台、作品创作、PDF/DOCX 解析插件为后续里程碑。
 
@@ -434,3 +434,40 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 浏览器 E2E 依赖选择器与 mock 上游行为，非真实模型；真实 DeepSeek/硅基流动链路未在本轮重新跑（成本控制）。
 - 截图与自测数据为 mock 示例，不含真实用户数据与密钥；`docs/screenshots/` 入库截图共 18 张。
 - 便携版每次启动解压耗时较长（本机约 30s）；未做代码签名（SmartScreen 提示）；NSIS 安装包未做自动化安装/卸载验证。
+
+---
+
+## 18. 里程碑 4：对话式创作台、章节插图内容管线、项目图片库、EPUB 导出与含图 EPUB 导入
+
+### 18.1 章节内容管线（扩展 Markdown）
+- 章节正文仍是 Markdown 文本，只多一种独占行标记：`![图注](img:<imageId>){width=small|medium|large}`（参考书为 `asset:<assetId>`）。标记规则集中在 `src/creation/contentMarkdown.js`（纯函数）。
+- **单一事实来源**：`images.json` 是项目图片库索引；章节标记中的 `imageId` 必须在其中（`ProjectImageService.validIds`）。读取（`getChapter`）、保存（`saveManual`）、AI 提交（`_commit`）、版本恢复、版本读取都走 `normalizeContentWithImages` 清理；不合法/失效/非 `img:` 的行被移除，不写盘回清理后的旧内容（仅读取时投影）。
+- **字数口径**：`countContentWords` 只统计去掉空白后的纯文本（中文按字）；插图标记与图注不计。`wordCount`、`charCount`、版本统计、导出 `X-Export-WordCount` 均一致。
+- **纯文本隔离**：`extractPlainText` 产出无标记正文，用于 05/08 提示词上下文、前情摘要（`context.js`）、一致性自检（`consistencyService.js`）、故事圣经更新（`bibleService.js`）、口味分析（`taste/analyzer.js`）。模型永远看不到插图标记。
+- **编辑边界**：手动保存先 `explodeInlineImageMarkers` 把行内标记提升为段后独立行再清理；AI rewrite/expand/polish 在输出后 `preserveImagesAfterEdit` 把原图标记追加到新正文末尾（续写保留原含图正文）；因此 AI 改写不会丢图，但图片会落到章末，需要精确位置时用章节编辑器移动/删除图片块或恢复旧版本。每次保存/生成/恢复仍生成版本（新增 `imageCount`，preview 为纯文本）。
+- 数据流：编辑器 blocks（`public/js/content.js` 的 `parseBlocks/serializeBlocks`）↔ `PUT /chapters/:cid {content}` → `chapterService.saveManual`（清理、校验、版本）→ 落盘；阅读/版本对比/编辑器缩略图由同模块渲染 `renderProjectContentHtml`（`imgUrl` 通过 `/projects/:id/media/:file` 带 Token 取图）。
+
+### 18.2 项目图片库（为画图工坊预留）
+- 存储：`ProjectStore` 新增 `getImageIndex/mutateImageIndex/deleteImageFile`；`data/projects/<id>/images.json` 索引 + `images/<img_id>.<ext>` 文件。记录字段含 `type:'generated'|'uploaded'`、`characterId`、`caption`、`style/prompt/model`、`width/height`（暂 null）、`createdAt`、`source`，为下一步画图工坊（提示词/画风/情节描述/人物/模型/时间）预留。
+- 服务：`src/creation/projectImages.js`（`ProjectImageService`）负责上传（PNG/JPG/WEBP 魔数、≤ `security.maxImageBytes` 默认 8MB、GIF/SVG 拒绝）、图注更新（≤300）、删除（删文件 + 解除故事圣经人物 `image/imageHistory` 引用）、人物形象图登记与旧数据懒登记。路由：`GET/POST/PATCH/DELETE /projects/:id/images`，媒体沿用 `/projects/:id/media/:file`（只服务白名单扩展名，防穿越）。
+- 人物形象图（生成/上传）成功后调用 `registerCharacterImage` 进入同一图库，响应新增 `libraryImage`。后续画图工坊将直接复用本服务与字段，不再另建图片存储。
+- 说明：页面图片加载通过 `<img src=mediaUrl?token=...>`；Token 关闭时无查询参数。`allowsQueryToken` 仅对媒体/导出/资产等 GET 白名单生效。
+
+### 18.3 导出增强（确定性、不调用 AI）
+- `src/creation/exporter.js` 全部为纯函数：`buildChapterTxt`（单章 TXT，`第003章-标题.txt`）、`buildBookTxt`（全书 TXT，TXT 占位 `[插图：图注]`/`[插图]`）、`buildBookMarkdown`（单文件 MD，图片引用 `images/<file>`）、`buildMarkdownZip`（.md + images/ 的 ZIP）、`buildEpub`（EPUB 3：mimetype 首条 stored、container.xml、content.opf、nav.xhtml、toc.ncx、style.css、逐章 XHTML `<figure>/<figcaption>`、图片）。
+- `ProjectService.exportProject` 负责从图库解析 `img:` → 文件 Buffer 并组装；`ChapterService.exportChapter` 负责单章 TXT。`assertExportable`：mdzip/epub 需至少 1 章已写；txt/md 允许 0 章。缺失图片不打包（TXT 占位、MD 文字说明、EPUB `figure-missing`）。
+- 端点与响应头见 `docs/API.md §14.3`。路由不经过 LLM/任务系统；测试断言导出前后 mock LLM 调用计数不变。导出无状态、可重复，不修改任何数据。
+
+### 18.4 含图 EPUB 导入
+- `epubParser.js` 在 HTML→文本过程中把 `<img src|data-src>` 与 `<svg><image xlink:href|href>` 登记为资产（`aNNNN`），只接受魔数为 PNG/JPG/GIF/WEBP 的包内图片；SVG 文件、外链/data 等跳过并 warning；限制 200 张/单张 5MB/总 30MB。正文文本转换后还原为 `![图注](asset:aNNNN){width=medium}` 独占行。
+- `bookStore.create` 接收 `assets`，落盘 `assets/` + `assets.json`，`meta.imageCount/assetCount`；`charCount` 仅纯文本。`GET /books/:id/assets/:assetId` 受控读取（白名单文件名、只读 assets/、`?token=` 允许、404 `ASSET_NOT_FOUND`）。前端 `book.js` 用 `renderBookChapterHtml` 把 `asset:` 渲染为图片块（按纯文本 900 字截断）；口味分析（`analyzer.js`）与其他文本处理统一 `extractPlainText` 去图。
+
+### 18.5 前端创作台（`public/js/pages/work.js`）
+- 三栏布局与状态机：左章节目录（按卷/筛选/状态：待写·写作中·草稿·已写/字数，可收起）；中间对话式创作（消息流、草稿卡、快捷 chips、输入框、SSE 大纲进度、错误/重试、「书写中…」）或章节视图（阅读/编辑/版本并排对比恢复/一致性面板/生成动作弹窗/导出本章）；右 tabs（人物图鉴/大纲/故事圣经）。
+- 全自动连写 UI：POST start → 每 1.3s 轮询 GET `/auto-write`（并订阅任务 SSE 进度）→ 暂停/继续/取消按钮按状态切换；结束时刷新章节/大纲/消息/图片。待写判断使用章节摘要的 `hasContent`（列表接口不返回正文）。轮询仅在当前章/暂停/取消状态变化时才重绘对话区，避免打断输入焦点。
+- 导出走 `public/js/download.js`（自动加 Bearer 与 `/api/v1` 前缀、解析 `Content-Disposition`、Blob 下载）；图片选择器 `public/js/imagePicker.js` 复用图片库（上传/改图注/选择）。
+- 新增 DOM 结构全部使用 CSS 类（`styles.app.css` 里程碑 4 段），无内联脚本/外链，兼容 CSP；复用 E/F 主题变量。
+
+### 18.6 已知取舍/限制
+- 单章导出仅 TXT；MD 单文件不内嵌图片（需自包含请选 MD-ZIP/EPUB）；EPUB 打包器为自实现（测试校验结构/首条未压缩/转义，未跑独立 epubcheck）；图片库 `width/height` 暂未解析；AI 改写保留图标记于末尾；图片上传不支持 GIF/SVG（防 XSS/动画滥用）。
+- 本轮验证全部 mock 上游（DeepSeek/Embedding/Image 调用 0 真实请求），真实 API 冒烟未重跑；桌面安装包未实际执行安装向导。

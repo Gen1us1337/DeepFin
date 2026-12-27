@@ -70,3 +70,8 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - `_run` 多处 `checkAborted()` 安全点（分块开始、markdown 汇总前后、embedding 前、全局口味更新前、写盘前）；`_chatForStage`/persona wrap/embedding/globalTaste.update 均传 `signal`，上游请求可被 abort。
 - 取消后的状态：任务终态 `cancelled`（SSE `task`/快照）；`GET /books/:id/analysis` 返回 `status` 恢复值、`running:false`、`activeTaskId:null`、`lastError:null`；可立刻重新分析（新任务）。
 - 相关测试：`tests/frontend-api.test.mjs`（map 阶段取消 → 快速返回、不落半成品、幂等、不复活、可重跑；`taste_rebuild` 取消旧全局保留）。
+
+---
+
+## 里程碑 4 增补
+- `_run` 中读取章节后先 `extractPlainText` 并把章节 `charCount` 重算为纯文本字数：分块、01 抽取提示词、02 汇总、引文校验都不含插图/图注/标记；口味分析只用文字（断言见 `tests/studio.test.mjs`）。

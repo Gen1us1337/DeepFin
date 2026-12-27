@@ -138,6 +138,7 @@ export class ProjectStore {
     await writeJson(this._file(id, 'chapters.json'), [], { pretty: false });
     await writeJson(this._file(id, 'messages.json'), [], { pretty: false });
     await writeJson(this._file(id, 'autowrite.json'), emptyAutoWrite());
+    await writeJson(this._file(id, 'images.json'), { schemaVersion: 1, images: [] });
     return project;
   }
 
@@ -352,6 +353,35 @@ export class ProjectStore {
       await writeJson(this._file(id, 'autowrite.json'), state);
       return result === undefined ? state : result;
     });
+  }
+
+  // ---------------- 项目图片库索引（images.json） ----------------
+
+  /** 读取项目图片库索引（不存在时返回空结构并确保作品存在）。 */
+  async getImageIndex(id) {
+    await this.getProject(id);
+    const idx = await readJson(this._file(id, 'images.json'), null);
+    if (!idx || typeof idx !== 'object' || !Array.isArray(idx.images)) return { schemaVersion: 1, images: [] };
+    return idx;
+  }
+
+  /** 读-改-写 images.json（锁内）；mutator(index) 可原地修改并返回结果（默认返回 index）。 */
+  async mutateImageIndex(id, mutator) {
+    return this._exclusive(id, async () => {
+      await this.getProject(id);
+      let idx = await readJson(this._file(id, 'images.json'), null);
+      if (!idx || typeof idx !== 'object' || !Array.isArray(idx.images)) idx = { schemaVersion: 1, images: [] };
+      const result = await mutator(idx);
+      await writeJson(this._file(id, 'images.json'), idx);
+      return result === undefined ? idx : result;
+    });
+  }
+
+  /** 删除项目 images/ 下的受控文件（不存在忽略）。 */
+  async deleteImageFile(id, fileName) {
+    const resolved = this.resolveImagePath(id, fileName);
+    if (!resolved) return false;
+    try { await fsp.rm(resolved, { force: true }); return true; } catch { return false; }
   }
 
   // ---------------- 图片 / 受控媒体路径 ----------------

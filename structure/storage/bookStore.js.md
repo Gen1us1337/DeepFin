@@ -49,3 +49,10 @@ await store.getProfile(id);                      // null 或档案对象
 
 ## 限制 / 备注
 `create` 不做 id 冲突重试（时间戳+随机段碰撞概率可忽略）；`updateMeta` 是浅合并（嵌套对象只合并一层 `analysis`；不要用它替换整个 `chapters`）；`list()` 逐目录读 JSON（书多时略慢，未做索引/缓存）；`readJson` 遇到损坏的 `meta.json` 抛 `DATA_CORRUPT`，`list()` 会 warn 并跳过该目录；`delete()` 只删书目录，不删 `data/taste/examples.json` 中该书例句（API 删除路由已调用 `ExamplesStore.removeForBook`，分析中删除会被路由拒绝）。
+
+---
+
+## 里程碑 4 增补
+- import `extractPlainText`：`create` 章节 `charCount` 改为纯文本去空白字数；支持 `input.assets`（校验 `id/file/ext` → 写 `assets/<file>` 与 `assets.json`，`meta.imageCount`/`assetCount`），无图也写空 `assets.json`。
+- 新增 `getAssets(id) -> assets[]`、`readAsset(id, assetId) -> {buffer, mime, fileName}`：`assetId` 白名单 `^[A-Za-z0-9_-]{1,40}$`，只在 `assets/` 下读取 png/jpg/jpeg/gif/webp；不存在 404 `ASSET_NOT_FOUND`。
+- `deleteBook` 随目录删除 assets；不改动既有 chapters/meta 字段（新增 `imageCount/assetCount`）。

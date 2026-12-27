@@ -1,6 +1,7 @@
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { buildConsistencyMessages } from './prompts.js';
 import { sanitizeConsistency } from './validate.js';
+import { extractPlainText } from './contentMarkdown.js';
 import {
   buildTasteProfileText, buildRecap, formatStoryBibleText, chapterBriefText,
 } from './context.js';
@@ -40,7 +41,9 @@ export class ConsistencyService {
     const chapters = await this.store.getChapters(projectId);
     const chapter = chapters.find((c) => c.id === chapterId);
     if (!chapter) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, '章节不存在', { status: 404, details: { chapterId } });
-    if (!chapter.content || !chapter.content.trim()) {
+    // 自检只看纯文本正文（去掉插图标记行）
+    const chapterPlain = extractPlainText(chapter.content || '');
+    if (!chapterPlain.trim()) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节还没有正文，无法做一致性自检；请先生成或保存正文', { status: 400, details: { field: 'chapterId' } });
     }
     this.llm.ensureConfigured();
@@ -49,7 +52,7 @@ export class ConsistencyService {
     const taste = await buildTasteProfileText({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
     const recap = buildRecap({ chapters, summary, currentIndex: chapter.index });
     const messages = buildConsistencyMessages({
-      chapterText: String(chapter.content).slice(0, 12000),
+      chapterText: chapterPlain.slice(0, 12000),
       chapterBrief: chapterBriefText(chapter),
       storyBible: formatStoryBibleText(bible, { maxChars: 5200 }),
       recap,
@@ -58,7 +61,7 @@ export class ConsistencyService {
     // deepseek-flash 为思考型模型：max_tokens 同时覆盖 reasoning 与正文，JSON 任务给足 8192（实测 3200 会被思考耗尽导致 content 为空）
     // 自检属于工具型结构化任务：关闭思考（thinking:false）避免长 reasoning 耗尽预算/拖延数十秒；仍保留 8192 预算
     const res = await this.llm.chatJson({ messages, temperature: 0.1, maxTokens: 8192, timeoutMs: 180000, retries: 1, signal, thinking: false });
-    const cleaned = sanitizeConsistency(res.data, { chapterText: chapter.content });
+    const cleaned = sanitizeConsistency(res.data, { chapterText: chapterPlain });
     const checkedAt = this.now().toISOString();
     const result = {
       ok: cleaned.ok,

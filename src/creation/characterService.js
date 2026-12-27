@@ -51,13 +51,14 @@ export class CharacterService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ store, llm, settings, image, lock, logger, now = () => new Date() }) {
+  constructor({ store, llm, settings, image, lock, logger, imageLibrary = null, now = () => new Date() }) {
     this.store = store;
     this.llm = llm;
     this.settings = settings;
     this.image = image;
     this.lock = lock;
     this.logger = logger;
+    this.imageLibrary = imageLibrary;
     this.now = now;
   }
 
@@ -207,10 +208,16 @@ export class CharacterService {
     });
     const c = bible.characters.find((x) => x.id === characterId);
     const outImage = imageView(projectId, image);
+    // 同一张人物形象图登记进项目图片库（章节插图/画图工坊与人物图鉴共用；同 file 去重）
+    let libraryImage = null;
+    if (this.imageLibrary) {
+      try { libraryImage = await this.imageLibrary.registerCharacterImage(projectId, characterId, c?.name || '', image); } catch (err) { this.logger?.warn?.('人物形象图登记图片库失败（不影响人物图鉴）', { projectId, message: err?.message }); }
+    }
     return {
       character: { ...c, imageUrl: mediaUrl(projectId, c.image?.fileName), imageHistory: (c.imageHistory || []).map((img) => imageView(projectId, img)) },
       image: outImage,
       imageUrl: outImage.url,
+      libraryImage,
     };
   }
 

@@ -41,3 +41,11 @@ try { parseEpub(buf); } catch (e) { if (e.code === 'EPUB_INVALID') { /* 返回 4
 - 非 UTF-8 的 OPF/NCX/XHTML 不做编码检测（按 UTF-8 解码并去 BOM），可能乱码；极少数 EPUB2 中文 GBK 内容需转换后导入。
 - 不做 DRM/加密、字体混淆（CID）处理；不读 EPUB3 的 `nav` 以外的 landmarks；不会从 `spine` 之外的 XHTML 中补内容。
 - ZIP 限制来自 `readZipEntries` 默认（2000 条目 / 单条 64MB / 总计 256MB）；路径安全由 `normalizeZipPath` + Map 查找保证（不写磁盘，不落 ZIP 路径）。
+
+---
+
+## 里程碑 4 增补
+- import `sniffImageMime`、`sanitizeImageCaption`、`formatImageMarker`；常量 `MAX_ASSETS=200`、`MAX_ASSET_BYTES=5*1024*1024`、`MAX_ASSET_TOTAL=30MB`、`ASSET_MIME_EXT`。
+- 新增 `registerAsset(...)`：对 XHTML 内 `<img src|data-src>` 与 `<svg><image xlink:href|href>` 的图片按包内路径解析；同 zipPath 复用同一 `aNNNN`；魔数仅 PNG/JPG/GIF/WEBP（SVG 文件、远程 http(s)/data/mailto/javascript 跳过并 warning）；超单张/总大小/数量上限跳过并 warning。
+- 新增 `htmlToTextWithAssets(html, ...)`：把图片/整块 SVG 替换为占位 token，经既有 HTML→文本转换后还原为独占行 `![图注](asset:aNNNN){width=medium}`（图注取 alt/title，无则空）。
+- 解析结果 `assets` 数组：`{ id:'a0001', file:'a0001.png', ext, mime, data:Buffer, originalName, caption }`；章节 `content` 内含 `asset:` 标记。`parseEpub` 返回 `{chapters, assets, warnings}`；TXT 解析无 assets。`readAsset` 等由 bookStore 负责。

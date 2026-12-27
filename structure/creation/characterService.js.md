@@ -36,3 +36,10 @@ const r = await characterService.generateImage(pid, cid, { prompt:'站在柜台�
 
 ## 里程碑 2 真实冒烟修复
 - `extractCharacters` 的 `chatJson` 传 `thinking: false`、maxTokens 8192。
+
+---
+
+## 里程碑 4 增补
+- **构造**：新增 `imageLibrary`（ProjectImageService，可空）。
+- **形象图生成/上传**（`_appendImage` 成功后）：调用 `imageLibrary.registerCharacterImage(projectId, characterId, characterName, image)` 将形象图登记进项目图片库（生成图 `type:'generated'`/上传图 `type:'uploaded'`、`characterId`、`prompt`/`model`、默认 caption「<名>·形象图」）；返回对象新增 `libraryImage`；登记失败仅 logger.warn，不影响人物接口成功与旧字段。
+- 删除图库图片时由 ProjectImageService 反向解除人物 `image`/`imageHistory` 引用；旧数据懒登记在 ProjectImageService。

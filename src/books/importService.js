@@ -101,6 +101,7 @@ export class ImportService {
       originalFilename,
       buffer,
       chapters,
+      assets: Array.isArray(parsed.assets) ? parsed.assets : [],
       encoding: parsed.encoding || null,
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
     });

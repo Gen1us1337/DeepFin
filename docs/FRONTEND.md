@@ -123,3 +123,44 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 主题不跟随系统；首次加载可能有极短亮色闪烁（默认亮色）。
 - 调试/自动化依赖具体 `data-*` 动作名与选择器；改动页面交互时需同步更新 `tests/ui/real-ui.mjs` 与 structure 文档。
 - 截图与自测数据为 mock 示例（`sample-book` 等），不含真实用户内容与密钥。
+
+---
+
+## 9. 里程碑 4 更新：对话式创作台（覆盖 §5~§8 中「#/work 占位页」的旧说明）
+
+### 9.1 路由与模块
+- `#/work/:id` 不再是占位页，而是完整的「对话式创作台」；新建作品成功直接进入；删除作品后回到 `#/works`。
+- 新增前端模块：
+  - `public/js/content.js`：扩展 Markdown ↔ 编辑器 blocks（`parseBlocks/serializeBlocks`）、纯文本/字数（`plainTextOf/countWordsOf`）、TXT 正文（`toTxtContent`）、作品正文渲染（`renderProjectContentHtml`：`img:` → `.ce-figure` 图片+图注，缺失显示缺失段）、参考书正文渲染（`renderBookChapterHtml`：`asset:` → 图片+图注，按纯文本 900 字截断）。
+  - `public/js/download.js`：`downloadWithAuth(url,{fallbackName})` 自动补 `/api/v1` 前缀与 Bearer 头，解析 `Content-Disposition`（`filename*` 优先），Blob+`<a download>` 下载；401 派发 `deepfin:auth-required`；`filenameFromDisposition`。
+  - `public/js/imagePicker.js`：`openImagePicker({projectId,onPick,title})` 图片库选择器（`#pickerFile` 上传、`#pickerCaption`、卡片 `[data-pick-caption]`、`[data-pick-action="save-caption"|"pick"|"upload"|"cancel"|"reload"]`）。
+- 修改：`public/js/pages/work.js`（整页重写为创作台，详见 structure 文档）、`public/js/pages/book.js`（书信息头插图数 + 章节试读渲染原书插图）、`public/styles.app.css`（里程碑 4 样式段约 380 行）。
+
+### 9.2 创作台信息架构
+- **顶部**：返回作品列表、书名、模式/节奏标签；写作模式分段（原创参照｜同人续写·改写；切到同人且无来源书时弹 `.modal-sourcebook` 选来源原书）与创作节奏分段（人机协作｜全自动连写），切换即 `PATCH /projects/:id` 并 toast 说明影响（不自动改已有大纲/正文）；导出菜单（全书 TXT、Markdown、Markdown+图片 ZIP、EPUB 3）与删除作品（确认框 → `DELETE` → 回作品列表）。
+- **左栏章节目录**：按卷分组；状态筛选 chips（全部/待写/草稿/已写 + 计数）；行显示序号、标题、状态（待写/草稿/已写，自动连写当前章显示「写作中」）、字数；可收起；当前章高亮；点击打开章节视图。
+- **中间对话式创作**：无大纲时显示引导卡（`#outlineInstructions` 可选要求 + 生成大纲）；生成时任务卡 + 进度条（SSE `subscribeTask`），完成后右栏切到大纲 tab 并 toast（全自动节奏自动确认并提示可开始连写）；人机协作未确认时显示提示条与「确认大纲」；全自动连写 banner（开始/暂停/继续/取消、进度、当前章/剩余章数；全部写完显示「全部章节已写完」且无开始按钮）。消息流：用户气泡、AI 气泡（带 `.draft-card` 草稿卡：标题/操作/字数/版本/查看草稿）、typing 气泡「书写中…」、错误条 + 重试。快捷 chips：根据大纲写下一章 / 续写一段 / 让{首位人物}更克制 / 加一个雨夜反转 / 扩写到 800 字 / 改成第一人称 / 润色这一章；输入框 Enter 发送、Shift+Enter 换行、≤2000 字。
+- **章节视图**：头部（返回对话、状态 tag、字数、未保存标记；阅读工具：编辑/版本/一致性自检/导出本章 TXT；编辑工具：插入图片/保存/取消）。阅读：`renderProjectContentHtml` 渲染段落与 `.ce-figure`（宽度 small/medium/large），空章引导；AI 操作行（生成本章/续写/重写/扩写/润色 → `.modal-ce-prompt` 填额外要求 → `POST /chapters/:cid/generate {action,instructions}`），一致性面板（严重度/类型/位置/证据/建议 + 「让 AI 按建议修」）。编辑：`.ce-blocks` 文字块 `textarea.ce-text`（无边框自适应高度、focus 记录 activeBlock、Ctrl+S 保存）+ 图片块 `.ce-image-block`（缩略图、图注输入、宽度下拉小 40%/中 70%/大 100%、上移/下移、删除；图注默认取图片 caption）；「插入图片」把图片块插在当前文字块之后（没有 activeBlock 则章末）；保存 `PUT /chapters/:cid {content}`，返回阅读态与 toast（提示插图不计字数）；取消若有未保存修改需确认。
+- **版本弹窗**（`.modal-versions`）：左侧版本列表（时间、字数、图片数、preview、当前 tag），右侧与当前版本并排对比（`.ver-compare` 两列渲染），`[data-ver-action="select"|"restore"|"close"|"reload"]`；恢复生成新版本并保留全部历史。
+- **右栏 tabs**：人物图鉴（卡片头像/首字、姓名、定位、一句话简介、traits、剧情作用；「从正文提取」；点击开 `.modal-character`：详细设定、关系、出场情节节选、形象图/历史图、「生成形象图」→ `POST /characters/:cid/image/generate`，`#charUpload` 上传 → `POST .../image/upload`；完成后刷新卡片/图片库）；大纲（核心卖点/主题/钩子、主线节拍、伏笔折叠、分卷分章行点击跳章节；「确认大纲」「编辑大纲」→ `.modal-outline` 可改故事设定/六段节拍/卷章标题·目标·关键事件·章末钩子·目标字数，增删卷/章并前端校验：1~20 卷、1~100 章、每卷≥1 章、标题非空、目标字数 100~10000）；故事圣经（人物/世界/时间线/伏笔表单，`data-bible-kind` 编辑草稿，保存 `PUT /story-bible`；「根据最新章节更新」→ `POST /story-bible/update`；自动连写进行中禁用编辑）。
+- **参考书页**：书信息头展示「N 张原书插图（仅预览/阅读显示，口味分析只用文字）」；章节试读用 `renderBookChapterHtml` 显示原书插图（`<figure class="ce-figure">` + 图注），图片 URL 带 Token。
+
+### 9.3 选择器速查（E2E 依赖）
+- 容器：`.studio-page`、`#studioTop`、`#studioLeft`、`#studioCenter`、`#studioRight`、`.chat-view`、`.chapter-view`、`.chapter-read`、`.chapter-editor`、`.ce-blocks`、`.ce-image-block`、`.consistency-panel`、`.auto-banner`、`.export-menu`、`.modal-outline`、`.modal-character`、`.modal-versions`、`.modal-picker`、`.modal-ce-prompt`、`.modal-sourcebook`。
+- 动作（`data-studio-action`）：`toggle-export`、`delete-project`、`set-mode`、`set-pacing`、`toggle-chapters`、`right-tab`、`open-chapter`、`back-to-chat`、`generate-outline`、`confirm-outline`、`outline-edit`、`auto-start`/`auto-pause`/`auto-resume`/`auto-cancel`、`send-chat`、`retry-chat`、`quick-chip`、`extract-characters`、`open-character`、`chapter-edit`/`cancel-edit`/`save-chapter`/`chapter-insert-image`/`ce-move-image`/`ce-delete-image`/`chapter-versions`/`chapter-check`/`consistency-fix`/`chapter-generate`/`export-chapter`、`save-bible`/`update-bible`、`bible-add-*`/`bible-del-*`、`reload-page`。
+- 其它：`[data-export="txt|md|mdzip|epub"]`、`[data-chapter-filter]`、`[data-ol-action]`/`[data-ol-vol]`/`[data-ol-field]`/`[data-ol-core]`/`[data-ol-beat]`、`[data-char-action="generate"|"pick-upload"|"close"|"reload"]`、`#charUpload`、`[data-ver-action]`、`[data-ce-prompt]`、`#cePromptInput`、`[data-sb-pick][data-id]`、`[data-pick-action]`、`#pickerFile`、`[data-bible-kind]`、`[data-bible-world]`、`[data-ce-caption]`、`[data-ce-width]`。
+
+### 9.4 自测（已执行 2026-12-27）
+- `node tests/ui/real-ui.mjs`：**29/29 步通过**（94.4s），**25 张截图**，JS 异常 0 / console.error 0 / CSP 违规 0。流程：导入 TXT→分析→报告/补充/编辑→新建作品→**创作台**（模式/节奏保存、同人来源书选择、5 章大纲生成/确认、快捷指令写章、对话改写、草稿卡）→**选段插图**（上传 `build/icon.png` 自动插入 + 图库选择并保存图注 + 改图注/宽度 + 保存、2 图 `naturalWidth>0`、字数不计图）→**版本**（追加补句→并排对比→恢复到含图版本→新版本 `restore`）→**一致性自检**（需改面板/按建议修）+ **润色** + 导出本章 TXT → **右栏**（人物详情/生图/上传、大纲增删改重确认、圣经编辑保存+最新章更新）→**全自动连写**（暂停/继续/取消/重跑完成 5 章、界面全部写完、导出 EPUB toast + 后端 txt/md/mdzip/epub 均 5 章 + EPUB 结构断言）→**含图 EPUB 导入**（图说雾港 2 图试读显示）→作品列表筛选/删除→设置/人设/更新/外观/Token→插件→亮/暗截图→路由/主题/Esc→错误汇总。
+- 截图清单（`docs/screenshots/`，25 张）：`{light,dark}-{library,report,taste,works,new-work,settings,plugins}.png`（12）、`light-work-created.png`（新建后创作台空态）、`{light,dark}-studio-{chat,read,edit,character,export}.png`（10），另有桌面截图 `desktop-exe-{library,settings,studio}.png`（3）由 `desktop-smoke.mjs` 生成。原 `dark-work-placeholder.png` 已删除（占位页已不存在）。
+- mock 控制：`slowAuto`（05 系统提示延迟 650ms，便于点击暂停/继续/取消）；`state.consistencyMode='needs'` 触发 1 个「需改」；`state.outlineCalls/chapterCalls/editCalls/editOps/bibleUpdateCalls` 计数断言；全流程未调用真实 API（成本 0）。
+
+### 9.5 已知限制（前端）
+- 单章导出按钮只导出 TXT（`GET /chapters/:cid/export?format=txt`）；全书导出按钮提供 TXT/MD/MD-ZIP/EPUB。
+- Markdown 单文件不内嵌图片（链接指向同级 `images/`）；自包含请用 MD-ZIP 或 EPUB。
+- 插图与图注不计字数；AI 重写/扩写/润色会把原插图标记保留到新正文末尾，不保持精确位置；章节编辑器里可手工移动/删除图片块或恢复旧版本。
+- 选段插图按「段落之后」定位（插在当前/最近聚焦的文字块之后），不做字符级夹注；图片块可上下移动一格。
+- 图片上传仅支持 PNG/JPG/WEBP（≤8MB 默认），不支持 GIF/SVG；图片宽高暂不解析；图片选择器目前未做分页（一次列出项目全部图片）。
+- 全自动连写中手动编辑故事圣经/从正文提取人物会禁用（避免竞态）；轮询间隔 1.3s，进度显示有轻微延迟。
+- 创作台三栏在 1100px 宽度下会收敛为 184/自适应/262 的窄列（仍可用）；更窄窗口未做单栏折叠。
+- 无画图工坊入口（下一里程碑实现；本里程碑的人物图鉴生图与上传已进入同一项目图片库）。
