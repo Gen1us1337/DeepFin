@@ -38,6 +38,9 @@ const LAYER_META = {
   plot_type_profiles: { title: '偏好情节类型', max: 16 },
 };
 const MAX_CHARS = { overall: 300, label: 60, conclusion: 400, how: 500, supplement: 4000 };
+const AN_THINK_LEVELS = ['auto', 'off', 'low', 'high', 'max'];
+const AN_THINK_LABELS = { auto: 'Auto', off: 'Off', low: 'Low', high: 'High', max: 'Max' };
+const AN_THINK_INDEX = { auto: 0, off: 1, low: 2, high: 3, max: 4 };
 
 function isDegraded(profile) {
   return Boolean(profile?.degraded && (profile.degraded.map || profile.degraded.reduce || profile.degraded.blocksFailed > 0 || profile.degraded.embeddingFailed));
@@ -100,9 +103,60 @@ export async function renderBook(container, ctx) {
   let state = {
     loading: true, error: '', notFound: false, book: null, profile: null, chapters: [], analysis: null,
     task: null, cancelling: false, startError: '', lastOutcome: null, showOriginal: false, openChapters: new Set(), previews: {},
+    modelSettings: null, analysisOptionsOpen: false,
+    analysisOverride: { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } },
   };
   let taskSub = null;
   let paintScheduled = false;
+
+  // 本次分析临时覆盖（只作用于本次 POST /analyze，不落盘）
+  const anCapModels = (cap) => {
+    const out = [];
+    for (const ch of (Array.isArray(state.modelSettings?.channels) ? state.modelSettings.channels : [])) {
+      for (const m of (ch.models || [])) if (Array.isArray(m.capabilities) && m.capabilities.includes(cap)) out.push({ channelId: ch.id, channelName: ch.name, model: m.id });
+    }
+    return out;
+  };
+  const anParse = (v) => {
+    const s = String(v || ''); const i = s.indexOf('|');
+    return i > 0 ? { channelId: s.slice(0, i), model: s.slice(i + 1) } : { channelId: null, model: null };
+  };
+  const buildAnalysisOverride = () => {
+    const out = {};
+    for (const part of ['map', 'reduce']) {
+      const o = state.analysisOverride[part];
+      const p = {};
+      if (o.channelId && o.model) { p.channelId = o.channelId; p.model = o.model; }
+      if (o.thinking && o.thinking !== 'auto') p.thinking = o.thinking;
+      if (Object.keys(p).length) out[part] = p;
+    }
+    return Object.keys(out).length ? out : null;
+  };
+  const analysisOverridePanelHtml = () => {
+    if (!state.analysisOptionsOpen) return '';
+    const models = anCapModels('text');
+    const row = (part, title, hint) => {
+      const o = state.analysisOverride[part];
+      const sel = o.channelId && o.model ? `${o.channelId}|${o.model}` : '';
+      const has = models.some((m) => `${m.channelId}|${m.model}` === sel);
+      const lbl = AN_THINK_LABELS[o.thinking] || 'Auto';
+      return `<div class="an-ov-row">
+        <div class="an-ov-label"><b>${title}</b><span class="tiny muted">${hint}</span></div>
+        <label class="an-ov-field"><span class="tiny muted">本次模型</span><select class="input sm" data-an-model="${part}" aria-label="${title} 本次模型"><option value="">默认（按任务分配）</option>${models.map((m) => { const val = `${m.channelId}|${m.model}`; return `<option value="${esc(val)}" ${has && sel === val ? 'selected' : ''}>${esc(m.model)} · ${esc(m.channelName)}</option>`; }).join('')}</select></label>
+        <div class="think-ctl ${o.thinking === 'auto' ? 'is-auto' : ''}" data-an-think-ctl="${part}" title="本次思考强度；Auto 不传参数">
+          <span class="think-cap">思考</span>
+          <div class="think-track-wrap"><span class="think-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i></span><input type="range" class="think-range" min="0" max="4" step="1" value="${AN_THINK_INDEX[o.thinking] ?? 0}" data-an-think="${part}" aria-label="${title} 本次思考强度" aria-valuetext="${lbl}"></div>
+          <output class="think-val" data-an-think-val="${part}">${lbl}</output>
+        </div>
+        <button type="button" class="btn ghost sm" data-book-action="reset-analysis-override" data-part="${part}">${icon('refresh')} 默认</button>
+      </div>`;
+    };
+    return `<div class="analysis-override-panel" aria-label="本次分析选项">
+      <div class="row between wrap gap-8"><b class="small">${icon('sliders')} 本次分析选项 <span class="tiny muted">仅本次分析有效，不改默认设置；分析开始后恢复默认</span></b>${buildAnalysisOverride() ? '<span class="tag accent">已自定义</span>' : '<span class="tag">默认</span>'}</div>
+      ${row('map', '本次抽取模型', '口味分析·章节/分块抽取（taste.map）')}
+      ${row('reduce', '本次总评模型', '口味分析·汇总/总评（taste.reduce）')}
+    </div>`;
+  };
 
   const closeSub = () => { try { taskSub?.close(); } catch { /* ignore */ } taskSub = null; };
 
@@ -243,7 +297,9 @@ export async function renderBook(container, ctx) {
           <div class="row wrap gap-6">
             <button type="button" class="btn secondary" data-book-action="edit-supplement" ${running ? 'disabled' : ''}>${icon('edit')} 补充说明</button>
             <button type="button" class="btn secondary" data-book-action="edit-profile" ${done && !running ? '' : 'disabled'} title="${done ? '手动编辑总体画像、各层要点与雷点' : '分析生成档案后才能手动编辑'}">${icon('sliders')} 编辑档案</button>
+            <button type="button" class="btn ghost sm" data-book-action="toggle-analysis-options" aria-expanded="${state.analysisOptionsOpen}" ${running ? 'disabled' : ''}>${icon('sliders')} 本次分析选项${buildAnalysisOverride() ? ' · 已自定义' : ''}</button>
           </div>
+          ${analysisOverridePanelHtml()}
         </div>
       </section>
       ${analysisPanelHtml()}
@@ -274,14 +330,16 @@ export async function renderBook(container, ctx) {
     try {
       const detail = await api.get(`/books/${encodeURIComponent(id)}`);
       state.book = detail.book;
-      const [profileData, chaptersData, analysisData] = await Promise.all([
+      const [profileData, chaptersData, analysisData, settingsData] = await Promise.all([
         detail.hasProfile ? api.get(`/books/${encodeURIComponent(id)}/profile`).catch((err) => { if (err?.status === 404) return null; throw err; }) : Promise.resolve(null),
         api.get(`/books/${encodeURIComponent(id)}/chapters?limit=500`).catch(() => ({ items: [] })),
         api.get(`/books/${encodeURIComponent(id)}/analysis`),
+        api.get('/settings').catch(() => null),
       ]);
       state.profile = profileData?.profile || null;
       state.chapters = chaptersData?.items || [];
       state.analysis = analysisData || null;
+      if (settingsData?.settings) state.modelSettings = settingsData.settings;
     } catch (err) {
       if (err?.code === 'BOOK_NOT_FOUND' || err?.status === 404) state.notFound = true;
       else state.error = errorText(err);
@@ -339,7 +397,11 @@ export async function renderBook(container, ctx) {
     if (state.task && !isTerminalStatus(state.task.status)) return;
     state.startError = ''; state.lastOutcome = null;
     try {
-      const data = await api.post(`/books/${encodeURIComponent(id)}/analyze`, {});
+      const override = buildAnalysisOverride();
+      const data = await api.post(`/books/${encodeURIComponent(id)}/analyze`, override ? { override } : {});
+      // 仅本次有效：开始后恢复默认选项
+      state.analysisOverride = { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } };
+      state.analysisOptionsOpen = false;
       attachTask(data.task || { id: data.taskId, status: data.status, progress: 1, stage: 'queued', message: '任务已创建' });
       toast('已开始分析，可在进度卡中查看阶段或取消', 'info');
     } catch (err) {
@@ -594,11 +656,42 @@ export async function renderBook(container, ctx) {
     else if (action === 'edit-supplement') openSupplementModal();
     else if (action === 'edit-profile') openProfileEditor();
     else if (action === 'toggle-original') { state.showOriginal = !state.showOriginal; paint(); }
+    else if (action === 'toggle-analysis-options') { state.analysisOptionsOpen = !state.analysisOptionsOpen; paint(); }
+    else if (action === 'reset-analysis-override') {
+      const part = btn.dataset.part === 'reduce' ? 'reduce' : 'map';
+      state.analysisOverride[part] = { channelId: null, model: null, thinking: 'auto' };
+      paint();
+    }
     else if (action === 'toggle-chapter') toggleChapter(Number(btn.dataset.index));
     else if (action === 'write-from-book') openWorkModal({ presetProfileIds: [id] });
   };
+  const onBookInput = (ev) => {
+    const r = ev.target.closest('[data-an-think]');
+    if (!r) return;
+    const part = r.dataset.anThink === 'reduce' ? 'reduce' : 'map';
+    const level = AN_THINK_LEVELS[Number(r.value)] || 'auto';
+    state.analysisOverride[part].thinking = level;
+    const ctl = r.closest('.think-ctl');
+    if (ctl) {
+      ctl.classList.toggle('is-auto', level === 'auto');
+      const out = ctl.querySelector(`[data-an-think-val="${part}"]`); if (out) out.textContent = AN_THINK_LABELS[level];
+      r.setAttribute('aria-valuetext', AN_THINK_LABELS[level]);
+    }
+  };
+  const onBookChange = (ev) => {
+    const sel = ev.target.closest('[data-an-model]');
+    if (!sel) return;
+    const part = sel.dataset.anModel === 'reduce' ? 'reduce' : 'map';
+    const parsed = anParse(sel.value);
+    state.analysisOverride[part].channelId = parsed.channelId;
+    state.analysisOverride[part].model = parsed.model;
+    // 标签/按钮摘要更新：保持面板打开
+    paint();
+  };
   container.addEventListener('click', onClick);
-  ctx.onCleanup(() => { container.removeEventListener('click', onClick); closeSub(); });
+  container.addEventListener('input', onBookInput);
+  container.addEventListener('change', onBookChange);
+  ctx.onCleanup(() => { container.removeEventListener('click', onClick); container.removeEventListener('input', onBookInput); container.removeEventListener('change', onBookChange); closeSub(); });
 
   await reloadData(true);
 }

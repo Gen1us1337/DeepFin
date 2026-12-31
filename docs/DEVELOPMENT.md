@@ -286,3 +286,44 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 - `smoke:real` / `smoke:creative` 未重跑；EPUBCheck 仅覆盖 1 章 + 1 图真实样本；画图工坊仅文生图；单章导出仅 TXT；MD 单文件不内嵌图片；旧图片宽高在读取时回填（缺失文件保持 null）。
 - 真实图片/结果与 EPUBCheck 依赖、导出 EPUB 均在 `tests/.tmp` 或 `tests/smoke/last-*`，均不入库；如需复核 EPUBCheck 需重新下载依赖（Maven Central 路径已记录于 16.3）。
 
+
+---
+
+## 17. v0.2.0 阶段 1 开发补充（模型通道 / 按任务分配 / 思考强度 / 主题 / 圆角窗口）
+
+### 17.1 本轮范围与不在范围
+
+- 本轮完成 W18 阶段 1：多提供商通道、按任务模型分配（含 `keywords.suggest` 预留）、思考强度（官方 DeepSeek 真实探测）、临时 override（创作台/画图工坊/人物生图/单书分析）、主题自动保存 + 跟随系统、Electron 无边框圆角窗口 + 自绘标题栏、设置页收纳。
+- **不在本轮**：关键词检索与逐章分析改造（后续阶段）；**未重新打包 exe**（最终阶段统一打包发布）；未重跑真实 API 冒烟（新增探测共 10 次极小请求，见 17.2；总费用可忽略）。
+
+### 17.2 官方 DeepSeek 思考强度探测（2026-12-27/31，共 10 次极小请求）
+
+- 目的：确认 `deepseek-flash` 官方接口的思考强度参数；使用 `.env.local` 官方配置，全部只输出脱敏摘要（无密钥、无正文全文）。
+- 结果：baseline 200（reasoning_tokens 13）；`thinking:{type:"disabled"}` 200（0 reasoning，308ms）；`reasoning_effort` 取 `low/high/max` 均 200 且 reasoning 存在；`none` 200 且 0 reasoning；`off`/`bogus` 422（错误列出合法值 `none, minimal, low, medium, high, xhigh, ultra, max`）；同一算术题 `none` 0 reasoning / `high` 78 reasoning_tokens。
+- 落地方案：DeepSeek 官方 `off→reasoning_effort:"none"`、`low/high/max` 原样；`auto` 不传；其他 provider 按 `docs/MODELS.md §3.2` 方言映射；上游不支持时剥离重试一次。探测脚本在 gitignore 的 `tests/.tmp/probe-thinking*.mjs`。
+- 详细表格与结论：`docs/MODELS.md §3`。
+
+### 17.3 运行本机 Electron 开发窗口的注意事项
+
+- 本机为 Windows Server 2019 build 17763；直接启动 `node_modules/electron/dist/electron.exe .` 会在创建窗口前崩溃（`0x80000003`），**必须带 CLI 开关 `--no-sandbox --disable-gpu`**（与 main 里旧内核 `no-sandbox` 开关互补）。`tests/ui/desktop-dev.mjs` 已内置这些开关（仅 win32）。
+- 需清除宿主环境变量 `ELECTRON_RUN_AS_NODE`；数据目录/端口用 `DEEPFIN_DATA_DIR`、`DEEPFIN_USER_DATA_DIR`、`PORT` 隔离到临时目录/随机端口。
+- 开发模式 `main.cjs` 继续读取项目 `.env.local`（仅用于设置页显示掩码；本轮测试不发起任何模型调用）；不打印密钥。旧内核下启动后端到窗口可见约 5–8 秒（首次）。
+- 本轮新增脚本：`node tests/ui/desktop-dev.mjs`（建议在 `npm test` 与 `real-ui` 之后运行）。
+- 本轮真实 API 调用：仅 10 次极小 DeepSeek 探测请求（含 2 次 422 无效参数、2 次小算术题），未调用画图/embedding 真实接口。
+
+### 17.4 自动化测试
+
+- 新增 `tests/model-channels.test.mjs`（5 个 test）：
+  1. 旧字段→通道迁移（合并同 Key 媒体通道、保留文本/画图/embedding 模型与 Key、公开掩码、默认任务自动、image.generate 保留旧备用模型、能力推断）。
+  2. 通道 CRUD + Key `__KEEP__`/省略/空串/新值 + 重启持久化 + 任务能力强校验（文本/生图/向量/备用/非文本思考）+ 删除被引用通道拒绝 + 主题系统读写。
+  3. LLM 任务路由（15 任务中的代表：outline/chapter.write/chapter.revise/consistency/art.scene/persona.wrap/chat.reply/bible.update/characters.extract）+ 思考映射（DeepSeek/OpenAI/OpenRouter/custom 剥离重试）+ override 生效不落盘 + 错误码 + 旧 `thinking:false` 兼容。
+  4. Image/Embedding 任务路由、备用生图、临时 override 通道切换、能力不匹配错误。
+  5. API：model-catalog、channels/test、channels/fetch-models、草稿通道 `__KEEP__`/缺 Key、主题读写。
+- 既有测试全部回归通过（共 **96** 个 test：原 91 + 新 5）。
+- 浏览器 `tests/ui/real-ui.mjs` **33/33**（见 docs/FRONTEND.md §11.5），开发 Electron `tests/ui/desktop-dev.mjs` **7/7**。
+- `tests/ui/desktop-smoke.mjs` 依赖最终打包 exe，本轮未重跑（旧 exe 仍是 v0.1.0 构建，不含本轮功能；最终阶段打包后需更新并重跑该脚本，尤其 `#apiBox input[type="password"]` 计数将因新通道弹窗/新 UI 改变）。
+
+### 17.5 构建/版本
+
+- `package.json` `version: 0.2.0`；未重新打包 `dist/`。
+- `README.md` / `CHANGELOG.md` 标注 v0.2.0 进行中（最终打包与发布由后续阶段完成）。

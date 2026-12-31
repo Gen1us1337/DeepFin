@@ -199,9 +199,9 @@ export function registerProjectRoutes(router, services) {
   router.post('/api/v1/projects/:id/outline/generate', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (key !== 'instructions') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['instructions', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
-    const task = await services.outlineService.startGenerate(params.id, { instructions: body.instructions });
+    const task = await services.outlineService.startGenerate(params.id, { instructions: body.instructions, override: body.override || null });
     sendOk(res, { taskId: task.id, status: task.status, task }, 202);
   });
 
@@ -263,11 +263,11 @@ export function registerProjectRoutes(router, services) {
   router.post('/api/v1/projects/:id/chapters/:cid/generate', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (!['instructions', 'action'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['instructions', 'action', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     const action = body.action === undefined ? 'generate' : String(body.action);
     const result = await services.chapterService.generate({
-      projectId: params.id, chapterId: params.cid, instructions: body.instructions === undefined ? '' : body.instructions, action,
+      projectId: params.id, chapterId: params.cid, instructions: body.instructions === undefined ? '' : body.instructions, action, override: body.override || null,
     });
     sendOk(res, {
       chapter: result.chapter, version: result.version, action: result.action,
@@ -275,8 +275,12 @@ export function registerProjectRoutes(router, services) {
     });
   });
 
-  router.post('/api/v1/projects/:id/chapters/:cid/check', async ({ res, params }) => {
-    const result = await services.consistencyService.checkChapter(params.id, params.cid);
+  router.post('/api/v1/projects/:id/chapters/:cid/check', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (key !== 'override') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const result = await services.consistencyService.checkChapter(params.id, params.cid, { override: body.override || null });
     sendOk(res, result);
   });
 
@@ -299,11 +303,11 @@ export function registerProjectRoutes(router, services) {
   router.post('/api/v1/projects/:id/chat', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (!['message', 'action', 'chapterId'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['message', 'action', 'chapterId', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     const message = needString(body.message, 'message', { max: 2000 });
     if (body.chapterId !== undefined && typeof body.chapterId !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'chapterId 必须是字符串', { status: 400, details: { field: 'chapterId' } });
-    const result = await services.chatService.chat(params.id, { message, action: body.action, chapterId: body.chapterId });
+    const result = await services.chatService.chat(params.id, { message, action: body.action, chapterId: body.chapterId, override: body.override || null });
     sendOk(res, result);
   });
 

@@ -58,3 +58,8 @@ g.summary; g.sample; g.books; g.userSupplement; g.diversity_note;
 - `update({ supplement, onProgress, signal })` 新增 `signal` 并传递给 `llm.chatJson`、persona `wrap` 与各安全点（`checkAborted` 抛 `TASK_CANCELLED`）。
 - `POST /api/v1/taste/rebuild` 的 runner 把 `ctrl.signal` 传入 `update`；取消后任务 `cancelled`、旧 `global.json` 不被半成品覆盖，可重新发起 `rebuild`（`tests/frontend-api.test.mjs` 覆盖）。
 - 全局补充保存/清空（`PUT /taste/supplement`）与示例数据逻辑不变。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `update({supplement, onProgress, signal, override=null})`：`ensureConfigured('taste.global', override)`；`chatJson({messages, taskId:'taste.global', override, temperature:0.2,maxTokens:6000,timeoutMs:180000,retries:1,signal})`；不再读 `textModel.model`；`personaService.wrap({..., override})`；结果 `model: res.model || null`。返回/保存结构不变。
+

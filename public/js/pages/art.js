@@ -44,6 +44,7 @@ export async function renderArt(container, ctx) {
   let st = {
     loading: true, fatal: '', works: [], projectId: null, projectLoading: false,
     project: null, characters: [], images: [], chapters: [], presets: null, presetMap: new Map(),
+    modelSettings: null, imageOverride: '',
     models: { text: true, image: true },
     mode: 'character', selectedCharId: null, hint: '', chapterId: '', scene: '',
     stylePresetId: null, stylePrompt: '', aspect: 'portrait',
@@ -76,9 +77,10 @@ export async function renderArt(container, ctx) {
       st.presets = presets;
       st.presetMap = new Map(asArray(presets?.presets).map((p) => [p.id, p]));
       if (settings) {
+        st.modelSettings = settings;
         st.models = {
-          text: settings.textModel?.apiKeyConfigured !== false,
-          image: settings.imageModel?.apiKeyConfigured !== false,
+          text: hasConfiguredCapability(settings, 'text'),
+          image: hasConfiguredCapability(settings, 'image'),
         };
       }
       let chosen = queryProjectId();
@@ -113,6 +115,7 @@ export async function renderArt(container, ctx) {
       st.projectLoading = false;
       st.selectedCharId = st.characters[0]?.id || null;
       st.mode = 'character';
+      st.imageOverride = ''; // 临时画图模型不跨作品保留（不落盘）
       st.scene = ''; st.hint = ''; st.chapterId = '';
       st.sceneError = ''; st.sceneErrorCode = ''; st.genError = ''; st.genErrorCode = ''; st.projectError = '';
       st.resultId = null; st.resultEdit = { caption: '', sceneDescription: '' };
@@ -160,6 +163,33 @@ export async function renderArt(container, ctx) {
   function setResult(image) {
     st.resultId = image.id;
     st.resultEdit = { caption: image.caption || '', sceneDescription: image.sceneDescription || '' };
+  }
+
+  // 新模型设置：按 channels + 能力判断；兼容旧字段（无 channels 时）
+  function hasConfiguredCapability(settings, cap) {
+    const chs = Array.isArray(settings?.channels) ? settings.channels : [];
+    if (chs.length) return chs.some((ch) => ch.apiKeyConfigured && asArray(ch.models).some((m) => asArray(m.capabilities).includes(cap)));
+    if (cap === 'text') return settings?.textModel?.apiKeyConfigured !== false;
+    if (cap === 'image') return settings?.imageModel?.apiKeyConfigured !== false;
+    return true;
+  }
+  function configuredImageModels() {
+    const out = [];
+    for (const ch of asArray(st.modelSettings?.channels)) {
+      if (!ch.apiKeyConfigured) continue;
+      for (const m of asArray(ch.models)) if (asArray(m.capabilities).includes('image')) out.push({ channelId: ch.id, channelName: ch.name, model: m.id });
+    }
+    return out;
+  }
+  function imageOverridePayload() {
+    const raw = String(st.imageOverride || '');
+    const i = raw.indexOf('|');
+    if (i <= 0) return null;
+    return { channelId: raw.slice(0, i), model: raw.slice(i + 1) };
+  }
+  function imageOverrideHtml() {
+    const models = configuredImageModels();
+    return `<div class="field art-temp-model"><label class="f-label" for="artImageOverride">本次画图模型 <span class="opt">仅本次有效 · 只列 image 能力模型，不改默认任务分配</span></label><select id="artImageOverride" class="input"><option value="">默认（按任务分配）</option>${models.map((m) => `<option value="${esc(m.channelId + '|' + m.model)}" ${st.imageOverride === m.channelId + '|' + m.model ? 'selected' : ''}>${esc(m.model)} · ${esc(m.channelName)}</option>`).join('')}</select></div>`;
   }
 
   // ------------------------------------------------------------------ 渲染
@@ -240,6 +270,7 @@ export async function renderArt(container, ctx) {
 
       <div class="art-step">
         <div class="art-step-head"><span class="art-step-no">4</span><b>画幅与开始</b><span class="tiny muted">最终提示词 = 画面情节描述 + 画风 + 人物设定 + 画质约束</span></div>
+        ${imageOverrideHtml()}
         <div class="art-aspect-row">
           <div class="seg sm" role="group" aria-label="画幅">${ASPECTS.map(([id, label, size]) => `<button type="button" class="${st.aspect === id ? 'active' : ''}" aria-pressed="${st.aspect === id}" data-art-action="set-aspect" data-value="${id}" title="${size}">${label} <span class="tiny muted">${size}</span></button>`).join('')}</div>
           <button type="button" class="btn primary art-generate" data-art-action="generate" ${st.genBusy || !st.models.image ? 'disabled' : ''}>${st.genBusy ? '<span class="spinner sm"></span> 正在画图…' : `${icon('sparkles')} 开始画图`}</button>
@@ -432,6 +463,8 @@ export async function renderArt(container, ctx) {
         aspect: st.aspect,
         ...(st.mode === 'freeform' ? { freeform: true } : { characterId: st.selectedCharId }),
       };
+      const imageOverride = imageOverridePayload();
+      if (imageOverride) body.override = imageOverride; // 仅本次有效，不落盘
       const r = await api.post(`/projects/${encodeURIComponent(st.projectId)}/images/generate`, body);
       if (!isActive()) return;
       st.genBusy = false;
@@ -477,6 +510,8 @@ export async function renderArt(container, ctx) {
         ...(record.source === 'character' && record.characterId ? { asPortrait: true } : {}),
         ...(record.caption && record.source !== 'character' ? { caption: record.caption } : {}),
       };
+      const imageOverride = imageOverridePayload();
+      if (imageOverride) body.override = imageOverride; // 当前临时画图模型（仅本次会话）
       if (!body.sceneDescription.trim()) { st.genBusy = false; render(); toast('这张图片没有可用的画面情节描述，无法重画', 'warn'); return; }
       const r = await api.post(`/projects/${encodeURIComponent(st.projectId)}/images/generate`, body);
       if (!isActive()) return;
@@ -721,6 +756,7 @@ export async function renderArt(container, ctx) {
 
   const onInput = (ev) => {
     const t = ev.target;
+    if (t.id === 'artImageOverride') { st.imageOverride = t.value; return; }
     if (t.id === 'artScene') { st.scene = t.value; const c = container.querySelector('#artSceneCount'); if (c) c.textContent = `${st.scene.length}/1200`; syncGenerateBtn(); return; }
     if (t.id === 'artHint') { st.hint = t.value; return; }
     if (t.id === 'artStylePrompt') {

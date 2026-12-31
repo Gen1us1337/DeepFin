@@ -25,3 +25,11 @@ registerCreationRoutes(router, services);
 // DELETE /api/v1/personas/p_xxx → { ok:true, data:{ deleted:true, id:'p_xxx', fallbackApplied:['personaChat','personaReport'] } }
 ```
 测试：`tests/projects-api.test.mjs`（故事圣经、人物、生图/上传、人设/回退、更新检查、互斥）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `POST /projects/:id/story-bible/update` 允许 `override` → `bibleService.updateFromChapter({chapterId, source:'manual_update', override})`。
+- `POST /projects/:id/characters/extract` 允许 `{override}`（原只允许空对象）→ `characterService.extractCharacters(id,{override})`。
+- `POST /projects/:id/characters/:cid/image/generate` 允许 `override` → `characterService.generateImage(...,{override})`。
+- 其余人设/更新检查端点不变。
+

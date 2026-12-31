@@ -41,3 +41,13 @@ catch (e) { if (e.code === 'MODEL_NOT_CONFIGURED') { /* 去设置填 Key */ } }
 - 请求字段使用硅基流动的 `image_size` / `batch_size` / `negative_prompt` / `seed`；不兼容只接受 OpenAI `size` 字段的端点。
 - `testConnection` 在 `/models` 不支持时返回 `ok:false`（HTTP 200），不代表图片生成能力已验证；真实生成需用户显式触发（后续里程碑）。
 - 从 URL 下载时携带无认证 GET；若图片 URL 需要鉴权会失败；不校验像素尺寸/内容安全；`maxBytes` 默认 25MB；生成张数 `n` 最多 4；`seed` 由上游决定是否支持；不删除/清理旧图片。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 新增 `cfgFromChannel(channel, modelOverride)`、`_resolve({taskId='image.generate', override, channel, model}) -> {cfg, fallbackModel, taskId}`、`ensureConfigured(opts) -> req`。
+- `isConfigured(taskId='image.generate', override=null)`；`_requireConfigured(opts)`（错误 details 保留旧 setting `imageModel.apiKey`，附 taskId；文案指向模型与思考）。
+- `generate({prompt, negativePrompt, size, seed, model, n, timeoutMs, signal, taskId='image.generate', override, channel})`：模型顺序 = 请求模型（显式 model 或解析模型）+ 解析出的 fallbackModel（仅非草稿 channel 且不同）；临时 override 切通道时 resolver 不返回旧任务备用；返回结构不变（images/requestedModel/model/fallbackUsed/latencyMs）。
+- `listModels({channel, override, taskId='image.generate'})` 与 `testConnection({model, channel, override})` 支持未保存草稿通道；testConnection 仍只列模型不生成图片。
+### 依赖
+- 新增 `./modelResolver.js`；行为兼容旧 `imageModel` 字段（通过迁移通道/默认任务）。
+

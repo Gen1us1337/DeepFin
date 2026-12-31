@@ -50,3 +50,11 @@
 ## 里程碑 5 增补
 - 追加「里程碑 5：画图工坊」样式段（约 150 行）：`.art-page/.art-head/.art-project-pick`、`.art-model-warn(.soft)`、`.art-layout`（两栏 1.32fr/1fr，≤1120 单栏）、`.art-panel/.art-setup/.art-step/.art-step-head/.art-step-no`、`.art-chars/.art-char(.active)/.art-char-av/.art-char-initial/.art-char-info/.art-char-traits/.art-char-empty/.art-mode-hint`、`.art-refs/.art-textarea/.art-scene-actions/.art-inline-error`、`.art-default-style`、`.art-style-groups/.style-group-title/.style-chips/.style-chip(.active)`、`.art-aspect-row/.art-generate/.art-gen-hint`、结果面板（`.art-result-panel/.art-result-empty/.art-result/.art-result-img/.art-result-fields/.art-result-actions`）、图库（`.art-gallery/.art-gallery-head/.art-section-title/.art-section-sub/.art-gallery-tools/.chip-btn.active/.art-gallery-grid/.art-card/.art-card-thumb/.art-card-badge(.kind-character|freeform|upload|.right)/.art-card-body/.art-card-cap/.art-card-meta/.art-gallery-empty(.small)`）、弹窗（`.modal-art-detail/.art-detail-body/.art-detail-left/.art-detail-img/.art-detail-chips/.art-detail-right/.art-detail-actions/.art-prompt-details/.art-prompt-text`、`.modal-art-lightbox/.art-lightbox-body`、`.modal-art-insert/.art-insert-body/.art-insert-preview`）、人物弹窗补充（`.modal-character .align-center` 等）。
 - 全部使用既有 CSS 变量，E 亮/F 暗自动适配；网格卡片类型徽标三色（人物图青蓝 / 自由创作紫 / 本地上传深灰）；无内联样式需求。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0 样式段）
+- 桌面壳：`html.has-desktop-shell,html.has-desktop-shell body` 透明；`.titlebar` 固定顶部 38px、圆角顶部 12px、drag/no-drag；`.app` 高度 `calc(100vh - 38px)`、底部 12px 圆角、margin-top 38px；`body.is-maximized` 去圆角；`.tb-btn/.tb-close` 悬停态。
+- 设置模型与思考：`.model-section/.channel-card/.channel-main/.channel-url/.channel-models/.channel-actions/.model-pill/.cap-badge(.cap-text/image/embedding)/.task-group/.task-group-sum/.task-rows/.task-row/.task-model-select/.task-fallback/.think-ctl/.think-track-wrap/.think-ticks/.think-range/.think-val/.think-reset/.adv-box/.adv-body/.appearance-grid-3/.theme-swatch.system` 及弹窗 `.ce-modal/.ce-body/.ce-models/.ce-model-row/.cap-toggle/.ce-fetched*/.ce-test`。
+- override 面板：`.chat-override*/.co-field/.art-temp-model/.analysis-override-panel/.an-ov-row/.an-ov-label/.an-ov-field/.bh-actions`。
+- 响应式：≤980px 外观三卡改单列、任务控件左对齐。
+

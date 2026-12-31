@@ -1,9 +1,15 @@
+import { buildDefaultTaskModels } from '../models/taskCatalog.js';
+
 /**
  * DeepFin 默认设置（最低优先级）。合并顺序：
  *   defaults.js ← .env.local 映射 ← data/settings.json（UI 保存优先）
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   server: { port: 8787 },
+  // v0.2.0：多提供商通道 + 按任务模型分配。旧 textModel/imageModel/embedding 保留兼容；
+  // 首次加载 channels 为空且 saved 未显式提供 channels 时，由旧字段自动迁移（见 models/taskCatalog.js）。
+  channels: [],
+  taskModels: buildDefaultTaskModels(),
   textModel: {
     provider: 'deepseek',
     baseUrl: 'https://api.deepseek.com/v1',
@@ -60,6 +66,7 @@ export const ENUMS = Object.freeze({
   theme: ['light', 'dark', 'system'],
   'retrieval.mode': ['auto', 'local', 'vector'],
   'embedding.provider': ['siliconflow', 'custom', 'local'],
+  'channels.provider': ['deepseek', 'siliconflow', 'openrouter', 'openai', 'custom'],
 });
 
 /** 深拷贝（设置对象仅含 JSON 数据）。 */

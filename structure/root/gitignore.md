@@ -39,3 +39,8 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 
 ## 里程碑 6 增补
 - 新增忽略：`tests/smoke/last-release-result.json`、`tests/smoke/last-release-image.*`、`tests/smoke/last-release-export.*`（`npm run smoke:release` 组合真实冒烟的结果与真实图片；真实导出 EPUB 副本放在已忽略的 `tests/.tmp/release-export.epub`）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 新增忽略：`tests/smoke/last-desktop-dev-result.json`、`docs/screenshots/_desktop-dev-fail.png`。其余规则不变（`.env.local`、`data/`、`dist/`、`tests/.tmp/`、`last-*` 等继续忽略）。
+

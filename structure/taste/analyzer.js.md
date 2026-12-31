@@ -75,3 +75,11 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 
 ## 里程碑 4 增补
 - `_run` 中读取章节后先 `extractPlainText` 并把章节 `charCount` 重算为纯文本字数：分块、01 抽取提示词、02 汇总、引文校验都不含插图/图注/标记；口味分析只用文字（断言见 `tests/studio.test.mjs`）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `startAnalysis(bookId, {supplement, updateGlobal, override})`：校验 override 仅允许 map/reduce 两个键（对象）；`llm.ensureConfigured('taste.map', override?.map)` 与 `ensureConfigured('taste.reduce', override?.reduce)`（未配置/能力不匹配时不创建任务）；override 随任务 runner 传入 `_run`。
+- `_chatForStage(messages, {maxTokens, taskId, override, temperature, label, signal})`：`llm.chatJson({messages, taskId, override, temperature, maxTokens, timeoutMs:180000, retries:1, signal})`。
+- map 阶段用 `taskId:'taste.map'` + `override.map`，记录 `lastMapModel` 写入 extractions；reduce 阶段用 `taskId:'taste.reduce'` + `override.reduce`；profile.model 取 res.model 或 null；报告口吻包装透传 `override.reduce`。不再读取/传 `textModel.model`。
+- embedding 调用默认 `taskId='embedding'`（EmbeddingAdapter 默认）；其余管线/校验/降级语义不变。
+

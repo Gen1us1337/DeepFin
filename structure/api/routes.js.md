@@ -100,3 +100,15 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 
 ## 里程碑 4 增补
 - import `registerBookRoutes` 所在链中新增 `GET /api/v1/books/:id/assets/:assetId`（位于 `chapters/:index` 之后）：调用 `bookStore.readAsset`，成功返回图片字节 + `Content-Type: mime` + `Cache-Control: private, max-age=600` + `X-Content-Type-Options: nosniff`；不存在/非法 id → 404 `ASSET_NOT_FOUND`。`allowsQueryToken` 已加入该路径（见 app.js）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 新路由（`registerModelRoutes` 内）：
+  - `GET /api/v1/model-catalog` → `{tasks: TASKS, groups: TASK_GROUPS, capabilities, thinkingLevels, providers, modelIdPlaceholder}`。
+  - `POST /api/v1/channels/test`：body `{channel?, channelId?, kind?, model?}`，经 `resolveDraftChannel`（草稿/已保存合并 Key，'__KEEP__'/省略沿用；缺 Key → 400 MODEL_NOT_CONFIGURED；baseUrl 非法 → VALIDATION_ERROR）、`pickChannelTestModel`（模型能力校验）；`kind` 省略时测试通道具备的全部能力；逐能力 try/catch 返回 `{ok, channelId, name, results:[{kind, ok, model?, latencyMs, error?}], 单项平铺}`；不生成图片。
+  - `POST /api/v1/channels/fetch-models`：body `{channel?, channelId?}` → `services.llm.listModels({channel})` → `{channelId, latencyMs, models:[{id, ownedBy, suggestedCapabilities}]}`。
+- `POST /api/v1/books/:id/analyze`：允许字段增加 `override`，传 `analyzer.startAnalysis({override})`；`POST /api/v1/taste/rebuild`：允许 `override`，`ensureConfigured('taste.global', override)`，并传入 `globalTaste.update({override})`。
+- 依赖：`src/models/taskCatalog.js` 的任务/预设定量；`resolveDraftChannel/pickChannelTestModel` 为文件内局部函数。
+### 限制/备注
+- 草稿通道测试不会写入 settings；`/models/test` 与 `/models` 旧端点保留不变（仍走默认任务/旧调用）；新 UI 使用 /channels/*。
+

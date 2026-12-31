@@ -45,6 +45,17 @@ export async function renderSettings(container, ctx) {
   let busy = { apiSave: false, apiTest: null, models: null, tone: {}, persona: false, autoSave: false, checkUpdate: false, token: false };
   let updateInfo = { loading: true, result: null, error: '', checking: false };
   let personaModalState = null;
+  // v0.2.0：通道 / 按任务分配
+  let catalog = null;
+  let channelBusy = { test: null, delete: null };
+  let channelTestResult = {};
+  const taskSaveTimers = new Map();
+  let taskSaveChain = Promise.resolve();
+  const DEFAULT_THINKING_LEVELS = ['auto', 'off', 'low', 'high', 'max'];
+  const THINKING_LABELS = { auto: 'Auto', off: 'Off', low: 'Low', high: 'High', max: 'Max' };
+  const CAP_LABELS = { text: '文本', image: '生图', embedding: '向量' };
+  const PROVIDER_NAME = { deepseek: 'DeepSeek 官方', siliconflow: '硅基流动', openrouter: 'OpenRouter', openai: 'OpenAI', custom: '自定义' };
+  const THINKING_INDEX = Object.fromEntries(DEFAULT_THINKING_LEVELS.map((l, i) => [l, i]));
 
   const setByPath = (obj, path, value) => {
     const ks = path.split('.'); let o = obj;
@@ -110,7 +121,7 @@ export async function renderSettings(container, ctx) {
     </div>`;
   };
 
-  const apiHtml = () => {
+  const legacyApiHtml = () => {
     if (!apiForm) return '';
     const t = apiForm.text; const im = apiForm.image; const em = apiForm.embedding;
     return `
@@ -179,6 +190,357 @@ export async function renderSettings(container, ctx) {
           </div>
         </section>
       </div>`;
+  };
+
+  // ------------------------------------------------------------------ v0.2.0 模型与思考：通道 / 按任务分配 / 通道弹窗
+  const providerDef = (id) => (catalog?.providers || []).find((p) => p.id === id) || { id, name: PROVIDER_NAME[id] || id, baseUrl: '', defaultModels: [], supportsThinking: true };
+  const capabilityModels = (cap) => {
+    const out = [];
+    for (const ch of (s?.channels || [])) {
+      for (const m of (ch.models || [])) if ((m.capabilities || []).includes(cap)) out.push({ channelId: ch.id, channelName: ch.name, model: m.id, thinking: Boolean(m.thinking) });
+    }
+    return out;
+  };
+  const taskList = () => catalog?.tasks || [];
+  const groupList = () => catalog?.groups || [];
+  const taskMeta = (id) => taskList().find((t) => t.id === id) || null;
+  const autoChannelFor = (cap) => (s?.channels || []).find((ch) => (ch.models || []).some((m) => (m.capabilities || []).includes(cap))) || null;
+  const ensureTaskModel = (id) => {
+    const tm = s?.taskModels?.[id] || {};
+    return { channelId: tm.channelId || null, model: tm.model || null, thinking: tm.thinking || 'auto', fallbackModel: tm.fallbackModel || null };
+  };
+  const toChannelPayload = (c) => ({
+    ...(c.id ? { id: c.id } : {}), name: c.name, provider: c.provider, baseUrl: c.baseUrl,
+    apiKey: c.apiKey ? c.apiKey : (c.apiKeyConfigured ? '__KEEP__' : ''),
+    models: (c.models || []).map((m) => ({ id: m.id, capabilities: [...(m.capabilities || [])], thinking: Boolean(m.thinking) })),
+  });
+  const saveTaskEntry = async (taskId, entry) => {
+    const payload = { channelId: entry.channelId || null, model: entry.model || null, thinking: entry.thinking || 'auto', fallbackModel: entry.fallbackModel || null };
+    try {
+      const data = await api.put('/settings', { taskModels: { [taskId]: payload } });
+      applySettings(data.settings);
+      return true;
+    } catch (err) {
+      toast(errorText(err), 'error');
+      try { const fresh = await api.get('/settings'); applySettings(fresh.settings); } catch { /* ignore */ }
+      if (ctx.isActive()) renderApiBox();
+      return false;
+    }
+  };
+  const saveTaskNow = (taskId, patch) => {
+    const prevTimer = taskSaveTimers.get(taskId);
+    if (prevTimer) { clearTimeout(prevTimer); taskSaveTimers.delete(taskId); }
+    const entry = { ...ensureTaskModel(taskId), ...patch };
+    if (!s.taskModels) s.taskModels = {};
+    s.taskModels[taskId] = entry;
+    taskSaveChain = taskSaveChain.then(() => saveTaskEntry(taskId, entry));
+    return taskSaveChain;
+  };
+  const queueTaskThinking = (taskId, level) => {
+    const entry = { ...ensureTaskModel(taskId), thinking: level };
+    if (!s.taskModels) s.taskModels = {};
+    s.taskModels[taskId] = entry;
+    const prevTimer = taskSaveTimers.get(taskId);
+    if (prevTimer) clearTimeout(prevTimer);
+    const t = setTimeout(() => { taskSaveTimers.delete(taskId); taskSaveChain = taskSaveChain.then(() => saveTaskEntry(taskId, entry)); }, 380);
+    taskSaveTimers.set(taskId, t);
+  };
+
+  const channelTestHtml = (test) => {
+    if (!test) return '';
+    if (test.loading) return `<div class="test-result"><span class="spinner sm"></span><span>正在测试连接…</span></div>`;
+    if (test.error) return `<div class="test-result bad" role="status">${icon('info')}<span>${esc(test.error)}</span></div>`;
+    const rows = (test.results || []).map((r) => `<div class="test-result ${r.ok ? 'ok' : 'bad'}" role="status">${icon(r.ok ? 'check' : 'info')}<span>${esc(CAP_LABELS[r.kind] || r.kind)}连接${r.ok ? '成功' : '失败'}${r.ok ? `（${esc(r.model || '')}${Number.isFinite(Number(r.latencyMs)) ? ` · ${fmtElapsed(r.latencyMs)}` : ''}）` : `：${esc(r.error?.message || '上游未通过测试')}`}</span></div>`).join('');
+    return `<div class="channel-test-out">${rows || `<div class="test-result bad">${icon('info')}<span>没有可测试的能力</span></div>`}</div>`;
+  };
+
+  const channelCardHtml = (ch) => {
+    const testing = channelBusy.test === ch.id;
+    const deleting = channelBusy.delete === ch.id;
+    const test = testing ? { loading: true } : channelTestResult[ch.id];
+    const capBadge = (c) => `<span class="cap-badge cap-${c}">${CAP_LABELS[c] || c}</span>`;
+    const models = (ch.models || []).map((m) => `<span class="model-pill" title="${esc(m.id)}"><span class="mp-id">${esc(m.id)}</span>${(m.capabilities || []).map(capBadge).join('')}</span>`).join('');
+    return `<div class="channel-card" data-channel-id="${esc(ch.id)}">
+      <div class="channel-main">
+        <div class="row wrap gap-8">
+          <b class="channel-name">${esc(ch.name)}</b>
+          ${ch.name === (PROVIDER_NAME[ch.provider] || ch.provider) ? '' : `<span class="tag">${esc(PROVIDER_NAME[ch.provider] || ch.provider)}</span>`}
+          ${ch.apiKeyConfigured ? `<span class="tag ok">${icon('check')} 已配置 Key ${esc(ch.apiKeyMasked || '')}</span>` : '<span class="tag warn">未配置 Key</span>'}
+        </div>
+        <div class="channel-url">${esc(ch.baseUrl || '')}</div>
+        <div class="channel-models">${models || '<span class="tiny muted">还没有模型，请编辑通道添加</span>'}</div>
+        ${channelTestHtml(test)}
+      </div>
+      <div class="channel-actions">
+        <button type="button" class="btn ghost sm" data-set-action="edit-channel" data-id="${esc(ch.id)}">${icon('edit')} 编辑</button>
+        <button type="button" class="btn secondary sm" data-set-action="test-channel" data-id="${esc(ch.id)}" ${testing ? 'disabled' : ''}>${testing ? '<span class="spinner sm"></span> 测试中…' : `${icon('zap')} 测试连接`}</button>
+        <button type="button" class="icon-btn sm danger" data-set-action="delete-channel" data-id="${esc(ch.id)}" ${deleting ? 'disabled' : ''} title="删除通道" aria-label="删除通道 ${esc(ch.name)}">${icon('trash')}</button>
+      </div>
+    </div>`;
+  };
+
+  const thinkingCtlHtml = (task) => {
+    const entry = ensureTaskModel(task.id);
+    const level = DEFAULT_THINKING_LEVELS.includes(entry.thinking) ? entry.thinking : 'auto';
+    return `<div class="think-ctl ${level === 'auto' ? 'is-auto' : ''}" data-think-ctl="${esc(task.id)}" title="思考强度：Auto 不传参数（跟随模型默认）；拖动切换到 Off / Low / High / Max。仅影响该任务，保存后长期生效。">
+      <span class="think-cap">思考</span>
+      <div class="think-track-wrap">
+        <span class="think-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <input type="range" class="think-range" min="0" max="4" step="1" value="${THINKING_INDEX[level] ?? 0}" data-task-thinking="${esc(task.id)}" aria-label="${esc(task.label)} 思考强度" aria-valuetext="${THINKING_LABELS[level]}">
+      </div>
+      <output class="think-val" data-think-val="${esc(task.id)}">${THINKING_LABELS[level]}</output>
+      <button type="button" class="icon-btn sm think-reset" data-set-action="reset-thinking" data-task="${esc(task.id)}" aria-label="复位为自动（跟随模型默认）" title="复位为自动">↺</button>
+    </div>`;
+  };
+
+  const taskRowHtml = (task) => {
+    const entry = ensureTaskModel(task.id);
+    const models = capabilityModels(task.capability);
+    const selectedVal = entry.channelId && entry.model ? `${entry.channelId}|${entry.model}` : '';
+    const hasSelected = models.some((m) => `${m.channelId}|${m.model}` === selectedVal);
+    const opts = `<option value="">自动（首个可用${task.capability === 'image' ? '生图' : task.capability === 'embedding' ? '向量' : '文本'}模型）</option>` + models.map((m) => {
+      const val = `${m.channelId}|${m.model}`;
+      return `<option value="${esc(val)}" ${hasSelected && selectedVal === val ? 'selected' : ''}>${esc(m.model)} · ${esc(m.channelName)}</option>`;
+    }).join('');
+    let fallbackHtml = '';
+    if (task.allowFallback) {
+      const ch = entry.channelId ? (s.channels || []).find((c) => c.id === entry.channelId) : autoChannelFor('image');
+      const fbModels = (ch?.models || []).filter((m) => (m.capabilities || []).includes('image') && !(entry.channelId === ch.id && entry.model === m.id));
+      const fbVal = entry.fallbackModel || '';
+      fallbackHtml = `<label class="task-fallback"><span class="tiny muted">备用</span><select class="input sm" data-task-fallback="${esc(task.id)}" aria-label="${esc(task.label)} 备用生图模型"><option value="">无</option>${fbModels.map((m) => `<option value="${esc(m.id)}" ${fbVal === m.id ? 'selected' : ''}>${esc(m.id)}</option>`).join('')}</select></label>`;
+    }
+    return `<div class="task-row" data-task-row="${esc(task.id)}">
+      <div class="task-info"><div class="task-name">${esc(task.label)}<code class="task-id">${esc(task.id)}</code></div>${task.description ? `<div class="task-desc">${esc(task.description)}</div>` : ''}</div>
+      <div class="task-controls">
+        <select class="input sm task-model-select" data-task-model="${esc(task.id)}" aria-label="${esc(task.label)} 模型">${opts}</select>
+        ${fallbackHtml}
+        ${task.capability === 'text' ? thinkingCtlHtml(task) : '<span class="tag">仅生图/向量模型</span>'}
+      </div>
+    </div>`;
+  };
+
+  const modelSectionHtml = () => {
+    const channels = s?.channels || [];
+    const groupsHtml = groupList().map((g) => {
+      const tasks = taskList().filter((t) => t.group === g.id);
+      if (tasks.length === 0) return '';
+      const explicitCount = tasks.filter((t) => { const e = ensureTaskModel(t.id); return e.channelId || e.model || (e.thinking && e.thinking !== 'auto') || e.fallbackModel; }).length;
+      return `<details class="task-group" data-task-group="${esc(g.id)}" open>
+        <summary class="task-group-sum"><span class="tg-title">${esc(g.label)} <span class="tg-count">${tasks.length} 项${explicitCount ? ` · ${explicitCount} 项已自定义` : ' · 全部自动'}</span></span><button type="button" class="btn ghost sm" data-set-action="reset-group" data-group="${esc(g.id)}">恢复默认</button></summary>
+        <div class="task-rows">${tasks.map(taskRowHtml).join('')}</div>
+      </details>`;
+    }).join('');
+    return `<div class="model-section">
+      <section class="card set-card model-card" id="channelsCard">
+        <div class="set-head"><div><h3 class="set-title">${icon('sliders')} 提供商通道</h3><p class="set-sub">支持多个 OpenAI 兼容通道：DeepSeek 官方 / 硅基流动 / OpenRouter / OpenAI / 自定义。API Key 只写不读，保存后仅显示掩码；测试连接与拉取模型不会生成图片。</p></div><button type="button" class="btn primary sm" data-set-action="new-channel">${icon('plus')} 添加通道</button></div>
+        <div class="channel-list">${channels.map(channelCardHtml).join('') || '<div class="note-empty">还没有提供商通道。点击右上角「添加通道」；已有旧版文本/画图/Embedding 配置会在首次加载时自动迁移为一个或多个通道。</div>'}</div>
+        <div class="set-hint">模型能力按名称自动识别（seedream / z-image / kolors / flux / dall-e / gpt-image → image；embed / bge / m3 / text-embedding → embedding；其余默认 text），可在编辑通道里手动改每个模型的能力标签。</div>
+      </section>
+      <section class="card set-card model-card" id="tasksCard">
+        <div class="set-head"><div><h3 class="set-title">${icon('sparkles')} 按任务分配</h3><p class="set-sub">为每个 AI 任务选择模型与思考强度；默认全部「自动」（自动选择首个可用模型，思考强度 Auto 不传参数）。修改立即保存；「本次临时切换」请在使用页面选择。</p></div></div>
+        ${groupsHtml || '<div class="note-empty">任务目录未加载（GET /model-catalog 失败）。</div>'}
+        <div class="set-hint">能力校验：文本任务只能选 text 模型；画图任务只能选 image 模型（可另配备用生图模型）；向量任务只能选 embedding 模型。保存或调用不匹配时返回 <code>MODEL_CAPABILITY_MISMATCH</code>。</div>
+      </section>
+    </div>`;
+  };
+
+  const apiHtml = () => `${modelSectionHtml()}
+    <details class="card set-card adv-box u-mt12" id="advancedBox">
+      <summary class="adv-summary">${icon('sliders')} 高级选项 <span class="tiny muted">检索方式 / 旧版直连配置（兼容） / 密钥与保存说明</span></summary>
+      <div class="adv-body">${legacyApiHtml()}</div>
+    </details>`;
+
+  // ---------------- 通道编辑弹窗（新增/编辑、能力标签、测试连接、拉取模型清单勾选）
+  const openChannelModal = (channelId = null) => {
+    const editing = channelId ? (s.channels || []).find((c) => c.id === channelId) : null;
+    const initialProvider = editing?.provider || 'deepseek';
+    const preset0 = providerDef(initialProvider);
+    const d = editing ? {
+      id: editing.id, name: editing.name, provider: editing.provider, baseUrl: editing.baseUrl,
+      apiKey: '', clearKey: false, apiKeyConfigured: Boolean(editing.apiKeyConfigured), apiKeyMasked: editing.apiKeyMasked || '',
+      models: (editing.models || []).map((m) => ({ id: m.id, capabilities: [...(m.capabilities || ['text'])] })),
+      fetched: null, fetchedError: '', testResult: null, error: '', busy: null, isNew: false,
+    } : {
+      id: null, name: preset0.name, provider: initialProvider, baseUrl: preset0.baseUrl,
+      apiKey: '', clearKey: false, apiKeyConfigured: false, apiKeyMasked: '',
+      models: (preset0.defaultModels || []).map((m) => ({ id: m.id, capabilities: [...m.capabilities] })),
+      fetched: null, fetchedError: '', testResult: null, error: '', busy: null, isNew: true,
+    };
+    let modalEl = null;
+    const keyPlaceholder = () => {
+      if (d.clearKey) return '保存后将清空已保存的 Key';
+      if (d.apiKeyConfigured) return `已配置（${d.apiKeyMasked || '已隐藏'}）· 留空保持不变`;
+      return '请输入 API Key（只写不读）';
+    };
+    const draftChannel = () => ({
+      ...(d.id ? { id: d.id } : {}), name: d.name.trim() || '未命名通道', provider: d.provider, baseUrl: d.baseUrl.trim(),
+      apiKey: d.clearKey ? '' : (d.apiKey ? d.apiKey : (d.id ? '__KEEP__' : '')),
+      models: d.models.map((m) => ({ id: String(m.id || '').trim(), capabilities: [...(m.capabilities || [])], thinking: (m.capabilities || []).includes('text') })),
+    });
+    const modelsHtml = () => d.models.map((m, i) => `<div class="ce-model-row" data-ce-row="${i}">
+        <input class="input sm grow" data-ce-field="model-id" data-index="${i}" value="${esc(m.id)}" placeholder="模型 id（如 deepseek-flash / BAAI/bge-m3）" spellcheck="false" autocomplete="off">
+        <div class="cap-toggles" role="group" aria-label="模型能力">
+          ${['text', 'image', 'embedding'].map((c) => `<button type="button" class="cap-toggle ${(m.capabilities || []).includes(c) ? 'on' : ''}" data-ce-action="cap" data-index="${i}" data-cap="${c}" aria-pressed="${(m.capabilities || []).includes(c)}">${CAP_LABELS[c]}</button>`).join('')}
+        </div>
+        <button type="button" class="icon-btn sm" data-ce-action="remove-model" data-index="${i}" title="移除模型" aria-label="移除模型 ${esc(m.id || i + 1)}">${icon('x')}</button>
+      </div>`).join('');
+    const fetchedHtml = () => {
+      if (d.fetchedError) return `<div class="field-note warn">${icon('info')} ${esc(d.fetchedError)}</div>`;
+      if (!d.fetched) return '';
+      if (d.fetched.length === 0) return '<div class="field-note">接口返回了空的模型列表。</div>';
+      return `<div class="ce-fetched"><div class="row between gap-8"><b class="small">拉取到 ${d.fetched.length} 个模型（勾选后加入）</b><button type="button" class="btn secondary sm" data-ce-action="add-fetched">${icon('plus')} 加入所选</button></div>
+        <div class="ce-fetched-list">${d.fetched.slice(0, 120).map((m, i) => `<label class="ce-fetched-item"><input type="checkbox" data-ce-fetched="${i}" ${m.checked ? 'checked' : ''}><span class="mp-id">${esc(m.id)}</span>${(m.suggestedCapabilities || []).map((c) => `<span class="cap-badge cap-${c}">${CAP_LABELS[c] || c}</span>`).join('')}</label>`).join('')}</div>${d.fetched.length > 120 ? `<div class="tiny muted">仅显示前 120 个，共 ${d.fetched.length} 个</div>` : ''}</div>`;
+    };
+    const testHtml = () => {
+      if (!d.testResult) return '';
+      if (d.testResult.error) return `<div class="test-result bad" role="status">${icon('info')}<span>${esc(d.testResult.error)}</span></div>`;
+      return `<div class="ce-test">${(d.testResult.results || []).map((r) => `<div class="test-result ${r.ok ? 'ok' : 'bad'}" role="status">${icon(r.ok ? 'check' : 'info')}<span>${esc(CAP_LABELS[r.kind] || r.kind)}连接${r.ok ? '成功' : '失败'}${r.ok ? `（${esc(r.model || '')}${Number.isFinite(Number(r.latencyMs)) ? ` · ${fmtElapsed(r.latencyMs)}` : ''}）` : `：${esc(r.error?.message || '上游未通过测试')}`}</span></div>`).join('')}</div>`;
+    };
+    const bodyHtml = () => `
+      <div class="modal-head"><div><h2 class="modal-title">${d.isNew ? '添加提供商通道' : `编辑通道 · ${esc(d.name)}`}</h2><p class="modal-sub">OpenAI 兼容接口；API Key 只写不读，保存后仅返回掩码。测试连接不会生成图片。</p></div><button type="button" class="icon-btn" data-ce-action="cancel" aria-label="关闭" ${d.busy ? 'disabled' : ''}>${icon('x')}</button></div>
+      <div class="modal-body ce-body">
+        ${d.error ? `<div class="import-error" role="alert">${icon('info')}<div><b>无法保存通道</b><div>${esc(d.error)}</div></div></div>` : ''}
+        <div class="form-row">
+          <div class="field"><label class="f-label" for="ceName">通道名称 <span class="opt">必填</span></label><input id="ceName" class="input" data-ce-field="name" value="${esc(d.name)}" maxlength="60" placeholder="例如：DeepSeek 官方" autocomplete="off"></div>
+          <div class="field"><label class="f-label" for="ceProvider">提供商预设</label><select id="ceProvider" class="input" data-ce-field="provider">
+            ${(catalog?.providers || Object.keys(PROVIDER_NAME).map((id) => ({ id, name: PROVIDER_NAME[id], baseUrl: '' }))).map((p) => `<option value="${esc(p.id)}" ${d.provider === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select></div>
+        </div>
+        <div class="field"><label class="f-label" for="ceBase">Base URL <span class="opt">必填 · http(s)</span></label><input id="ceBase" class="input" type="url" data-ce-field="baseUrl" value="${esc(d.baseUrl)}" placeholder="https://api.deepseek.com/v1" spellcheck="false" autocomplete="off"></div>
+        <div class="field"><label class="f-label" for="ceKey">API Key <span class="opt">${esc(keyPlaceholder())}</span></label>
+          <div class="row gap-6"><input id="ceKey" class="input grow" type="password" data-ce-field="apiKey" value="${esc(d.apiKey)}" placeholder="${esc(keyPlaceholder())}" autocomplete="new-password" spellcheck="false" ${d.clearKey ? 'disabled' : ''}>
+          ${d.apiKeyConfigured && !d.clearKey ? `<button type="button" class="btn ghost sm" data-ce-action="toggle-clear">清除 Key</button>` : ''}
+          ${d.clearKey ? `<button type="button" class="btn ghost sm" data-ce-action="toggle-clear">撤销清除</button>` : ''}</div>
+          ${d.clearKey ? '<div class="field-note warn">保存后将清空已保存的 Key。</div>' : ''}
+        </div>
+        <div class="field">
+          <div class="row between gap-8"><label class="f-label">模型清单 <span class="opt">至少 1 个；点能力标签切换 text / image / embedding</span></label><div class="row gap-6"><button type="button" class="btn ghost sm" data-ce-action="fetch-models" ${d.busy ? 'disabled' : ''}>${d.busy === 'fetch' ? '<span class="spinner sm"></span> 拉取中…' : `${icon('list')} 拉取模型列表`}</button><button type="button" class="btn ghost sm" data-ce-action="add-model" ${d.busy ? 'disabled' : ''}>${icon('plus')} 手动添加</button></div></div>
+          <div class="ce-models">${modelsHtml() || '<div class="field-note">还没有模型：可手动添加，或先点「拉取模型列表」勾选加入。</div>'}</div>
+          ${fetchedHtml()}
+        </div>
+        <div class="row wrap gap-8 u-mt8"><button type="button" class="btn secondary sm" data-ce-action="test" ${d.busy ? 'disabled' : ''}>${d.busy === 'test' ? '<span class="spinner sm"></span> 测试中…' : `${icon('zap')} 测试连接`}</button><span class="tiny muted self-center">会先按当前表单（含未保存的地址/Key）测试该通道具备的模型能力；拉取模型列表只读 /models。</span></div>
+        ${testHtml()}
+      </div>
+      <div class="modal-foot"><button type="button" class="btn ghost" data-ce-action="cancel" ${d.busy ? 'disabled' : ''}>取消</button><button type="button" class="btn primary" data-ce-action="save" ${d.busy ? 'disabled' : ''}>${d.busy === 'save' ? '<span class="spinner sm"></span> 保存中…' : `${icon('check')} 保存通道`}</button></div>`;
+    const paint = () => { if (modalEl) { modalEl.innerHTML = bodyHtml(); const sc = modalEl.querySelector('.modal-body'); if (sc && d._scrollTop != null) sc.scrollTop = d._scrollTop; } };
+    const validate = () => {
+      if (!String(d.name || '').trim()) return { msg: '请填写通道名称。', sel: '#ceName' };
+      if (!/^https?:\/\//i.test(String(d.baseUrl || '').trim())) return { msg: 'Base URL 必须是合法的 http(s) 地址。', sel: '#ceBase' };
+      if (d.models.length === 0) return { msg: '请至少添加一个模型（可手动填写或拉取模型列表勾选）。', sel: null };
+      const ids = d.models.map((m) => String(m.id || '').trim());
+      if (ids.some((x) => !x)) return { msg: '模型 id 不能为空。', sel: null };
+      if (new Set(ids).size !== ids.length) return { msg: '模型清单里有重复的模型 id。', sel: null };
+      if (d.models.some((m) => !Array.isArray(m.capabilities) || m.capabilities.length === 0)) return { msg: '每个模型至少选择一种能力（文本/生图/向量）。', sel: null };
+      return null;
+    };
+    const save = async () => {
+      if (d.busy) return;
+      d.error = '';
+      const bad = validate();
+      if (bad) { d.error = bad.msg; paint(); if (bad.sel) modalEl?.querySelector(bad.sel)?.focus(); return; }
+      d.busy = 'save'; paint();
+      try {
+        const oldId = d.id;
+        const others = (s.channels || []).filter((c) => c.id !== oldId).map(toChannelPayload);
+        const payload = draftChannel();
+        delete payload.apiKey; // 单独按编辑/新建语义写入
+        payload.apiKey = d.clearKey ? '' : (d.apiKey ? d.apiKey : (d.id ? '__KEEP__' : ''));
+        const data = await api.put('/settings', { channels: [...others, payload] });
+        d.busy = null;
+        closeModal();
+        applySettings(data.settings);
+        channelTestResult = {};
+        renderApiBox();
+        toast(d.isNew ? '提供商通道已添加' : '提供商通道已更新', 'success');
+      } catch (err) {
+        d.busy = null; d.error = errorText(err); paint();
+      }
+    };
+    openModal({
+      className: 'modal-lg ce-modal', ariaLabel: d.isNew ? '添加提供商通道' : '编辑提供商通道', html: bodyHtml(),
+      onMount(el) {
+        modalEl = el;
+        el.addEventListener('input', (ev) => {
+          const t = ev.target.closest('[data-ce-field]');
+          if (t) {
+            const field = t.dataset.ceField;
+            if (field === 'model-id') { const i = Number(t.dataset.index); if (d.models[i]) { d.models[i].id = t.value; } return; }
+            if (field === 'provider') return; // 由 change 事件处理预设联动（baseUrl / 默认模型）
+            d[field] = t.value;
+            if (field === 'apiKey' && t.value) d.clearKey = false;
+            return;
+          }
+          const fched = ev.target.closest('[data-ce-fetched]');
+          if (fched && d.fetched) { d.fetched[Number(fched.dataset.ceFetched)].checked = fched.checked; return; }
+          if (ev.target.closest('.modal-body')) d._scrollTop = ev.target.closest('.modal-body').scrollTop;
+        });
+        el.addEventListener('change', (ev) => {
+          const t = ev.target.closest('[data-ce-field="provider"]');
+          if (t) {
+            const oldDef = providerDef(d.provider); const newDef = providerDef(t.value);
+            d.provider = t.value;
+            if (d.isNew) d.baseUrl = newDef.baseUrl || '';
+            else if (!d.baseUrl || d.baseUrl === oldDef.baseUrl) d.baseUrl = newDef.baseUrl || d.baseUrl;
+            if (!d.name || d.name === oldDef.name) d.name = newDef.name || '';
+            if ((newDef.defaultModels || []).length && (d.models.length === 0 || d.isNew)) d.models = newDef.defaultModels.map((m) => ({ id: m.id, capabilities: [...m.capabilities] }));
+            d.fetched = null; d.fetchedError = ''; d.testResult = null; paint(); return;
+          }
+          const fched = ev.target.closest('[data-ce-fetched]');
+          if (fched && d.fetched) { d.fetched[Number(fched.dataset.ceFetched)].checked = fched.checked; return; }
+        });
+        el.addEventListener('click', async (ev) => {
+          const btn = ev.target.closest('[data-ce-action]');
+          if (!btn || btn.disabled) return;
+          const act = btn.dataset.ceAction;
+          if (act === 'cancel') { if (!d.busy) closeModal(); return; }
+          if (act === 'toggle-clear') { d.clearKey = !d.clearKey; if (d.clearKey) d.apiKey = ''; paint(); return; }
+          if (act === 'add-model') { d.models.push({ id: '', capabilities: ['text'] }); paint(); modalEl?.querySelector('[data-ce-row]:last-child [data-ce-field="model-id"]')?.focus(); return; }
+          if (act === 'remove-model') { d.models.splice(Number(btn.dataset.index), 1); paint(); return; }
+          if (act === 'cap') {
+            const i = Number(btn.dataset.index); const cap = btn.dataset.cap; const m = d.models[i];
+            if (!m) return;
+            const set = new Set(m.capabilities || []);
+            if (set.has(cap)) { if (set.size === 1) { toast('每个模型至少保留一种能力标签', 'warn'); return; } set.delete(cap); } else set.add(cap);
+            m.capabilities = ['text', 'image', 'embedding'].filter((c) => set.has(c)); paint(); return;
+          }
+          if (act === 'fetch-models') {
+            if (d.busy) return;
+            d.fetchedError = ''; d.fetched = null; d.busy = 'fetch'; paint();
+            try {
+              const data = await api.post('/channels/fetch-models', { ...(d.id ? { channelId: d.id } : {}), channel: draftChannel() });
+              d.fetched = (data?.models || []).map((m) => ({ ...m, checked: false }));
+              const existing = new Set(d.models.map((m) => String(m.id || '').trim()));
+              d.fetched = d.fetched.map((m) => ({ ...m, already: existing.has(m.id) }));
+              d.busy = null; paint();
+            } catch (err) { d.busy = null; d.fetchedError = errorText(err); paint(); }
+            return;
+          }
+          if (act === 'add-fetched') {
+            if (!d.fetched) return;
+            const ids = new Set(d.models.map((m) => String(m.id || '').trim()));
+            let added = 0;
+            for (const m of d.fetched) {
+              if (!m.checked || ids.has(m.id)) continue;
+              d.models.push({ id: m.id, capabilities: [...(m.suggestedCapabilities || ['text'])] }); ids.add(m.id); added++;
+            }
+            if (added === 0) toast('请先勾选要加入的模型（或这些模型已在清单中）', 'info');
+            else { d.fetched = null; toast(`已加入 ${added} 个模型，可继续修改能力标签`, 'success'); }
+            paint(); return;
+          }
+          if (act === 'test') {
+            if (d.busy) return;
+            d.busy = 'test'; d.testResult = null; paint();
+            try {
+              const data = await api.post('/channels/test', { ...(d.id ? { channelId: d.id } : {}), channel: draftChannel() });
+              d.busy = null; d.testResult = { results: data?.results || [] }; paint();
+            } catch (err) { d.busy = null; d.testResult = { error: errorText(err) }; paint(); }
+            return;
+          }
+          if (act === 'save') save();
+        });
+      },
+      onClose() { modalEl = null; },
+    });
   };
 
   // ------------------------------------------------------------------ 人设与口吻
@@ -282,14 +644,19 @@ export async function renderSettings(container, ctx) {
 
   // ------------------------------------------------------------------ 外观 / 自动更新
   const appearanceHtml = () => {
-    const cur = theme.currentTheme();
+    const pref = theme.currentThemePreference();
+    const actual = theme.currentTheme();
+    const cards = [
+      ['light', '亮色 · 清透冷白', 'E 方案 · 青蓝点睛 #10A7C4', ''],
+      ['dark', '暗色 · 现代深色', 'F 方案 · 亮绿点睛 #8BE04C', ' dark'],
+      ['system', '跟随系统', `实时跟随系统外观（当前：${actual === 'dark' ? '暗色' : '亮色'}）`, ' system'],
+    ];
     return `<section class="card set-card" id="sec-appearance">
-      <div class="set-head"><div><h3 class="set-title">${icon('sun')} 外观</h3><p class="set-sub">同一份界面，一键切换亮色与暗色；立即生效并记在这台电脑上，也可随时用左下角开关切换。</p></div></div>
-      <div class="appearance-grid">
-        <button type="button" class="theme-card ${cur === 'light' ? 'active' : ''}" data-set-action="set-theme" data-value="light" aria-pressed="${cur === 'light'}"><span class="theme-swatch"><i></i><b></b><i></i></span><span><span class="theme-name">亮色 · 清透冷白</span><span class="theme-sub">E 方案 · 青蓝点睛 #10A7C4</span></span></button>
-        <button type="button" class="theme-card ${cur === 'dark' ? 'active' : ''}" data-set-action="set-theme" data-value="dark" aria-pressed="${cur === 'dark'}"><span class="theme-swatch dark"><i></i><b></b><i></i></span><span><span class="theme-name">暗色 · 现代深色</span><span class="theme-sub">F 方案 · 亮绿点睛 #8BE04C</span></span></button>
+      <div class="set-head"><div><h3 class="set-title">${icon('sun')} 外观</h3><p class="set-sub">选择后立即生效并<strong>自动保存</strong>到本机服务端（无需保存按钮）；便携版换端口或清空浏览器缓存后仍保持。</p></div></div>
+      <div class="appearance-grid appearance-grid-3">
+        ${cards.map(([value, name, sub, sw]) => `<button type="button" class="theme-card ${pref === value ? 'active' : ''}" data-set-action="set-theme" data-value="${value}" aria-pressed="${pref === value}"><span class="theme-swatch${sw}"><i></i><b></b><i></i></span><span><span class="theme-name">${name}</span><span class="theme-sub">${esc(sub)}</span></span></button>`).join('')}
       </div>
-      <div class="set-hint">默认亮色；支持用 <code>?theme=light</code> / <code>?theme=dark</code> 直接打开指定主题。主题保存在本机浏览器 localStorage（deepfin.theme）。</div>
+      <div class="set-hint">以服务端设置 <code>settings.theme</code> 为准（light / dark / system）；本机 localStorage 仅用于首帧防闪缓存。跟随系统时使用 <code>prefers-color-scheme</code> 并实时响应系统切换；左下角快捷开关在亮/暗之间切换。</div>
     </section>`;
   };
 
@@ -603,6 +970,69 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     busy.token = false; renderConnectBox();
   };
 
+  // ------------------------------------------------------------------ 通道动作（列表卡片）
+  const deleteChannel = async (id) => {
+    const ch = (s.channels || []).find((c) => c.id === id);
+    if (!ch) return;
+    const affected = Object.entries(s.taskModels || {}).filter(([, e]) => e && e.channelId === id).map(([taskId]) => taskId);
+    const ok = await confirmDialog({
+      title: '删除这个提供商通道？', danger: true, confirmText: '删除通道',
+      text: `将删除通道「${ch.name}」及其 ${ch.models?.length || 0} 个模型配置（不会删除已使用该通道生成的作品/图片）。${affected.length ? `引用它的 ${affected.length} 个任务分配会自动恢复为「自动」。` : ''}`,
+    });
+    if (!ok) return;
+    channelBusy.delete = id; renderApiBox();
+    try {
+      const channels = (s.channels || []).filter((c) => c.id !== id).map(toChannelPayload);
+      const taskPatch = {};
+      for (const taskId of affected) taskPatch[taskId] = { channelId: null, model: null, thinking: 'auto', fallbackModel: null };
+      const data = await api.put('/settings', { channels, ...(affected.length ? { taskModels: taskPatch } : {}) });
+      delete channelTestResult[id];
+      applySettings(data.settings);
+      toast(affected.length ? `通道已删除；${affected.length} 个相关任务已恢复自动` : '通道已删除', 'success');
+    } catch (err) { toast(errorText(err), 'error'); }
+    channelBusy.delete = null; if (ctx.isActive()) renderApiBox();
+  };
+  const testChannelCard = async (id) => {
+    if (channelBusy.test) return;
+    const ch = (s.channels || []).find((c) => c.id === id);
+    if (!ch) return;
+    channelBusy.test = id; delete channelTestResult[id]; renderApiBox();
+    try {
+      const data = await api.post('/channels/test', { channelId: id });
+      channelTestResult[id] = { results: data?.results || [] };
+    } catch (err) {
+      channelTestResult[id] = { error: errorText(err) };
+    }
+    channelBusy.test = null; if (ctx.isActive()) renderApiBox();
+  };
+  const resetTaskGroup = async (groupId) => {
+    const tasks = taskList().filter((t) => t.group === groupId);
+    if (tasks.length === 0) return;
+    const patch = {};
+    for (const t of tasks) patch[t.id] = { channelId: null, model: null, thinking: 'auto', fallbackModel: null };
+    try {
+      const data = await api.put('/settings', { taskModels: patch });
+      applySettings(data.settings);
+      toast('该分组任务已恢复默认（自动模型 + Auto 思考）', 'success');
+    } catch (err) { toast(errorText(err), 'error'); }
+    if (ctx.isActive()) renderApiBox();
+  };
+  const resetTaskThinking = async (taskId) => {
+    const ctl = container.querySelector(`[data-think-ctl="${taskId}"]`);
+    updateThinkUi(ctl, 'auto');
+    await saveTaskNow(taskId, { thinking: 'auto' });
+    if (ctx.isActive()) renderApiBox();
+  };
+  const updateThinkUi = (ctl, level) => {
+    if (!ctl) return;
+    const lbl = THINKING_LABELS[level] || 'Auto';
+    ctl.classList.toggle('is-auto', level === 'auto');
+    const range = ctl.querySelector('[data-task-thinking]');
+    if (range) { range.value = String(THINKING_INDEX[level] ?? 0); range.setAttribute('aria-valuetext', lbl); }
+    const out = ctl.querySelector('[data-think-val]');
+    if (out) out.textContent = lbl;
+  };
+
   // ------------------------------------------------------------------ 事件委托
   const onClick = async (ev) => {
     const copyBtn = ev.target.closest('[data-set-action="copy"]');
@@ -610,7 +1040,13 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     const btn = ev.target.closest('[data-set-action]');
     if (!btn || btn.disabled) return;
     const action = btn.dataset.setAction;
-    if (action === 'save-api') doSaveApi(false);
+    if (action === 'new-channel') openChannelModal(null);
+    else if (action === 'edit-channel') openChannelModal(btn.dataset.id);
+    else if (action === 'delete-channel') deleteChannel(btn.dataset.id);
+    else if (action === 'test-channel') testChannelCard(btn.dataset.id);
+    else if (action === 'reset-group') { ev.preventDefault(); resetTaskGroup(btn.dataset.group); }
+    else if (action === 'reset-thinking') resetTaskThinking(btn.dataset.task);
+    else if (action === 'save-api') doSaveApi(false);
     else if (action === 'test-api') runTest(btn.dataset.kind);
     else if (action === 'list-models') fetchModels(btn.dataset.kind);
     else if (action === 'pick-model') { const k = btn.dataset.kind; apiForm[k].model = btn.dataset.model; renderApiBox(); }
@@ -620,7 +1056,13 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     else if (action === 'edit-persona') openPersonaModal(btn.dataset.id);
     else if (action === 'delete-persona') removePersona(btn.dataset.id);
     else if (action === 'toggle-tone') onToneToggle(btn.dataset.key);
-    else if (action === 'set-theme') { const t = theme.applyTheme(btn.dataset.value, { persist: true }); renderAppearBox(); api.put('/settings', { theme: t }).then((d) => applySettings(d.settings)).catch(() => {}); }
+    else if (action === 'set-theme') {
+      // 自动保存：theme.applyTheme 立即应用并 PUT /settings {theme: 偏好}（无保存按钮）
+      const pref = btn.dataset.value;
+      s.theme = pref;
+      theme.applyTheme(pref, { persist: true, syncServer: true });
+      renderAppearBox();
+    }
     else if (action === 'toggle-auto-update') toggleAutoUpdate();
     else if (action === 'check-update') checkUpdateNow();
     else if (action === 'generate-token') generateToken(false);
@@ -629,6 +1071,33 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     else if (action === 'store-token') storeExistingToken();
   };
   const onChange = (ev) => {
+    const taskSel = ev.target.closest('[data-task-model]');
+    if (taskSel) {
+      const taskId = taskSel.dataset.taskModel; const val = taskSel.value;
+      let patch;
+      if (!val) patch = { channelId: null, model: null, fallbackModel: null };
+      else {
+        const sep = val.indexOf('|'); const channelId = val.slice(0, sep); const model = val.slice(sep + 1);
+        const cur = ensureTaskModel(taskId);
+        patch = { channelId, model };
+        if (cur.channelId !== channelId || cur.fallbackModel === model) patch.fallbackModel = null;
+      }
+      saveTaskNow(taskId, patch).then(() => { if (ctx.isActive()) renderApiBox(); });
+      return;
+    }
+    const fbSel = ev.target.closest('[data-task-fallback]');
+    if (fbSel) {
+      saveTaskNow(fbSel.dataset.taskFallback, { fallbackModel: fbSel.value || null }).then(() => { if (ctx.isActive()) renderApiBox(); });
+      return;
+    }
+    const thinkRange = ev.target.closest('[data-task-thinking]');
+    if (thinkRange) {
+      const taskId = thinkRange.dataset.taskThinking;
+      const level = DEFAULT_THINKING_LEVELS[Number(thinkRange.value)] || 'auto';
+      updateThinkUi(thinkRange.closest('.think-ctl'), level);
+      queueTaskThinking(taskId, level);
+      return;
+    }
     const prov = ev.target.closest('[data-api-provider]');
     if (prov) {
       const kind = prov.dataset.apiProvider; const value = prov.value;
@@ -641,6 +1110,14 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     if (tonePersona) { onTonePersona(tonePersona.dataset.key, tonePersona.value); }
   };
   const onInput = (ev) => {
+    const thinkRange = ev.target.closest('[data-task-thinking]');
+    if (thinkRange) {
+      const taskId = thinkRange.dataset.taskThinking;
+      const level = DEFAULT_THINKING_LEVELS[Number(thinkRange.value)] || 'auto';
+      updateThinkUi(thinkRange.closest('.think-ctl'), level);
+      queueTaskThinking(taskId, level);
+      return;
+    }
     const el = ev.target.closest('[data-api]');
     if (!el) return;
     const path = el.dataset.api;
@@ -666,10 +1143,11 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
   // ------------------------------------------------------------------ 初始加载
   container.innerHTML = `<div class="page settings-page"><div class="loading-block"><span class="spinner"></span> 正在读取设置…</div></div>`;
   try {
-    const [settingsData, personaList, health] = await Promise.all([api.get('/settings'), store.loadPersonas(true), store.loadHealth(true).catch(() => null)]);
+    const [settingsData, personaList, health, catalogData] = await Promise.all([api.get('/settings'), store.loadPersonas(true), store.loadHealth(true).catch(() => null), api.get('/model-catalog').catch(() => null)]);
     if (!ctx.isActive()) return;
     s = settingsData.settings; appMeta = settingsData.app || null;
-    version = health?.version || appMeta?.version || '0.1.0';
+    catalog = catalogData || null;
+    version = health?.version || appMeta?.version || '0.2.0';
     personas = personaList;
     syncApiForm();
   } catch (err) {
@@ -685,7 +1163,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     </header>
     <div class="settings-stack">
       <section class="set-section" id="sec-api">
-        <div class="section-head"><h2 class="section-title">模型 API</h2><span class="section-sub">文本只走官方 DeepSeek · 画图只走硅基流动 · Embedding 可配（或本地关键词）</span></div>
+        <div class="section-head"><h2 class="section-title">模型与思考（模型 API）</h2><span class="section-sub">多提供商通道 · 按任务分配模型与思考强度 · 本次临时切换在使用页面 · 密钥只写不读</span></div>
         <div id="apiBox"></div>
       </section>
       <section class="set-section" id="sec-people">

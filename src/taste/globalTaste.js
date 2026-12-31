@@ -190,7 +190,7 @@ export class GlobalTasteService {
    * @param {{supplement?: string, onProgress?: (p:{percent:number, stage?:string, message?:string})=>void}} [opts]
    * @returns {Promise<object>} 新的全局画像（完整视图）
    */
-  async update({ supplement, onProgress, signal } = {}) {
+  async update({ supplement, onProgress, signal, override = null } = {}) {
     await this.init();
     throwIfCancelled(signal);
     if (supplement !== undefined) await this.setSupplement(supplement);
@@ -207,15 +207,15 @@ export class GlobalTasteService {
       if (reports.length === 0) {
         throw new AppError(ErrorCodes.NO_ANALYZED_BOOKS, '还没有已分析完成的书籍，无法归纳「我的口味」；请先分析至少一本书', { status: 400 });
       }
-      this.llm.ensureConfigured();
+      this.llm.ensureConfigured('taste.global', override);
       const selected = selectEvenly(reports, this.maxBooks);
       const supplementText = this._data.userSupplement || '';
       onProgress?.({ percent: 15, stage: 'global_aggregating', message: `正在聚合 ${reports.length} 本书的口味报告…` });
       const messages = buildGlobalMessages({ bookReports: selected.map((r) => r.report), userSupplementGlobal: supplementText });
-      const cfg = this.settings.getEffective().textModel;
       const res = await this.llm.chatJson({
         messages,
-        model: cfg.model,
+        taskId: 'taste.global',
+        override: override || null,
         temperature: 0.2,
         maxTokens: 6000,
         timeoutMs: 180000,
@@ -230,7 +230,7 @@ export class GlobalTasteService {
       let personaReport = null;
       if (this.personaService) {
         try {
-          const wrapped = await this.personaService.wrap({ switchKey: 'report', content: clean.summary, maxTokens: 600, taskLabel: '我的口味报告', signal });
+          const wrapped = await this.personaService.wrap({ switchKey: 'report', content: clean.summary, maxTokens: 600, taskLabel: '我的口味报告', signal, override: override || null });
           throwIfCancelled(signal);
           if (wrapped.applied) {
             clean.summaryOriginal = clean.summary;
@@ -265,7 +265,7 @@ export class GlobalTasteService {
         supplementUpdatedAt: this._data.supplementUpdatedAt || null,
         user_supplement_applied: Boolean(supplementText.trim()),
         personaReport,
-        model: res.model || cfg.model || null,
+        model: res.model || null,
         sample: false,
         warnings: [
           ...warnings,

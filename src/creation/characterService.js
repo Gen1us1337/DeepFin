@@ -99,7 +99,7 @@ export class CharacterService {
   /**
    * 07 提取/刷新人物图鉴（合并进故事圣经；保留图片/当前状态等已有字段）。
    */
-  async extractCharacters(projectId, { signal } = {}) {
+  async extractCharacters(projectId, { signal, override = null } = {}) {
     return this.lock.run(`characters:${projectId}`, async () => {
       const project = await this.store.getProject(projectId);
       const outline = await this.store.getOutline(projectId);
@@ -110,13 +110,13 @@ export class CharacterService {
       const outlineText = outline
         ? JSON.stringify({ storyCore: outline.storyCore, mainPlot: outline.mainPlot, chapters: (outline.volumes || []).flatMap((v) => v.chapters.map((c) => ({ index: c.index + 1, title: c.title, goal: c.goal, key_event: c.keyEvent, end_hook: c.endHook }))) })
         : '';
-      this.llm.ensureConfigured();
+      this.llm.ensureConfigured('characters.extract', override);
       const messages = buildCharactersMessages({
         outline: outlineText.slice(0, 4500),
         storyBible: formatStoryBibleText(bible, { maxChars: 4500 }),
         writtenText: writtenText.slice(0, 6000),
       });
-      const res = await this.llm.chatJson({ messages, temperature: 0.25, maxTokens: 8192, timeoutMs: 180000, retries: 1, signal, thinking: false });
+      const res = await this.llm.chatJson({ messages, taskId: 'characters.extract', override: override || null, temperature: 0.25, maxTokens: 8192, timeoutMs: 180000, retries: 1, signal });
       const cleaned = sanitizeCharacterExtract(res.data);
       const nowIso = this.now().toISOString();
       const added = [];
@@ -182,8 +182,8 @@ export class CharacterService {
   }
 
   _notConfiguredError() {
-    return new AppError(ErrorCodes.IMAGE_MODEL_NOT_CONFIGURED, '画图模型未配置：请在 设置 → 画图模型 填写硅基流动 API Key（并确认 Base URL 与模型名）', {
-      status: 400, details: { setting: 'imageModel.apiKey' },
+    return new AppError(ErrorCodes.IMAGE_MODEL_NOT_CONFIGURED, '画图模型未配置：请在 设置 → 模型与思考 为提供商通道填写 API Key，并确认「画图」任务分配了 image 能力模型', {
+      status: 400, details: { setting: 'imageModel.apiKey', channelsSetting: 'channels', taskId: 'image.generate' },
     });
   }
 
@@ -229,12 +229,17 @@ export class CharacterService {
    * @param {string} characterId
    * @param {{prompt?:string, size?:string, seed?:number, signal?:AbortSignal}} [opts]
    */
-  async generateImage(projectId, characterId, { prompt, size, seed, signal } = {}) {
+  async generateImage(projectId, characterId, { prompt, size, seed, signal, override = null } = {}) {
     const project = await this.store.getProject(projectId);
     const bible = await this.store.getBible(projectId);
     const character = (bible.characters || []).find((x) => x.id === characterId);
     if (!character) throw new AppError(ErrorCodes.CHARACTER_NOT_FOUND, '人物不存在', { status: 404, details: { characterId } });
-    if (!this.image.isConfigured()) throw this._notConfiguredError();
+    try {
+      this.image.ensureConfigured({ taskId: 'image.generate', override });
+    } catch (err) {
+      if (err?.code === ErrorCodes.MODEL_NOT_CONFIGURED) throw this._notConfiguredError();
+      throw err;
+    }
     const extra = typeof prompt === 'string' ? prompt.trim().slice(0, 500) : '';
     const fullPrompt = buildCharacterImagePrompt({ project, character, extra });
     const cfg = this.settings.getEffective().imageModel || {};
@@ -254,6 +259,8 @@ export class CharacterService {
           seed: Number.isInteger(seed) ? seed : undefined,
           timeoutMs: 150000,
           signal,
+          taskId: 'image.generate',
+          override,
         });
         usedSize = trySize;
         break;

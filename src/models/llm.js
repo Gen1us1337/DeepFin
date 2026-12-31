@@ -1,26 +1,56 @@
 import { AppError, ErrorCodes, isAppError } from '../core/errors.js';
 import { parseJsonLoose } from '../core/jsonUtil.js';
 import { fetchText, joinUrl, withRetry, sleep, sanitizeUpstreamText, parseUpstreamJson, isRetryableError, classifyHttpStatus } from './upstream.js';
+import { resolveTaskModel } from './modelResolver.js';
+import { thinkingRequestParams, THINKING_BODY_KEYS, THINKING_LEVELS } from './taskCatalog.js';
 
-function notConfigured(cfg) {
+function providerFromBase(baseUrl, fallback = 'custom') {
+  const u = String(baseUrl || '').toLowerCase();
+  if (u.includes('deepseek.com')) return 'deepseek';
+  if (u.includes('siliconflow.cn')) return 'siliconflow';
+  if (u.includes('openrouter.ai')) return 'openrouter';
+  if (u.includes('api.openai.com')) return 'openai';
+  return fallback;
+}
+
+function notConfigured(cfg, taskId = null) {
+  const label = taskId ? `（任务：${taskId}）` : '';
   return new AppError(
     ErrorCodes.MODEL_NOT_CONFIGURED,
-    '尚未配置文本模型：请在 设置 → 文本模型 填写官方 DeepSeek API Key（并确认 Base URL 与模型名），保存后再试',
-    { status: 400, details: { setting: 'textModel.apiKey', provider: cfg?.provider || 'deepseek' } },
+    `尚未配置文本模型${label}：请在 设置 → 模型与思考 为提供商通道填写 API Key，并确认「按任务分配」中的模型可用`,
+    // setting 保留旧字段名兼容已有调用方/测试；新设置位置为 channels + taskModels
+    { status: 400, details: { setting: 'textModel.apiKey', channelsSetting: 'channels', taskId, provider: cfg?.provider || 'deepseek' } },
   );
+}
+
+/** 兼容旧 thinking:false（等价 off）与字符串档位。 */
+export function normalizeThinkingValue(v) {
+  if (v === false) return 'off';
+  if (v === true) return 'auto';
+  if (typeof v === 'string' && THINKING_LEVELS.includes(v)) return v;
+  return 'auto';
+}
+
+function cfgFromChannel(channel, modelOverride = null) {
+  const baseUrl = String(channel?.baseUrl || '').trim();
+  const provider = channel?.provider || providerFromBase(baseUrl, 'custom');
+  const modelEntry = (channel?.models || []).find((m) => m.id === modelOverride) || null;
+  const firstText = (channel?.models || []).find((m) => Array.isArray(m.capabilities) && m.capabilities.includes('text'));
+  const model = String(modelOverride || channel?.model || firstText?.id || channel?.models?.[0]?.id || '').trim();
+  return {
+    provider, baseUrl, model,
+    proModel: '', apiKey: String(channel?.apiKey || ''),
+    channelId: channel?.id || null, channelName: channel?.name || null, modelEntry,
+  };
 }
 
 /**
  * 文本推理适配器（OpenAI 兼容 /chat/completions），默认指向官方 DeepSeek。
+ * v0.2.0：支持按任务解析通道/模型/思考强度（taskId）、本次临时 override（不落盘）与
+ * 旧调用方式兼容（无 taskId 时按 chapter.write 任务解析；直接传 thinking:false 等价 off）。
  *
- * 用法：
- *   const llm = new LLMAdapter({ settings, logger });
- *   const { content } = await llm.chat({ messages: [{ role: 'user', content: '你好' }] });
- *   const { data } = await llm.chatJson({ messages, temperature: 0.2 });
- *   await llm.chatStream({ messages, onDelta: (t) => process.stdout.write(t) });
- *   await llm.testConnection(); await llm.listModels();
- *
- * 错误码：MODEL_NOT_CONFIGURED / MODEL_AUTH_FAILED / MODEL_RATE_LIMITED / MODEL_TIMEOUT /
+ * 错误码：MODEL_NOT_CONFIGURED / MODEL_TASK_NOT_FOUND / MODEL_CHANNEL_NOT_FOUND / MODEL_NOT_FOUND /
+ *         MODEL_CAPABILITY_MISMATCH / MODEL_AUTH_FAILED / MODEL_RATE_LIMITED / MODEL_TIMEOUT /
  *         MODEL_NETWORK_ERROR / MODEL_BAD_REQUEST / MODEL_UPSTREAM_ERROR / MODEL_BAD_RESPONSE
  */
 export class LLMAdapter {
@@ -38,6 +68,7 @@ export class LLMAdapter {
     this.sleepImpl = sleepImpl;
   }
 
+  /** 兼容旧调用：读取旧 textModel 字段（仅供外部诊断/旧测试，不参与任务路由）。 */
   _cfg() {
     const t = this.settings.getEffective()?.textModel || {};
     return {
@@ -49,28 +80,55 @@ export class LLMAdapter {
     };
   }
 
-  /** 文本模型是否已配置（baseUrl + apiKey + model）。 */
-  isConfigured() {
-    const c = this._cfg();
-    return Boolean(c.baseUrl && c.apiKey && c.model && /^https?:\/\//i.test(c.baseUrl));
+  /**
+   * 解析一次请求实际使用的通道/模型/思考强度。
+   * @param {{taskId?:string, override?:object, model?:string, thinking?:any, channel?:object}} opts
+   */
+  _resolveRequest({ taskId, override, model, thinking, channel } = {}) {
+    if (channel) {
+      const cfg = cfgFromChannel(channel, model || null);
+      return { cfg, thinking: normalizeThinkingValue(thinking), taskId: taskId || null, source: 'channel', channelId: cfg.channelId };
+    }
+    const useTask = taskId || 'chapter.write';
+    const ov = override && typeof override === 'object' && !Array.isArray(override) ? { ...override } : override;
+    if (ov && typeof ov === 'object' && !Array.isArray(ov) && model && !ov.model && !taskId) ov.model = model;
+    const hasOverride = ov && typeof ov === 'object' && !Array.isArray(ov) && Object.keys(ov).length > 0;
+    const resolved = resolveTaskModel(this.settings, useTask, hasOverride ? ov : null);
+    const cfg = {
+      provider: resolved.channel.provider, baseUrl: String(resolved.channel.baseUrl || '').trim(),
+      model: resolved.model, proModel: '', apiKey: String(resolved.channel.apiKey || ''),
+      channelId: resolved.channelId, channelName: resolved.channel.name || null,
+    };
+    const level = thinking !== undefined ? normalizeThinkingValue(thinking) : resolved.thinking;
+    return { cfg, thinking: level, taskId: useTask, source: resolved.source, channelId: resolved.channelId };
   }
 
-  _requireConfigured() {
-    const c = this._cfg();
-    if (!c.baseUrl || !c.apiKey || !c.model || !/^https?:\/\//i.test(c.baseUrl)) throw notConfigured(c);
+  _requireResolved(req) {
+    const c = req?.cfg || {};
+    if (!c.baseUrl || !c.apiKey || !c.model || !/^https?:\/\//i.test(c.baseUrl)) throw notConfigured(c, req?.taskId);
     return c;
   }
 
+  /** 文本模型是否已配置（默认检查 chapter.write 任务；可传 taskId/override）。 */
+  isConfigured(taskId = 'chapter.write', override = null) {
+    try {
+      const req = this._resolveRequest({ taskId, override });
+      const c = req.cfg;
+      return Boolean(c.baseUrl && c.apiKey && c.model && /^https?:\/\//i.test(c.baseUrl));
+    } catch { return false; }
+  }
+
   /** 配置校验的公开版本：已配置返回配置，否则抛 MODEL_NOT_CONFIGURED。 */
-  ensureConfigured() {
-    return this._requireConfigured();
+  ensureConfigured(taskId = 'chapter.write', override = null) {
+    const req = this._resolveRequest({ taskId, override });
+    return this._requireResolved(req);
   }
 
   _headers(cfg, extra = {}) {
     return { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json', ...extra };
   }
 
-  _buildBody(messages, { model, temperature, maxTokens, responseFormat, stream, thinking }) {
+  _buildBody(messages, { model, temperature, maxTokens, responseFormat, stream, thinkingParams }) {
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'messages 不能为空', { status: 400, details: { field: 'messages' } });
     }
@@ -78,14 +136,13 @@ export class LLMAdapter {
     if (temperature !== undefined) body.temperature = temperature;
     if (maxTokens !== undefined) body.max_tokens = maxTokens;
     if (responseFormat) body.response_format = { type: responseFormat };
-    // 思考型模型（deepseek-flash）可用 thinking:{type:'disabled'} 关闭思考：用于 06 自检/07 提取/圣经更新/短回复/口吻等工具型调用，
-    // 避免 reasoning 占满 max_tokens 导致 content 为空，同时显著降低延迟与成本。默认（undefined）保持上游默认行为。
-    if (thinking === false) body.thinking = { type: 'disabled' };
+    // 思考强度映射：auto 不传参数；DeepSeek 官方 → reasoning_effort: none/low/high/max（实测，见 docs/MODELS.md）。
+    if (thinkingParams && typeof thinkingParams === 'object') Object.assign(body, thinkingParams);
     return body;
   }
 
-  async _chatOnce(cfg, { messages, model, temperature, maxTokens, responseFormat, timeoutMs, signal, label, thinking }) {
-    const body = this._buildBody(messages, { model, temperature, maxTokens, responseFormat, stream: false, thinking });
+  async _chatOnce(cfg, { messages, temperature, maxTokens, responseFormat, timeoutMs, signal, label, thinkingParams, model }) {
+    const body = this._buildBody(messages, { model, temperature, maxTokens, responseFormat, stream: false, thinkingParams });
     const url = joinUrl(cfg.baseUrl, 'chat/completions');
     const res = await fetchText(this.fetchImpl, url, {
       method: 'POST',
@@ -117,42 +174,70 @@ export class LLMAdapter {
     };
   }
 
+  _looksLikeUnknownThinkingParam(err) {
+    if (!isAppError(err) || err.code !== ErrorCodes.MODEL_BAD_REQUEST) return false;
+    const msg = String(err.details?.upstreamMessage || err.message || '');
+    return /reasoning_effort|reasoning|thinking|enable_thinking|unknown (field|parameter|variant)|unsupported|not supported|extra fields|extra_forbidden/i.test(msg);
+  }
+
+  _isBadRequest(err) {
+    return isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST;
+  }
+
+  async _chatResolved(req, { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型' } = {}) {
+    const cfg = this._requireResolved(req);
+    const useModel = req.cfg.model;
+    const baseParams = thinkingRequestParams(cfg.provider, req.thinking);
+    let useFormat = responseFormat;
+    let useParams = { ...baseParams };
+    let formatRetried = false;
+    let thinkingRetried = false;
+    for (let round = 0; round < 3; round++) {
+      const currentFormat = useFormat;
+      const currentParams = useParams;
+      const attempt = () => this._chatOnce(cfg, { messages, model: useModel, temperature, maxTokens, responseFormat: currentFormat, timeoutMs, signal, label, thinkingParams: currentParams });
+      try {
+        return await withRetry(attempt, { retries, baseDelayMs: 400, onRetry: (err, n) => this.logger?.warn?.('文本模型请求重试', { attempt: n, code: err?.code }) });
+      } catch (err) {
+        // 上游不支持 response_format：去掉后重试一次（保留思考参数）
+        if (!formatRetried && currentFormat && this._isBadRequest(err) && /response_format|json_object/i.test(err.details?.upstreamMessage || '')) {
+          formatRetried = true; useFormat = undefined;
+          this.logger?.warn?.('上游不支持 response_format，改为普通输出后重试');
+          continue;
+        }
+        // 上游不支持该思考强度参数：剥离后按 auto（不传）重试一次
+        if (!thinkingRetried && Object.keys(currentParams).length > 0 && (this._isBadRequest(err) || err?.details?.upstreamStatus === 422) && this._looksLikeUnknownThinkingParam(err)) {
+          thinkingRetried = true; useParams = {};
+          this.logger?.warn?.('上游不支持当前思考强度参数，已忽略该参数重试一次', { provider: cfg.provider, level: req.thinking });
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new AppError(ErrorCodes.MODEL_BAD_REQUEST, '文本模型请求参数被拒绝', { status: 400 });
+  }
+
   /**
    * 非流式对话。
    * @param {object} opts
    * @param {Array<{role:string, content:string}>} opts.messages
-   * @param {string} [opts.model] 省略用设置里的 textModel.model（flash）
+   * @param {string} [opts.taskId='chapter.write'] 任务 id（决定通道/模型/思考强度）
+   * @param {{channelId?:string, model?:string, thinking?:string}} [opts.override] 仅本次临时切换（不落盘）
+   * @param {string} [opts.model] 旧参数：仅无 taskId 时作为临时模型切换
    * @param {number} [opts.temperature=0.2]
    * @param {number} [opts.maxTokens]
    * @param {'json_object'} [opts.responseFormat]
    * @param {number} [opts.timeoutMs=120000]
    * @param {number} [opts.retries=1] 仅对超时/网络/429/5xx 重试
    * @param {AbortSignal} [opts.signal]
-   * @param {boolean} [opts.thinking] 传 false 时请求体带 thinking:{type:'disabled'}（关闭思考型模型的 reasoning；仅对支持该参数的上游生效，400 时自动回退不带该参数重试一次）；默认不传
-   * @returns {Promise<{content:string, reasoningContent:string, model:string, finishReason:string|null, usage:object, latencyMs:number, raw:object}>}
+   * @param {boolean|string} [opts.thinking] 兼容旧参数：false 等价 off；字符串 auto/off/low/high/max 覆盖本次
+   * @returns {Promise<{content:string, reasoningContent:string, model:string, finishReason:string|null, usage:object, latencyMs:number, raw:object, taskId:string|null, channelId:string|null, thinking:string}>}
    */
-  async chat({ messages, model, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', thinking } = {}) {
-    const cfg = this._requireConfigured();
-    const useModel = String(model || cfg.model);
-    const invoke = (format, useThinking = thinking) => {
-      const attempt = () => this._chatOnce(cfg, { messages, model: useModel, temperature, maxTokens, responseFormat: format, timeoutMs, signal, label, thinking: useThinking });
-      return withRetry(attempt, { retries, baseDelayMs: 400, onRetry: (err, n) => this.logger?.warn?.('文本模型请求重试', { attempt: n, code: err?.code }) });
-    };
-    try {
-      return await invoke(responseFormat, thinking);
-    } catch (err) {
-      // 少数 OpenAI 兼容端点不支持 response_format：若上游明确因此 400，去掉后重试一次
-      if (responseFormat && isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST && /response_format|json_object/i.test(err.details?.upstreamMessage || '')) {
-        this.logger?.warn?.('上游不支持 response_format，改为普通输出后重试');
-        return invoke(undefined, thinking);
-      }
-      // 不支持 thinking 参数的端点：去掉 thinking 后再试一次（保持原有行为）
-      if (thinking === false && isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST && /thinking/i.test(err.details?.upstreamMessage || '')) {
-        this.logger?.warn?.('上游不支持 thinking 参数，按默认思考模式重试');
-        return invoke(responseFormat, undefined);
-      }
-      throw err;
-    }
+  async chat(opts = {}) {
+    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型' } = opts;
+    const req = this._resolveRequest(opts);
+    const out = await this._chatResolved(req, { messages, temperature, maxTokens, responseFormat, timeoutMs, retries, signal, label });
+    return { ...out, taskId: req.taskId || null, channelId: req.channelId || null, thinking: req.thinking };
   }
 
   /**
@@ -173,7 +258,10 @@ export class LLMAdapter {
     if (data === null || typeof data !== 'object') {
       throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型返回的 JSON 必须是对象或数组', { status: 502 });
     }
-    return { data, raw: res.content, model: res.model, finishReason: res.finishReason, usage: res.usage, latencyMs: res.latencyMs };
+    return {
+      data, raw: res.content, model: res.model, finishReason: res.finishReason, usage: res.usage, latencyMs: res.latencyMs,
+      reasoningContent: res.reasoningContent || '', taskId: res.taskId, channelId: res.channelId, thinking: res.thinking,
+    };
   }
 
   /** chatJson 的别名。 */
@@ -205,10 +293,13 @@ export class LLMAdapter {
     }
   }
 
-  async _streamOnce({ messages, model, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 180000, signal, onDelta, label = '文本模型', onFirstDelta }) {
-    const cfg = this._requireConfigured();
-    const useModel = String(model || cfg.model);
-    const body = this._buildBody(messages, { model: useModel, temperature, maxTokens, responseFormat, stream: true });
+  async _streamOnce(opts) {
+    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 180000, signal, onDelta, label = '文本模型', onFirstDelta, retries, ...rest } = opts;
+    const req = this._resolveRequest(rest);
+    const cfg = this._requireResolved(req);
+    const useModel = req.cfg.model;
+    const params = thinkingRequestParams(cfg.provider, req.thinking);
+    const body = this._buildBody(messages, { model: useModel, temperature, maxTokens, responseFormat, stream: true, thinkingParams: params });
     const url = joinUrl(cfg.baseUrl, 'chat/completions');
     const controller = new AbortController();
     let timedOut = false;
@@ -305,19 +396,15 @@ export class LLMAdapter {
     }
   }
 
-  /** 连通性测试：发一条极短对话。未配置抛 MODEL_NOT_CONFIGURED；失败抛归一化错误。 */
-  async testConnection({ model } = {}) {
-    const cfg = this._requireConfigured();
-    const useModel = String(model || cfg.model);
+  /** 连通性测试：发一条极短对话。channel 可传入未保存通道（设置页测试草稿）。 */
+  async testConnection({ model, channel, override, taskId } = {}) {
+    const req = this._resolveRequest({ channel, model, override, taskId, thinking: 'auto' });
+    const cfg = this._requireResolved(req);
+    const useModel = req.cfg.model;
     const started = Date.now();
-    const res = await this.chat({
+    const res = await this._chatResolved(req, {
       messages: [{ role: 'user', content: '请只回复两个字符：OK' }],
-      model: useModel,
-      temperature: 0,
-      maxTokens: 16,
-      timeoutMs: 20000,
-      retries: 0,
-      label: '文本模型连通测试',
+      temperature: 0, maxTokens: 16, timeoutMs: 20000, retries: 0, label: '文本模型连通测试',
     });
     return {
       ok: true,
@@ -329,12 +416,14 @@ export class LLMAdapter {
     };
   }
 
-  /** 列出可用模型（GET /models）。 */
-  async listModels() {
-    const cfg = this._requireConfigured();
+  /** 列出可用模型（GET /models）。channel 可传入未保存通道/拉取模型列表草稿（草稿可暂无模型）。 */
+  async listModels({ channel } = {}) {
+    const req = this._resolveRequest(channel ? { channel } : {});
+    if (channel && !req.cfg.model) req.cfg.model = '__models__';
+    const cfg = this._requireResolved(req);
     const url = joinUrl(cfg.baseUrl, 'models');
-    const res = await fetchText(this.fetchImpl, url, { method: 'GET', headers: this._headers(cfg), timeoutMs: 15000, apiKey: cfg.apiKey, label: '文本模型' });
-    const data = parseUpstreamJson(res.text, { apiKey: cfg.apiKey, label: '文本模型' });
+    const res = await fetchText(this.fetchImpl, url, { method: 'GET', headers: this._headers(cfg), timeoutMs: 15000, apiKey: cfg.apiKey, label: '模型列表' });
+    const data = parseUpstreamJson(res.text, { apiKey: cfg.apiKey, label: '模型列表' });
     const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : null);
     if (!rawList) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型列表响应结构异常', { status: 502 });
     return {

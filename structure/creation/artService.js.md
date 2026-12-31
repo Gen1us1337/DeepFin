@@ -51,3 +51,12 @@ const out = await artService.generateImage(pid, { characterId, sceneDescription:
 const r = await artService.insertIntoChapter(pid, out.image.id, { chapterId });
 // r.chapter.content 末尾：![林晚·插画](img:img_xxx){width=medium}；r.version 为新版本
 ```
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `SENSITIVE_KEYS` 新增 `override`；`generateSceneDescription(projectId, {characterId,chapterId,hint,freeform,override}) -> {sceneDescription,model,...}`：`ensureConfigured('art.scene', override)`；`llm.chat({taskId:'art.scene', override, temperature:0.75,maxTokens:700,...,label:'场景描述'})`（原固定 thinking:false 移除）。
+- `generateImage(projectId, {... , override}) -> {image,libraryImage,character?,meta}`：先 `this.image.ensureConfigured({taskId:'image.generate', override})`（只把 `MODEL_NOT_CONFIGURED` 包装成 `IMAGE_MODEL_NOT_CONFIGURED`，能力/通道错误原样抛出）；`this.image.generate({..., taskId:'image.generate', override})`；记录与返回结构不变。
+- `_notConfiguredError()` 文案指向 设置 → 模型与思考；`details` 保留旧 `setting:'imageModel.apiKey'` 并附 `channelsSetting:'channels'`、`taskId`。
+### 依赖/数据流
+- 新增依赖 modelResolver（经 Image/LLM 适配器）、任务 id art.scene/image.generate；override 只影响本次出图/描述，不改 taskModels。
+

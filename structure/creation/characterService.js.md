@@ -50,3 +50,10 @@ const r = await characterService.generateImage(pid, cid, { prompt:'站在柜台�
 - import `readImageDimensions`（来自 `./projectImages.js`）：`generateImage` 与 `uploadImage` 构造人物 image 时解析并记录 `width/height`；`registerCharacterImage` 因而也写入宽高（旧接口生成的图片库记录不再为 null）。
 - `_appendImage(projectId, characterId, image, { skipLibrary = false } = {})`：新增 `skipLibrary`；为 `true` 时跳过 `imageLibrary.registerCharacterImage`，但仍写故事圣经（当前/历史形象图）并返回 `{ character, image, imageUrl, libraryImage:null }`。供 `ArtService.generateImage({asPortrait:true})` 在已自行登记丰富图库记录后复用人物更新逻辑（避免重复登记）。
 - 旧 `generateImage`/`uploadImage` 行为不变（保留兼容）；新前端人物图鉴改走 `POST /projects/:id/images/generate {asPortrait:true}`；上传本地图仍走 `POST .../characters/:cid/image/upload`（`source:'uploaded'` → 图库 `type:'uploaded'`、`source:'character-upload'`、宽高已解析）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `extractCharacters(projectId, {signal, override=null}) -> {characters,added,updated,suggestions,model}`：`ensureConfigured('characters.extract', override)`；`chatJson({taskId:'characters.extract', override, ...})`（移除 thinking:false）。
+- `generateImage(projectId, characterId, {prompt,size,seed,signal,override=null})`（旧人物形象图接口兼容）：`image.ensureConfigured({taskId:'image.generate', override})`，仅 MODEL_NOT_CONFIGURED 转 `IMAGE_MODEL_NOT_CONFIGURED`；`image.generate({..., taskId:'image.generate', override})`。
+- `_notConfiguredError()` 文案指向模型与思考；`details.setting='imageModel.apiKey'` + `channelsSetting:'channels'` + `taskId`。
+

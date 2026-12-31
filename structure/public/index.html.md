@@ -33,3 +33,9 @@
 - 禁止内联 `<script>`、内联事件属性（onclick 等）与 `style="..."`：全部用 `data-*` 事件委托 + `element.style`（如进度条宽度）设置。
 - 无外链字体/CDN/图片；图标来自 `icons.js`（从已审批原型抽取的内联 SVG symbols）。
 - 旧占位页 `public/app.js` 已删除（由 `public/js/*` 取代）。
+
+## v0.2.0 阶段 1 增补
+### 增补
+- `<body>` 首部新增 `<header class="titlebar" id="titlebar" aria-label="窗口标题栏"></header>`（浏览器默认 `display:none`；Electron 桌面壳由 `app.js` 填充品牌/三按钮）。其余结构（`#app/.sidebar/.main/#view/#overlayRoot/#toastRoot`）不变。
+- CSP 仍无内联脚本/样式；标题栏按钮 SVG 由可信本地 JS 模块生成。
+

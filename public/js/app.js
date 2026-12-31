@@ -5,7 +5,7 @@
  * - 全局错误边界、事件总线（books/works/plugins changed）、API Token 401 鉴权弹窗（保存后重试当前页面）；
  * - 不写任何 mock 数据：所有列表/详情都来自 /api/v1。
  */
-import { initTheme, applyTheme, currentTheme } from './theme.js';
+import { initTheme, applyTheme, currentTheme, currentThemePreference, toggleTheme, hydrateThemeFromServer } from './theme.js';
 import * as api from './api.js';
 import * as store from './store.js';
 import { startRouter, navigate, setPendingScroll, takePendingScroll, parseHash } from './router.js';
@@ -38,8 +38,53 @@ let routeToken = 0;
 let currentRoute = parseHash();
 let authModalOpen = false;
 
-// 主题尽量早应用（模块在 DOM 解析后执行；减少闪烁）
+// 主题尽量早应用（模块在 DOM 解析后执行；减少闪烁）；随后由服务端 settings.theme 校准
 initTheme();
+
+// ---------------------------------------------------------------------------
+// 桌面壳：无边框圆角窗口的自绘标题栏（仅 Electron 环境；浏览器中保持隐藏）
+// ---------------------------------------------------------------------------
+function initDesktopShell() {
+  const desk = window.deepfinDesktop;
+  if (!desk || !desk.isDesktop) return;
+  document.body.classList.add('desktop-shell');
+  const bar = document.getElementById('titlebar');
+  if (!bar) return;
+  const icMin = '<svg class="tb-ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" fill="none"/></svg>';
+  const icMax = '<svg class="tb-ic" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>';
+  const icRestore = '<svg class="tb-ic" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.8" y="3.4" width="6.8" height="6.8" rx="1" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M4 3.2V2.4c0-.6.4-1 1-1h4.2c.6 0 1 .4 1 1V7c0 .6-.4 1-1 1h-.8" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>';
+  const icClose = '<svg class="tb-ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 2.4l7.2 7.2M9.6 2.4L2.4 9.6" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" fill="none"/></svg>';
+  bar.innerHTML = `<div class="tb-brand">${icon('fish')}<span class="tb-title">知鱼 DeepFin</span></div>
+    <div class="titlebar-actions" role="group" aria-label="窗口控制">
+      <button type="button" class="tb-btn" data-win="minimize" aria-label="最小化" title="最小化">${icMin}</button>
+      <button type="button" class="tb-btn" data-win="maximize" aria-label="最大化" title="最大化">${icMax}</button>
+      <button type="button" class="tb-btn tb-close" data-win="close" aria-label="关闭" title="关闭">${icClose}</button>
+    </div>`;
+  const maxBtn = bar.querySelector('[data-win="maximize"]');
+  const setMaxState = (maximized) => {
+    const on = Boolean(maximized);
+    document.body.classList.toggle('is-maximized', on);
+    if (maxBtn) {
+      maxBtn.innerHTML = on ? icRestore : icMax;
+      const label = on ? '还原' : '最大化';
+      maxBtn.setAttribute('aria-label', label);
+      maxBtn.setAttribute('title', label);
+    }
+  };
+  bar.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-win]');
+    if (!btn) return;
+    const act = btn.dataset.win;
+    if (act === 'minimize') desk.minimize?.();
+    else if (act === 'maximize') desk.toggleMaximize?.();
+    else if (act === 'close') desk.close?.();
+  });
+  bar.addEventListener('dblclick', (ev) => {
+    if (!ev.target.closest('.titlebar-actions')) desk.toggleMaximize?.();
+  });
+  try { desk.onWindowState?.((state) => setMaxState(state && state.maximized)); } catch { /* ignore */ }
+  try { desk.onThemeState?.((state) => { if (state && state.theme) { /* 主进程已同步；首帧视觉由渲染层负责 */ } }); } catch { /* ignore */ }
+}
 
 function sectionOf(route) {
   if (route.name === 'book') return 'library';
@@ -106,7 +151,7 @@ async function renderSidebar() {
     } else {
       side = `<div class="side-title"><span>设置分区</span><span class="count">本机</span></div>
         <div class="side-list">
-          <button type="button" class="side-item side-static" data-side-action="scroll-to" data-target="sec-api">${icon('sliders')}<span class="si-name">模型 API</span></button>
+          <button type="button" class="side-item side-static" data-side-action="scroll-to" data-target="sec-api">${icon('sliders')}<span class="si-name">模型与思考</span></button>
           <button type="button" class="side-item side-static" data-side-action="scroll-to" data-target="sec-people">${icon('users')}<span class="si-name">人设与口吻</span></button>
           <button type="button" class="side-item side-static" data-side-action="scroll-to" data-target="sec-look">${icon('sun')}<span class="si-name">外观与更新</span></button>
           <button type="button" class="side-item side-static" data-side-action="scroll-to" data-target="sec-connect">${icon('link')}<span class="si-name">应用间通信</span></button>
@@ -228,7 +273,13 @@ document.addEventListener('click', (ev) => {
   const sideBtn = ev.target.closest('[data-side-action]');
   if (sideBtn) {
     const action = sideBtn.dataset.sideAction;
-    if (action === 'theme') { applyTheme(sideBtn.dataset.value, { persist: true }); syncThemeButtons(); return; }
+    if (action === 'theme') {
+      // 跟随系统时，侧栏快捷切换按当前实际外观切到另一个（变为显式亮/暗）；否则按所点按钮设置
+      if (currentThemePreference() === 'system') toggleTheme();
+      else applyTheme(sideBtn.dataset.value, { persist: true, syncServer: true });
+      syncThemeButtons();
+      return;
+    }
     if (action === 'open-import') { openImportModal(); return; }
     if (action === 'open-work') { openWorkModal(); return; }
     if (action === 'scroll-to') {
@@ -270,9 +321,14 @@ document.addEventListener('deepfin:theme', () => { syncThemeButtons(); });
   document.addEventListener('shell:refresh', () => { renderSidebar().catch(() => {}); });
 })();
 
-// 启动路由
-if (!window.location.hash) {
-  try { window.history.replaceState(null, '', '#/library'); } catch { window.location.hash = '#/library'; }
-}
-startRouter((route) => { renderCurrent({ scrollTop: true }); });
-renderCurrent({ scrollTop: true });
+// 启动：先装桌面标题栏、从服务端校准主题，再进入路由（避免首屏主题与设置不一致）
+initDesktopShell();
+(async () => {
+  try { await hydrateThemeFromServer(); } catch { /* ignore */ }
+  syncThemeButtons();
+  if (!window.location.hash) {
+    try { window.history.replaceState(null, '', '#/library'); } catch { window.location.hash = '#/library'; }
+  }
+  startRouter((route) => { renderCurrent({ scrollTop: true }); });
+  renderCurrent({ scrollTop: true });
+})();

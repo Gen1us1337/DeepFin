@@ -10,6 +10,13 @@
 
 **当前版本：v0.1.0（里程碑 6 · 发布准备已完成）** — 导入分析 → 口味画像 → 对话式创作 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB 的完整本地工作流；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，发布说明与校验值见 [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md)。
 
+> **v0.2.0 进行中（阶段 1，2026-12-31；package.json 已升到 0.2.0，尚未重新打包 exe）**：
+> - 设置页「模型与思考」重构：多提供商通道（DeepSeek 官方 / 硅基流动 / OpenRouter / OpenAI / 自定义；模型能力标签自动识别 + 手动改；测试连接、拉取模型勾选、Key 掩码/`__KEEP__`/清除）、15 个任务按能力分配模型（含预留 `keywords.suggest`）、思考强度滑块（Auto + Off/Low/High/Max + ↺，DeepSeek 官方参数经 10 次极小请求实测：`auto` 不传、`off→reasoning_effort:none`、`low/high/max` 同值；其他通道尽力映射/不支持自动忽略）。
+> - 临时切换（override，不落盘）：创作台输入框旁「本次模型」、画图工坊/人物生图前「本次画图模型」、单书分析选项「本次抽取/总评模型与思考档」；`POST /channels/test`、`POST /channels/fetch-models`、`GET /model-catalog` 新接口；旧 `textModel/imageModel/embedding` 配置首次加载自动迁移成通道（不丢 Key、不重复）；错误码 `MODEL_CAPABILITY_MISMATCH` 等。
+> - 主题自动保存 + 跟随系统：`settings.theme` 为权威（`light/dark/system`），外观三卡片即点即存（无保存按钮），localStorage 仅首帧缓存；系统外观变化实时跟随；Electron 标题栏/窗口颜色随主题。
+> - Electron 无边框圆角窗口：透明窗口 + 根容器圆角 + 自绘标题栏（小鱼图标、「知鱼 DeepFin」、拖拽区、最小化/最大化↔还原/关闭；双击标题栏切换；最大化去圆角）；本机 Windows Server 2019 开发模式 Electron 实测通过（`tests/ui/desktop-dev.mjs` 7/7，截图 `desktop-window-*`），**本轮未重新打包 exe**，`dist/` 仍为 v0.1.0 构建；最终阶段统一打包并复测。
+> - 详细说明：[docs/MODELS.md](docs/MODELS.md)、[docs/API.md §16](docs/API.md)、[docs/FRONTEND.md §11](docs/FRONTEND.md)、[docs/DESKTOP.md §11](docs/DESKTOP.md)、[docs/DEVELOPMENT.md §17](docs/DEVELOPMENT.md)。
+
 **v0.1.0 核心能力一览**（详细见下方「功能特性」）：
 - 参考书库（TXT / EPUB 原生解析，PDF/DOCX 走插件占位）→ 单书口味分析（01/02）→ 「我的口味」全局画像（03）+ 例句库（向量/本地关键词/混合检索）。
 - 对话式创作台（`#/work/<id>`）：大纲生成/编辑/确认、对话写章与改写、章节在线编辑与选段插图、版本对比/恢复、一致性自检与按建议修、故事圣经、人物图鉴、全自动连写、单章/全书导出 TXT、MD、MD-ZIP、EPUB 3。
@@ -30,8 +37,14 @@
 ![对话式创作台 · 对话（亮色）](docs/screenshots/light-studio-chat.png)
 ![章节在线编辑 · 插图（亮色）](docs/screenshots/light-studio-edit.png)
 ![桌面 exe 实测：进入画图工坊](docs/screenshots/desktop-exe-art.png)
+![v0.2.0 设置 · 模型与思考（亮色）](docs/screenshots/light-settings.png)
+![v0.2.0 设置 · 任务分配与思考滑条（暗色）](docs/screenshots/dark-settings.png)
+![v0.2.0 单书本次分析选项（亮色）](docs/screenshots/light-book-analysis-override.png)
+![v0.2.0 创作台本次模型（亮色）](docs/screenshots/light-studio-override.png)
+![v0.2.0 桌面圆角窗口 + 自绘标题栏（亮色，开发模式 Electron）](docs/screenshots/desktop-window-light-library.png)
+![v0.2.0 桌面圆角窗口 · 设置页（暗色，开发模式 Electron）](docs/screenshots/desktop-window-dark-settings.png)
 
-`docs/screenshots/` 共 37 张：亮/暗各 6 页基础截图（书库、口味报告、我的口味、我的作品、设置、插件市场）+ 新建作品弹窗 + 创作台 5 视角（对话、阅读含插图、编辑含插图、人物详情、导出菜单）+ 画图工坊 4 视角（主页、图库、图片详情、插入弹窗），合计亮/暗 33 张 + 新建后创作台空态 1 张 + 桌面 exe 实测 4 张（书库、设置、创作台、画图工坊）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）**；真实模型生图见 `tests/smoke/last-art-image.png`（gitignore，不入库）。自测数据不含真实密钥或用户数据。
+`docs/screenshots/` 共 47 张：亮/暗各 6 页基础截图（书库、口味报告/单书页、我的口味、我的作品、设置、插件市场）+ 新建作品弹窗 + 单书本次分析选项 + 创作台 6 视角（对话、本次模型、阅读含插图、编辑含插图、人物详情、导出菜单）+ 画图工坊 4 视角（主页、图库、图片详情、插入弹窗），合计亮/暗 36 张 + 新建后创作台空态 1 张 = 37 张浏览器截图；另 4 张桌面 exe（v0.1.0 构建实测：书库、设置、创作台、画图工坊）与 6 张 v0.2.0 开发模式 Electron 窗口截图（`desktop-window-{light,dark}-{library,studio,settings}.png`，含自绘标题栏与透明圆角，窗口 1440×860 透明角 alpha=0）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；真实模型生图见 `tests/smoke/last-art-image.png`（gitignore，不入库）。自测数据不含真实密钥或用户数据。
 
 ---
 
@@ -273,9 +286,10 @@ exe 未做代码签名，SmartScreen 选择「更多信息 → 仍要运行」�
 ## 开发与测试
 
 ```powershell
-npm.cmd test               # 自动化测试（node:test，91 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
+npm.cmd test               # 自动化测试（node:test，96 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
 npm.cmd run smoke:ui       # 正式前端浏览器 E2E（无头 Edge + CDP；33 步；截图到 docs/screenshots/；约 2 分钟）
-npm.cmd run smoke:desktop  # 打包后 .exe 真实启动自测（启动器→便携版→Electron 窗口；8 步；约 40~90s）
+node tests/ui/desktop-dev.mjs # v0.2.0 开发模式 Electron 窗口自测（圆角/自绘标题栏/主题持久化；7 步；约 30s；不需打包 exe）
+npm.cmd run smoke:desktop  # 打包后 .exe 真实启动自测（启动器→便携版→Electron 窗口；8 步；v0.2.0 最终阶段需重跑/适配）
 npm.cmd run smoke:release  # 发布前组合真实链路冒烟（真实分析/大纲/写章/画面描述 + 1 张真实生图 + 导出；会花钱，非必要不跑）
 npm.cmd run smoke:art      # 画图工坊真实冒烟（deepseek-flash 1 次画面情节描述 + 1 张真实生图；会花钱）
 npm.cmd run smoke:real     # 真实 API 小成本冒烟（口味分析 DeepSeek 01→02→03 + bge-m3；【里程碑 1/2 使用，发布前未重跑】）
@@ -285,8 +299,9 @@ npm.cmd run build:win      # 重新打包 Windows 桌面版（图标 → 安装�
 npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 data/）
 ```
 
-- **`npm test`（发布前 91 个用例，全部通过，约 50s）**：里程碑 1（55）+ 里程碑 2（24）+ 里程碑 3 `frontend-api.test.mjs`（4）+ 里程碑 4 `studio.test.mjs`（4）+ 里程碑 5 `art.test.mjs`（4：画风预设与默认画风；画面情节描述人物/自由创作/未配置与校验；出图人物/自由创作/用户画风词优先/默认画风/宽高解析/`asPortrait` 人物联动/错误路径；图库编辑·插入章节生成版本·删除·跨作品校验·JPEG/PNG 宽高解析；M6 追加旧图片 `width/height=null` 读取懒回填并写回索引、缺失文件保持 null）。全部使用 `tests/.tmp/` 临时目录与本机 mock 上游，不调用真实外网/模型。`tests/projects-api.test.mjs` 一处适配 mock 生图改为 256×256 可见图。
-- **`smoke:ui`（发布前 33/33 通过，约 2 分钟，33 张截图）**：真实后端 + 本机 mock 模型上游 + 无头 Edge（CDP）。覆盖 M3 全部页面流程、M4 创作台全流程（大纲生成/确认、对话写章/改写、编辑章节上传与图库插图、版本对比恢复、一致性自检与修订、润色、人物详情/生图/上传、大纲编辑、圣经更新、全自动连写暂停/继续/取消/完成、导出 TXT/MD/MD-ZIP/EPUB、含图 EPUB 导入与书页插图），以及 M5 画图工坊 4 步（侧栏入口/人物或自由创作/生成并修改情节描述/二次元预设+用户画风词/出图；改图注/描述、重画、复制、下载、详情、删除；自由创作方图、默认画风设置/清除、图库筛选、上传本地图；插入章节文末、人物图鉴新流程）。运行期 JS 异常 0、console.error 0、CSP 违规 0；结果写 `tests/smoke/last-ui-result.json`（gitignore）。
+- **`npm test`（v0.2.0 阶段 1：96 个用例，全部通过，约 40~60s）**：v0.1.0 的 91 个（里程碑 1–6，含 `art.test.mjs` 4 个）+ v0.2.0 新增 `tests/model-channels.test.mjs` **5 个**（旧设置→通道迁移；通道 CRUD/Key 语义/任务能力强校验/主题；LLM 任务路由/思考映射/override/参数剥离；Image/Embedding 路由与备用；model-catalog、/channels/test、/channels/fetch-models、主题读写）。全部使用 `tests/.tmp/` 临时目录与本机 mock 上游，不调用真实外网/模型。`tests/api.test.mjs` 与 `tests/projects-api.test.mjs` 中版本断言更新为 0.2.0（更新检查 mock 版本改 0.3.0）。
+- **`smoke:ui`（v0.2.0 阶段 1：33/33 通过，约 2 分钟，37 张浏览器截图）**：真实后端 + 本机 mock 模型上游 + 无头 Edge（CDP）。既有 M3–M5 全流程继续覆盖；设置段改为新「模型与思考」UI（3 通道/15 任务/4 组/13 思考滑条、三类能力连接测试、新增通道拉取模型勾选/草稿测试/保存/删除、任务分配自动保存与恢复默认、能力不匹配 400、外观三卡片自动保存 + 跟随系统）；新增 override 请求断言：创作台本次模型（`deepseek-v4-pro/high`）、画图工坊与人物生图本次模型（`image-fallback`）、单书本次分析（map `deepseek-v4-pro/high`、reduce `deepseek-flash/low`），并断言不写入 `taskModels`。运行期 JS 异常 0、console.error 0、CSP 违规 0；结果写 `tests/smoke/last-ui-result.json`（gitignore）。
+- **`desktop-dev`（v0.2.0 阶段 1：7/7 通过，约 30s，6 张窗口截图）**：开发模式 Electron（本机需 `--no-sandbox --disable-gpu`）：透明无边框圆角窗口、自绘标题栏三按钮/双击最大化、最大化去圆角/还原恢复、亮暗 6 张窗口截图（`desktop-window-{light,dark}-{library,studio,settings}.png`，透明角 alpha=0）、自绘关闭退出释放端口、清空 localStorage+换端口重启从服务端恢复暗色主题。结果 `tests/smoke/last-desktop-dev-result.json`（gitignore）。本轮未重新打包 exe，故 `smoke:desktop` 仍为 v0.1.0 构建旧结果（8/8），最终阶段需重跑。
 - **`smoke:desktop`（发布前 8/8 通过，见 [docs/DESKTOP.md §10](docs/DESKTOP.md)）**：最终 exe `dist\知鱼 DeepFin.exe` → 便携版 → Electron 窗口（CDP）：标题/品牌/侧栏、preload 只读且未暴露 `require/process`、`packaged=true`、数据目录 `dist\data`、真实导入 TXT 落盘、设置页读取且密钥不回显、桌面窗口内载入示例数据→新建作品→进入对话式创作台、进入画图工坊（侧栏 6 项、15 个预设、人物空态、自由创作输入、无画图模型时引导去设置且按钮禁用）、关闭后进程退出与端口释放。截图 `desktop-exe-{library,settings,studio,art}.png`（4 张）；结果 `tests/smoke/last-desktop-result.json`（gitignore）。
 - **`smoke:release`（发布前组合真实链路，12/12 步通过，82.9s，exit 0）**：`tests/smoke/real-release.mjs` 用真实 `.env.local` 与临时数据目录走通：导入示例书 TXT（3 章/1104 字）→ 单书口味分析（01→02 + 自动 03 全局，45 条引文通过校验）→ 我的口味（全局画像来源书含本书）→ 新建原创参照作品（2 章×700 字，口味档案 global+本书）→ 生成大纲（2 章/5 人物/5 伏笔）→ 确认 → 写第 1 章（《七点一刻》1194 字）→ 画图工坊真实生成 1 次画面情节描述（205 字）→ 真实生图 1 张（Z-Image-Turbo，1024×1536 PNG 1,637,694 字节，约 9.8s，`asPortrait` 作为人物形象图）→ 插入第 1 章文末（新版本、字数不变）→ 导出单章 TXT（`第001章-七点一刻.txt`，含 `[插图：雾港回望·发布冒烟]`）/ 全书 TXT / EPUB（1,646,118 字节、8 条目、首条 mimetype 未压缩、1 章 XHTML 含 figure+figcaption、1 张图）→ 核对作品统计/人物形象图/图片库/版本。**上游 fetch 计数：LLM=6**（分析 map+reduce+自动全局 3、大纲 1、第 1 章 1、画面情节描述 1）、**Embedding=2**（例句批量向量 + 查询向量；BAAI/bge-m3 免费）、**Image=2**（1 次生成 + 1 次返回 URL 的图片下载，**实际仅 1 张图**，无重试/无备用）。费用估算约 **¥0.2–0.4**。结果 `tests/smoke/last-release-result.json`（gitignore），真实图 `tests/smoke/last-release-image.png`（gitignore），导出副本 `tests/.tmp/release-export.epub`（sha256 `89a7d12a589a6bfd3856e51b0f5f43f3e0cc012f687e90b737b592abc4739e06`）。
 - **`smoke:art`（M6 修复脚本后重跑，4/4 步通过，22.4s，exit 0）**：deepseek-flash 1 次（1802ms、191 字）+ Z-Image-Turbo 1 张（1024×1536 PNG 1,712,339 字节 = 1672.2KB、约 19.2s；Image fetch=2 = 1 生成 + 1 下载；无备用/无重试）；`tests/smoke/last-art-result.json` 现已包含完整 `image` 块，`tests/smoke/last-art-image.png` 更新（均 gitignore）。M5 时真实消耗另计 3 次文本 + 3 张图（约 ¥0.3，脚本断言错误导致重跑，详见 [structure/tests/smoke-real-art.md](structure/tests/smoke-real-art.md)）。
@@ -295,7 +310,7 @@ npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 d
 - **EPUBCheck 独立校验（通过）**：用 EPUBCheck 5.4.0（Java 27；从 Maven Central 取 `epubcheck-5.4.0.jar` 及依赖，GitHub Release zip 下载超时）校验上述真实链路导出的 EPUB：`Validating using EPUB version 3.3 rules. / No errors or warnings detected. / Messages: 0 fatals / 0 errors / 0 warnings / 0 infos`，exit 0（输出 `tests/.tmp/epubcheck-out.txt`，gitignore）。仅代表该导出样本；EPUB 打包器仍为自实现，见「已知限制」。
 - 历史真实冒烟：里程碑 2 `smoke:creative` 13/13 步通过、116.4s（DeepSeek 7 次 + 1 张 Z-Image-Turbo，详见 `docs/ARCHITECTURE.md §16.10`）；里程碑 1 `smoke:real` 记录见 `docs/ARCHITECTURE.md`。
 - 测试辅助会关闭 `fsync`（仅测试环境；仍用临时文件 + 原子 rename），避免慢磁盘拖慢测试。mock 画图返回 `build/icon.png`（256×256 可见图）以便 UI 自测与截图可见。
-- 开发规范（**每次新建/修改代码或重要文件必须同步更新 `structure/` 下对应 `.md` 与根目录 `structures.md`**、密钥/数据不入库、提示词/设计要求、结构文档写法、提交检查清单等）见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。`structure/` 共 129 份逐文件文档，`structures.md` 为总索引。
+- 开发规范（**每次新建/修改代码或重要文件必须同步更新 `structure/` 下对应 `.md` 与根目录 `structures.md`**、密钥/数据不入库、提示词/设计要求、结构文档写法、提交检查清单等）见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。`structure/` 共 133 份逐文件文档，`structures.md` 为总索引（v0.2.0 阶段 1 新增 4 份、追加 35 份既有文档；旧 `S` 号的份数描述为当时里程碑历史记录）。
 
 ---
 

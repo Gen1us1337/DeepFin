@@ -36,13 +36,13 @@ export function registerCreationRoutes(router, services) {
     await services.projectStore.getProject(params.id);
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (key !== 'chapterId') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['chapterId', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     if (body.chapterId !== undefined && typeof body.chapterId !== 'string') {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'chapterId 必须是字符串', { status: 400, details: { field: 'chapterId' } });
     }
     assertNoActiveTask(services, params.id);
-    const result = await services.bibleService.updateFromChapter(params.id, { chapterId: body.chapterId, source: 'manual_update' });
+    const result = await services.bibleService.updateFromChapter(params.id, { chapterId: body.chapterId, source: 'manual_update', override: body.override || null });
     sendOk(res, result);
   });
 
@@ -56,10 +56,10 @@ export function registerCreationRoutes(router, services) {
     await services.projectStore.getProject(params.id);
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (key !== 'override') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     assertNoActiveTask(services, params.id);
-    const result = await services.characterService.extractCharacters(params.id);
+    const result = await services.characterService.extractCharacters(params.id, { override: body.override || null });
     sendOk(res, result);
   });
 
@@ -72,7 +72,7 @@ export function registerCreationRoutes(router, services) {
     await services.projectStore.getProject(params.id);
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (!['prompt', 'size', 'seed'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['prompt', 'size', 'seed', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     if (body.prompt !== undefined && (typeof body.prompt !== 'string' || body.prompt.length > 500)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'prompt 必须是不超过 500 字的字符串', { status: 400, details: { field: 'prompt' } });
@@ -83,7 +83,7 @@ export function registerCreationRoutes(router, services) {
     if (body.seed !== undefined && !Number.isInteger(body.seed)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'seed 必须是整数', { status: 400, details: { field: 'seed' } });
     }
-    const result = await services.characterService.generateImage(params.id, params.cid, { prompt: body.prompt, size: body.size, seed: body.seed });
+    const result = await services.characterService.generateImage(params.id, params.cid, { prompt: body.prompt, size: body.size, seed: body.seed, override: body.override || null });
     sendOk(res, result);
   });
 

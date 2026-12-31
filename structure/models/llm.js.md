@@ -56,3 +56,16 @@ const t = await llm.testConnection(); // { ok:true, model:'deepseek-flash', repl
 - 兼容回退：若上游对 `thinking` 参数返回 400（错误信息含 thinking），`chat()` 自动去掉该参数重试一次（日志 warn）；同时若带 `response_format` 的被 400 拒绝（response_format/json_object），保留 M1 的去掉 `response_format` 重试逻辑（重试时仍带原 thinking 选择）。
 - `chatJson()` 通过 `...opts` 透传 `thinking`；流式 `chatStream` 未改动（不使用 thinking 参数）。
 - 测试：`tests/models.test.mjs` 既有用例不受影响（未传 thinking）；`tests/creation.test.mjs` / `tests/projects-api.test.mjs` 的 mock 忽略请求体额外字段，全绿；真实冒烟见 `structures.md` 与 `tests/smoke/real-creative.mjs`。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0 重构）
+- 新增导入 `resolveTaskModel`、`thinkingRequestParams/THINKING_BODY_KEYS/THINKING_LEVELS`；导出 `normalizeThinkingValue(v) -> 'auto'|'off'|'low'|'high'|'max'`（false→off、true→auto、字符串透传）。
+- `_resolveRequest({taskId, override, model, thinking, channel}) -> {cfg, thinking, taskId, source, channelId}`：显式草稿 channel（设置页测试）→ 用 channel cfg；否则按 `taskId || 'chapter.write'` 调 `resolveTaskModel(settings, task, override)`（无 taskId 且传 model 时作为 override.model）；thinking 参数可覆盖。
+- `_requireResolved(req)` 校验 baseUrl/apiKey/model；`isConfigured(taskId='chapter.write', override=null)`；`ensureConfigured(taskId='chapter.write', override=null) -> cfg`。
+- `_buildBody(messages, {model,temperature,maxTokens,responseFormat,stream,thinkingParams})` 使用 `thinkingRequestParams(provider, level)` 合并参数（auto 不传）；`_chatOnce(cfg, {..., thinkingParams, model})`。
+- `_chatResolved(req, opts)`：`withRetry` + 参数回退循环（最多 3 轮）：response_format 被拒 → 去 format 重试；思考参数被 400/422 拒绝且错误文本匹配 reasoning/thinking/enable_thinking/unknown/unsupported → 剥掉全部思考参数再试一次并 warn（`_looksLikeUnknownThinkingParam`）。
+- `chat(opts)` 新增/保留参数 `taskId`、`override`、`thinking`（兼容 false/字符串）并返回新增 `taskId/channelId/thinking/reasoningContent`；`chatJson` 透传同样字段；`chatStream/_streamOnce` 同样按 taskId/override 解析并带思考参数（无参数回退重试）。
+- `testConnection({model, channel, override, taskId})` / `listModels({channel})` 支持草稿通道（listModels 草稿无模型时用占位模型名，仅 GET /models）；其余错误码/解析/流式逻辑不变。
+### 兼容/限制
+- 无 taskId 的旧调用按 chapter.write 任务解析（旧测试 env 迁移后仍指向原模型/Key）；旧的直接字段 `_cfg()` 仅诊断/兼容保留；DeepSeek 官方映射见 docs/MODELS.md §3。
+

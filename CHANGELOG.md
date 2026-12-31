@@ -2,6 +2,37 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.2.0] — 进行中（阶段 1，2026-12-31；未重新打包 exe）
+
+### 新增
+- **提供商通道（channels）**：多 OpenAI 兼容通道（DeepSeek 官方 / 硅基流动 / OpenRouter / OpenAI / 自定义）；模型清单支持 `text/image/embedding` 能力标签（按常见名称自动识别 + 手动修改）；通道 Key 沿用只写不读/掩码/`__KEEP__`/清除语义；旧 `textModel/imageModel/embedding`（含 `.env.local`）首次加载自动迁移为通道（同 baseUrl+Key 的画图/embedding 合并、不丢配置、不重复），旧字段保留兼容。
+- **按任务分配（taskModels）**：15 个任务（`taste.map/reduce/global`、预留 `keywords.suggest`、`outline`、`chapter.write/revise`、`chat.reply`、`consistency`、`bible.update`、`characters.extract`、`art.scene`、`persona.wrap`、`image.generate`、`embedding`），默认全部自动（按能力选首个可用通道/模型 + 思考 Auto）；保存/调用强校验能力（`MODEL_CAPABILITY_MISMATCH`、`MODEL_CHANNEL_NOT_FOUND`、`MODEL_NOT_FOUND`）；`image.generate` 可配备用生图模型。
+- **思考强度**：`auto/off/low/high/max`；DeepSeek 官方实测映射 `auto` 不传、`off→reasoning_effort:"none"`、`low/high/max` 同值；OpenAI/custom `reasoning_effort`、OpenRouter `reasoning.effort`/`enabled:false`、SiliconFlow `enable_thinking`；上游不支持时自动剥离重试一次；旧 `thinking:false` 等价 off。
+- **本次临时切换（override，不落盘）**：创作台输入框旁「本次模型」+ 思考滑块 + 默认复位；画图工坊「本次画图模型」；人物详情「本次生图模型」；单书页「本次分析选项」（抽取/总评模型与思考档）；也可通过 API `override` 传入。发送后/开始分析后恢复默认，不改默认 `taskModels`。
+- **新接口**：`GET /api/v1/model-catalog`、`POST /api/v1/channels/test`（草稿/已保存通道逐能力测试；画图只列模型不生成图片）、`POST /api/v1/channels/fetch-models`（返回模型及推断能力）。
+- **主题自动保存 + 跟随系统**：`settings.theme` 支持 `light/dark/system` 并作为权威来源；设置页外观三卡片（亮色/暗色/跟随系统）即点即存（无保存按钮），localStorage 仅首帧防闪缓存；`system` 用 `prefers-color-scheme` 实时跟随；侧栏快捷切换按实际外观在亮/暗间切换；启动/换端口/localStorage 丢失重启后从服务端恢复。
+- **Electron 无边框圆角窗口 + 自绘标题栏**：`frame:false + transparent`、根容器 12px 圆角、标题栏品牌/拖拽区/最小化/最大化↔还原/关闭按钮（aria-label、悬停态、随主题）；双击标题栏切换最大化；最大化去圆角；`nativeTheme` 与自绘标题栏随主题；最小 preload 新增窗口控制/状态订阅/主题通知 IPC；单实例、端口避让、退出释放端口、外链系统浏览器保持。
+- **设置页收纳**：模型与思考（通道卡片 + 可折叠任务分组 + 思考滑块 + 分组恢复默认 + 高级选项折叠保留旧直连表单/检索方式）；人设口吻、外观、自动更新、应用间通信、关于保留。
+
+### 变更
+- `LLMAdapter`/`EmbeddingAdapter`/`ImageAdapter` 改为统一按任务解析（`taskId` + `override`），所有调用点（analyzer/globalTaste/outline/chapter/chat/consistency/bible/characters/persona/art/exampleSearch）改用任务 id；移除 M2 的硬编码 `thinking:false`，默认由任务分配决定（默认 Auto）。
+- `package.json` 版本 0.2.0；健康检查与更新检查 User-Agent 随版本变为 0.2.0。
+
+### 修复
+- 修复「主题设置没自动保存」：改为以服务端 `settings.theme` 为准，任意主题切换立即 `PUT /settings {theme}`。
+- 旧图片宽高懒回填（v0.1.0 尾项）保持。
+
+### 测试与验证（2026-12-31，未重新打包 exe）
+- `npm test`：**96/96**（原 91 + 新增 `tests/model-channels.test.mjs` 5 个）。
+- `node tests/ui/real-ui.mjs`：**33/33**（真实后端 + mock 上游 + 无头 Edge；截图更新到 37 张浏览器）。
+- `node tests/ui/desktop-dev.mjs`（新增）：**7/7**（最终一轮 29.9s；开发模式 Electron；圆角/标题栏/最大化还原/主题持久化/6 张窗口截图）；本机需 CLI `--no-sandbox --disable-gpu`。
+- 官方 DeepSeek 思考强度探测：10 次极小请求（含 2 次 422 枚举探测），结论与表格见 `docs/MODELS.md §3`。
+- 未做：重新打包 exe、打包版 desktop-smoke、真实业务调用冒烟（本轮仅探测请求）、关键词检索/逐章分析（后续阶段）。
+
+### 已知限制
+- 仅 OpenAI 兼容协议；非 DeepSeek 通道思考强度为尽力映射，不支持时忽略；模型 `thinking` 布尔仅元数据；拉取模型依赖上游 `GET /models`；设置页测试连接中的文本项会发一条极短对话。
+- 本轮 exe 仍为 v0.1.0 构建，不含 v0.2.0 功能；开发模式实测不等同于最终打包验收。
+
 ## [0.1.0] — 2026-12-27
 
 首个公开准备版本（里程碑 1–6 收尾）。本地优先的 AI 小说创作工作台，Windows 桌面应用 + 本地 Web 开发模式；数据仅存本机 `127.0.0.1`，无遥测、无登录；许可证 PolyForm Noncommercial 1.0.0（非商业）。

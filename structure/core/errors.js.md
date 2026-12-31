@@ -45,3 +45,8 @@ new AppError(ErrorCodes.VALIDATION_ERROR, '设置项无效', { status: 400, deta
 
 ## 里程碑 4 增补
 - 新增错误码：`IMAGE_NOT_FOUND`（图片库/人物引用找不到图片）、`ASSET_NOT_FOUND`（原书插图资源不存在）。`ERROR_CODES` 等导出随新增枚举更新；HTTP 状态均 404。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `ErrorCodes` 新增：`MODEL_TASK_NOT_FOUND`、`MODEL_CHANNEL_NOT_FOUND`、`MODEL_NOT_FOUND`、`MODEL_CAPABILITY_MISMATCH`（均为 400；通道测试指定不存在 channelId 时用 404）。`toErrorResponse`/`AppError` 语义不变。
+

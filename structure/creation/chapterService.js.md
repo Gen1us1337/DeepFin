@@ -46,3 +46,15 @@ const r = await chapterService.generate({ projectId: pid, chapterId: cid, action
 - **saveManual**：保存前 `explodeInlineImageMarkers`（行内标记提升到段后）→ `_sanitizeContent`；清理后空内容 400 `VALIDATION_ERROR`；`status='pending'` 时用 `hasRenderableContent` 判断；字数纯文本；返回新版本（含 `imageCount`）。
 - **listVersions / restoreVersion**：preview 用纯文本并新增 `imageCount`；恢复前清理，空/无可渲染内容 400；恢复生成新版本（`action:'restore'`）。
 - 测试：`tests/studio.test.mjs`、`tests/creation.test.mjs`、`tests/projects-api.test.mjs`。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `_chatText(messages, {maxTokens,temperature,signal,label,taskId,override=null}) -> Promise<chat 结果>`：`llm.chat({messages,taskId,override,temperature,maxTokens,timeoutMs:240000,retries:1,signal,label})`。
+- `_generateText({..., override=null})` 使用 `taskId:'chapter.write'`；`_editText({..., override=null})` 使用 `taskId:'chapter.revise'`。
+- `generate({projectId,chapterId,instructions='',action='generate',internal=false,signal,override=null})`：预检 `llm.ensureConfigured(action==='generate'?'chapter.write':'chapter.revise', override)`；override 透传到 `_generateText/_editText`；其余版本/保存/导出逻辑不变。
+- 手动保存/导出/恢复不调用模型，不涉及任务路由。
+### 示例
+```js
+await chapterService.generate({ projectId, chapterId, action:'rewrite', instructions:'更克制', override:{ channelId:'ch_alt', model:'alt-text', thinking:'low' } });
+```
+

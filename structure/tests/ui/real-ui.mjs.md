@@ -83,3 +83,17 @@ $ node tests/ui/real-ui.mjs
   4. 「插入到章节文末（生成版本、正文含图片标记）→ 人物图鉴快捷生成走新流程」：取最新自由创作图与最后一个有正文的章节；点结果卡 `open-insert` → `.modal-art-insert` 含「插入位置/本章文末/目标章节」→ `fill('#artInsertChapter', 章节 id)` → `[data-insert-action="confirm"]` → 弹窗关闭；API 章节 `content.endsWith('![自由创作·插画](img:<id>){width=medium}')`、`wordCount` 不变、版本数 +1；`go(#/work/uiProjectId)` → 切右栏人物 tab → 点第一人物 `.char-card` → 断言 `.modal-character` 含画面情节描述/画风预设/画风提示词/生成画面情节描述 且 `#charStylePreset option`≥15；填 `#charPrompt` → `[data-char-action="gen-scene"]` → `#charScene` 生成（`sceneCalls+1`）→ 追加「——侧脸特写。」；`fill('#charStylePreset','anime-guofeng')`、`fill('#charStylePrompt','青蓝调，柔光，工笔细节')` → `generate` → 等按钮恢复；断言 `imageCalls+1`、图库 +1 且最新图 `source=character/characterId/styleName=国风二次元/stylePrompt 含青蓝调/caption 含形象图/sceneDescription 含侧脸特写`；人物详情 `image.fileName=新图 file` 且 `image.libraryId=新图 id`；弹窗 `.char-portrait` 与人物卡 `img.char-avatar` 出现。
 - 截图步骤：每个主题在创作台 5 视角之后 `go('/art', '.art-page .art-setup')`，等 `.art-char`≥2、`.art-card`≥2、`.style-chip`=15 且 toast 清空 → 截图 `{theme}-art-main.png`；把 `#main` 滚到 `#artGallery.offsetTop-12` 并确认卡片图加载完 → `shot(..., {keepScroll:true})` 截 `{theme}-art-gallery.png`；点首张 `.art-card` → 等 `.modal-art-detail` 大图加载 → 截 `{theme}-art-detail.png`；点 `[data-art-detail="insert"]` → 等 `.modal-art-insert #artInsertChapter` → 截 `{theme}-art-insert.png` → 取消关闭。
 - `shot(name, { keepScroll=false } = {})` 新增 `keepScroll`（为 true 时不重置 `#main`/窗口滚动，用于图库截图）；其余旧行为不变；步骤总数/截图总数在返回摘要与结果 JSON 中更新。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0 更新，2026-12-31）
+- 设置段替换为新 UI 测试（仍 33 步）：
+  - 模型与思考分区：3 通道卡片（公开 Key 仅掩码、无明文）、15 任务行/4 组/13 文本思考滑条（每滑条 4 档位点 + Auto）、编辑通道弹窗 Key 空/密码框/已配置占位。
+  - 通道：对现有通道逐个「测试连接」（文本/生图/向量均成功）；新增通道（provider=custom、mock 地址、Key、拉取模型、勾选 image-main 加入、自动 image 能力、草稿测试连接、保存、公开无明文、删除确认）。
+  - 任务分配：能力不匹配直接 API 返回 400 MODEL_CAPABILITY_MISMATCH；滑条设 consistency=high → 自动保存（仅改思考、不改模型）→ ↺ 回 Auto；outline 模型下拉指定 → 保存；writing 分组恢复默认。
+  - 外观：三卡片（暗/跟随系统/亮）即时生效且自动 PUT /settings {theme}；system 匹配 prefers-color-scheme；localStorage 缓存 light/dark/system。
+- 创作台步：展开「本次模型」选 deepseek-v4-pro + 滑条 high → 快捷写下一章请求体断言 `model/reasoning_effort`，成功后恢复默认且 taskModels 未变。
+- 画图工坊自由创作步：`#artImageOverride` 选 image-fallback → 生图请求 model=image-fallback、taskModels 未变；人物详情步：`#charImageModel` 选 image-fallback → 人物形象图请求 model=image-fallback、taskModels 未变。
+- 单书分析步（重跑）：打开「本次分析选项」设 map 模型 deepseek-v4-pro + high、reduce deepseek-flash + low → 断言 mock 上游收到的 map/reduce 请求体；分析开始后面板收起、taskModels 保持自动。
+- 截图段：新增 `{light,dark}-book-analysis-override.png`、`{light,dark}-studio-override.png`；现共 37 张浏览器截图（+ 原有 33 张含新设置页）。运行结果 33/33 通过（最终一轮 121.6s）、JS/CSP/console.error 0；全目录共 47 张截图（37 浏览器 + 4 旧 exe + 6 桌面窗口）。
+- 测试顶部新增的 `textCh`/`imgCh` 等变量均为各自 step 函数内局部；跨 step 需要时重新查 settings。
+

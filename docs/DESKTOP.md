@@ -1,4 +1,4 @@
-﻿# 知鱼 DeepFin · Windows 桌面版（Electron）
+# 知鱼 DeepFin · Windows 桌面版（Electron）
 
 > 交付形态：双击即可运行的 Windows 桌面程序。独立窗口（无浏览器标签栏/地址栏），**所有界面仍由 `public/` 的 HTML/CSS/JS 代码渲染**（与浏览器模式同一套前端）；后端继续是纯 Node 标准库实现（`src/`），在 Electron 主进程内启动，只监听 `127.0.0.1`。
 > 相关：`electron/main.cjs`、`electron/preload.cjs`、`structure/electron/*.md`、`docs/FRONTEND.md`、`docs/API.md`、`docs/DEVELOPMENT.md`。
@@ -217,3 +217,41 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 - 便携版/安装包/启动器未代码签名（SmartScreen 预期提示）；旧内核仍需启动器；打包版不读 `.env.local`，首次使用到设置页填 Key。
 - 真实 EPUBCheck 5.4.0 校验在真实链路（`tests/smoke/real-release.mjs`）导出的 EPUB 上通过（见 README / CHANGELOG / RELEASE_NOTES）。
 
+
+---
+
+## 11. v0.2.0 阶段 1：无边框圆角窗口 + 自绘标题栏 + 主题同步（开发模式实测；未重新打包 exe）
+
+> 本轮按要求**暂不重新打包 exe**；以下为 `npm run desktop` 等价的开发模式 Electron 实测（`tests/ui/desktop-dev.mjs`，Electron 33.4.x，Windows Server 2019 build 17763）。最终阶段统一打包后需再对 `dist` 成品复测并更新本节。
+
+### 11.1 实现
+
+- `electron/main.cjs`：
+  - `BrowserWindow`：`frame:false, transparent:true, backgroundColor:'#00000000', roundedCorners:true, thickFrame:true, hasShadow:true, resizable:true, maximizable:true, minimizable:true`；窗口尺寸 1440×900 / 最小 1100×720 不变。
+  - 启动后端时读取生效 `settings.theme` 写入 `backendInfo.themePreference`（同时写入 `desktop-runtime.json`）；创建窗口前设置 `nativeTheme.themeSource`（light/dark/system）。
+  - IPC：`window:minimize`（最小化）、`window:toggle-maximize`（最大化/还原）、`window:close`（关闭窗口，走正常 `before-quit` 优雅关闭后端）、`theme:changed`（仅同步 `nativeTheme.themeSource` 与 `backendInfo.themePreference`）；窗口 `maximize`/`unmaximize`/`restore` 与 `did-finish-load` 时向渲染进程发送 `window:state {maximized}`。
+  - 其余行为保持：单实例锁、端口避让、退出释放端口、外链系统浏览器、禁止新窗口/外部导航、权限仅剪贴板写入。
+- `electron/preload.cjs`：最小暴露 `isDesktop/platform/electron` + `minimize/toggleMaximize/close/onWindowState/notifyTheme`；preload 首帧给 `<html>` 加 `has-desktop-shell` 使透明背景尽早生效。
+- 渲染层：自绘标题栏（品牌鱼图标+「知鱼 DeepFin」+ 拖拽区 + 最小化/最大化↔还原/关闭三按钮，`aria-label`/`title`、悬停态、关闭红色悬停）；双击标题栏最大化/还原；`body.is-maximized` 时标题栏与 `.app` 去圆角（0px），还原时为 12px；透明背景无白边；样式随主题变量（E 亮/F 暗）。
+- 主题：服务端 `settings.theme` 为权威；切主题立即 PUT + `notifyTheme` 同步 `nativeTheme`；窗口背景实际由渲染层根容器绘制（透明窗口 + CSS 变量），因此 `backgroundColor` 保持透明以保留圆角。
+
+### 11.2 开发模式实测结果（2026-12-31，`node tests/ui/desktop-dev.mjs`）
+
+- 启动：`node_modules/electron/dist/electron.exe --no-sandbox --disable-gpu <root> --remote-debugging-port=<p>`（本机必须带 CLI `--no-sandbox --disable-gpu`；仅加 main 内 `app.commandLine.appendSwitch` 仍会在窗口前崩溃 `0x80000003`，已写入脚本与 §11.4）；临时 `DEEPFIN_DATA_DIR`/`DEEPFIN_USER_DATA_DIR`/`PORT`，不触碰真实用户数据。
+- 7/7 步通过（最终一轮 29.9s）：
+  1. 窗口尺寸 1440×860（本机工作区高度限制）；`#titlebar` 固定显示、三按钮齐全、`body` 背景 `rgba(0,0,0,0)` 透明、还原状态底部圆角 12px/12px、默认亮色。
+  2. 点击最大化按钮 → `body.is-maximized`、底部圆角 0px、按钮 `aria-label=还原`；还原 → 12px/最大化；单击标题栏（品牌区）双击事件两次 → 最大化/还原切换通过。
+  3. 亮色截图 3 张：`docs/screenshots/desktop-window-light-{library,studio,settings}.png`（1440×860，透明角；页面自动重载后书库含示例书）。
+  4. 设置页点「暗色」→ `dataset.theme=dark`、localStorage=dark、服务端 `settings.theme=dark`；暗色截图 3 张：`desktop-window-dark-{library,studio,settings}.png`；无 JS/CSP 报错。
+  5. 点击自绘关闭按钮 → 进程 exit 0、端口释放。
+  6. 第二次启动：全新 `userData`（无 localStorage 缓存）、不同端口，仍从服务端 `settings.theme=dark` 恢复 `dataset.theme=dark` 并写回 localStorage 缓存；标题栏/圆角正常。
+  7. 第二次关闭 → 进程 exit 0、新端口释放。
+- 截图像素检查：PNG 四角 alpha=0（透明圆角）；标题栏可见。截图已入库 `docs/screenshots/`；结果写 gitignored `tests/smoke/last-desktop-dev-result.json`。
+- 限制：CDP 截图为透明背景（脱离真实桌面壁纸查看时圆角外可能显示为白/黑底，属查看器合成）；`Page.captureScreenshot` 不包含 Windows 桌面合成阴影/系统绘制的窗口边缘；真实桌面观感以本机窗口为准。
+
+### 11.3 待最终阶段（v0.2.0 打包时）
+
+- 重新 `npm.cmd run build:win`（含 `electron/main.cjs`、`preload.cjs` 与前端新资源）并生成新 exe/SHA256。
+- 打包版 exe 在本机同样需要 CLI `--no-sandbox --disable-gpu` 才能启动（旧内核/无 GPU 会话），启动器 `dist/知鱼 DeepFin.exe` 目前只处理沙箱兼容参数，最终阶段需检查并补充 `--disable-gpu` 等开关（如需要）。
+- 更新 `tests/ui/desktop-smoke.mjs`（旧断言 `#apiBox input[type=password].length===3` 已不适用于新设置页；新 UI 密钥输入仅在通道弹窗中）并在新 exe 上重跑；对便携版/安装包做 `desktop-smoke` 复测。
+- 验证新 exe 中设置页「模型与思考」通道/任务分配、主题持久化、圆角标题栏与最大化/还原。

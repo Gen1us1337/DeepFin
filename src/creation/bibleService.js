@@ -398,7 +398,7 @@ export class BibleService {
    * @param {string} projectId
    * @param {{chapterId?: string, signal?: AbortSignal, source?: string}} [opts]
    */
-  async updateFromChapter(projectId, { chapterId, signal, source = 'auto_update' } = {}) {
+  async updateFromChapter(projectId, { chapterId, signal, source = 'auto_update', override = null } = {}) {
     return this.lock.run(`bible:${projectId}`, async () => {
       const project = await this.store.getProject(projectId);
       const chapters = await this.store.getChapters(projectId);
@@ -413,7 +413,7 @@ export class BibleService {
       if (!chapter) throw new AppError(ErrorCodes.VALIDATION_ERROR, '还没有已生成的正文，无法更新故事圣经', { status: 400, details: { field: 'chapterId' } });
       const chapterPlain = extractPlainText(chapter.content || '');
       if (!chapterPlain.trim()) throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节还没有正文，无法更新故事圣经', { status: 400, details: { field: 'chapterId' } });
-      this.llm.ensureConfigured();
+      this.llm.ensureConfigured('bible.update', override);
       const bible = await this.store.getBible(projectId);
       const summary = await this.store.getSummary(projectId);
       const recap = buildRecap({ chapters, summary, currentIndex: chapter.index });
@@ -427,7 +427,7 @@ export class BibleService {
         chapterText: chapterPlain.slice(0, 9000),
       });
       // 思考型模型（deepseek-flash）需给 reasoning + JSON 正文留足预算（实测 3000 级别偏小）
-      const res = await this.llm.chatJson({ messages, temperature: 0.2, maxTokens: 8192, timeoutMs: 180000, retries: 1, signal, thinking: false });
+      const res = await this.llm.chatJson({ messages, taskId: 'bible.update', override: override || null, temperature: 0.2, maxTokens: 8192, timeoutMs: 180000, retries: 1, signal });
       const update = sanitizeBibleUpdate(res.data, { chapterNumber: chapter.index + 1, chapterText: chapterPlain });
       const nowIso = this.now().toISOString();
       // 重新读取并合并（避免长 LLM 调用期间圣经被修改导致覆盖）

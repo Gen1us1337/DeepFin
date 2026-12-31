@@ -27,3 +27,8 @@ await autoWriteService.pause(pid);       // 下一章开始前生效
 await autoWriteService.cancel(pid);      // task.result.cancelled === true
 ```
 测试：`tests/projects-api.test.mjs`（完成/幂等/nothingToDo/关闭写后步骤/pause-resume/cancel/并发互斥/未确认/未配置）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `_assertConfigured()` 调 `this.llm.ensureConfigured('chapter.write')`（按任务校验文本模型）；逐章写作/自检/圣经更新由 `chapterService.generate` / `consistencyService.checkChapter` / `bibleService.updateFromChapter` 内部按各自任务 id（chapter.write / consistency / bible.update）解析模型与思考强度。自动连写不支持 override（使用默认任务分配）。
+

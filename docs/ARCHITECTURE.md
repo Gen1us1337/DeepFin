@@ -534,3 +534,61 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 发布文档：README 终稿（中英简介、v0.1.0 状态、Release 附件/数据目录/SmartScreen、功能特性、使用须知 9 节、FAQ 10 问、开发与测试、目录、文档、致谢、许可证）；`CHANGELOG.md`；`docs/RELEASE_NOTES_v0.1.0.md`（附件/字节/SHA256/验证摘要/已知限制）；`docs/API.md §15.9`、`docs/FRONTEND.md` M6 备注、`docs/DESKTOP.md §10`、`docs/DEVELOPMENT.md §16`、`structures.md`（129 份 + 本轮摘要）。本地 Markdown 链接检查：实际文件链接 0 缺失（代码示例里的行内标记 5 条误报）。
 - 已知遗留：NSIS 安装版未验证（受限环境）；exe 未签名；便携版首次解压 30–40s；`smoke:real`/`smoke:creative` 未重跑；EPUBCheck 仅真实样本；画图工坊仅文生图；单章导出仅 TXT；MD 单文件不内嵌图片。以上均写入 README 与 Release Notes。
 
+
+---
+
+## 21. v0.2.0 阶段 1：多提供商通道 · 按任务模型分配 · 思考强度 · 主题持久化 · 桌面圆角窗口
+
+### 21.1 模型配置层
+
+- 新增 `src/models/taskCatalog.js`：任务/分组/能力/提供商预设、模型能力推断（名称规则）、旧设置迁移（`buildMigratedChannels`）、任务分配校验（`validateTaskAssignment(s)`）、思考强度 → 请求体参数映射（`thinkingRequestParams`）。
+- 新增 `src/models/modelResolver.js`：`resolveTaskModel(settings, taskId, override)`（优先级 override → `taskModels[taskId]` → 自动首个可用通道/模型），校验通道/模型/能力/备用模型/思考档位，返回 `{channel, model, thinking, fallbackModel, source}`。
+- `SettingsStore`：`DEFAULT_SETTINGS` 新增 `channels:[]` 与全自动 `taskModels`；`getEffective()` 在旧数据上注入迁移通道（不写盘）；`getPublic()` 掩码 channels Key；`update()` 处理通道 Key 的 `__KEEP__`/空串/新值语义与整表替换，更新后对全部任务做能力强校验（保存即拒绝）。
+- `LLMAdapter` / `EmbeddingAdapter` / `ImageAdapter`：改为按 `taskId` + 可选 `override` 解析配置；支持显式草稿 `channel`（设置页测试/拉取模型）；LLM 接受 `thinking` 档位并按 provider 方言构造请求体，对 400/422 不支持参数做一次剥离重试；旧的直接字段与 `thinking:false` 仍兼容。
+
+### 21.2 任务路由改造（全部调用点）
+
+| 服务 | 任务 id / 说明 |
+|---|---|
+| `BookAnalyzer` | map → `taste.map`，reduce → `taste.reduce`；`startAnalysis` 接受并校验 `override:{map,reduce}`；embedding → `embedding` |
+| `GlobalTasteService` | `taste.global`（`update` 可带 `override`） |
+| `OutlineService` | `outline` |
+| `ChapterService` | 整章 `chapter.write`；续写/重写/扩写/润色 `chapter.revise`；`generate` 透传 `override` |
+| `ChatService` | 纯回复 `chat.reply`；写/改章节委托 `ChapterService`（透传 `override`）；口吻包装 `persona.wrap` 透传 |
+| `ConsistencyService` | `consistency` |
+| `BibleService` | `bible.update` |
+| `CharacterService` | 提取 `characters.extract`；旧形象图 `image.generate` 可带 `override` |
+| `PersonaService` | `persona.wrap` |
+| `ArtService` | 场景描述 `art.scene`；出图 `image.generate`（可带 `override`） |
+| `ExampleSearch` / 路由 | `embedding` |
+| `AutoWriteService` | `chapter.write` 预检；后续调用 Chapter/Consistency/Bible 自动按各自任务 id |
+
+> 注意：M2 的硬编码 `thinking:false` 已移除，默认全部任务的思考强度为 `auto`；需要旧行为时在设置页把对应任务设为 Off。
+
+### 21.3 API 路由
+
+- `src/api/routes.js`：新增 `GET /model-catalog`、`POST /channels/test`、`POST /channels/fetch-models`；`/books/:id/analyze` 与 `/taste/rebuild` 接受 `override`。
+- `routes.projects.js` / `routes.creation.js`：`override` 透传到 chat / 章节生成 / 自检 / 大纲 / 圣经更新 / 人物提取 / 旧形象图 / 画图 / 场景描述。
+- 错误码：`MODEL_TASK_NOT_FOUND` / `MODEL_CHANNEL_NOT_FOUND` / `MODEL_NOT_FOUND` / `MODEL_CAPABILITY_MISMATCH`（详见 docs/API.md §16、docs/MODELS.md）。
+
+### 21.4 前端
+
+- `theme.js`：支持 `light|dark|system` 偏好；`hydrateThemeFromServer()` 以服务端 `settings.theme` 为准；`applyTheme()` 切换即 `PUT /settings {theme}`（自动保存）；system 监听 `matchMedia`；`?theme=` 写回服务端；向 Electron 发 `notifyTheme`。
+- `app.js`：启动先校准主题；桌面壳初始化自绘标题栏（拖拽区/最小化/最大化还原/关闭/双击标题栏）；跟随系统时侧栏快捷切换切到另一实际外观。
+- `pages/settings.js`：模型与思考分区重构——提供商通道卡片（增删改、测试连接、拉取模型勾选、能力标签、Key 掩码/`__KEEP__`/清除）、按任务分配（4 组可折叠、15 任务、能力过滤模型下拉、思考滑条 Auto+4 档位+↺、图片备用模型、分组恢复默认、自动保存）；外观三卡片（亮/暗/跟随系统自动保存）；旧直连表单/检索方式收纳进「高级选项」折叠区保留兼容。
+- `pages/work.js`：对话输入框旁「本次模型」折叠选择器（文本模型 + 思考滑条 + 默认复位，发送携带 override，成功后恢复默认）；人物详情弹窗新增「本次生图模型」。
+- `pages/art.js`：画幅与开始前新增「本次画图模型」（只列 image 模型，本次会话生效/不落盘）；模型是否已配置改按 channels 能力判断。
+- `pages/book.js`：单书页「本次分析选项」（抽取模型/思考档 + 总评模型/思考档），随 `/analyze` 以 `override:{map,reduce}` 发送，开始后恢复默认。
+- `styles.app.css` / `styles.css`：设置页新组件、思考滑条、override 面板、通道弹窗、透明圆角窗口与自绘标题栏样式。
+
+### 21.5 Electron 外壳
+
+- `electron/main.cjs`：`BrowserWindow` 改为 `frame:false, transparent:true, backgroundColor:'#00000000', roundedCorners:true, thickFrame:true, hasShadow:true`；主题初始读取后端 `settings.theme`，`nativeTheme.themeSource` 同步；新增最小 IPC：`window:minimize` / `window:toggle-maximize` / `window:close` / `theme:changed`，最大化/还原/恢复时向渲染进程发送 `window:state`。
+- `electron/preload.cjs`：暴露 `minimize/toggleMaximize/close/onWindowState/notifyTheme`（最小必要）；首帧给 `<html>` 加 `has-desktop-shell` 让透明背景尽早生效。
+- 窗口透明 + 页面根容器圆角（`.app` 底部 12px、`.titlebar` 顶部 12px）；最大化时去圆角；本机 Windows Server 2019 build 17763 用开发模式 Electron 实测通过（见 docs/DESKTOP.md §11）。
+
+### 21.6 测试与文档
+
+- 新增 `tests/model-channels.test.mjs`（5 用例：迁移、通道 CRUD/Key/主题、任务路由/思考映射/override/参数剥离、Image/Embedding 路由与备用、通道测试/拉取/目录 API）。
+- 更新 `tests/ui/real-ui.mjs`（设置页新 UI/通道增删测/任务分配/主题三卡片/override UI 与请求断言）；新增 `tests/ui/desktop-dev.mjs`（Electron 开发窗口圆角/标题栏/最大化/主题持久化/截图）。
+- 新增 `docs/MODELS.md`；更新 `docs/API.md §16`、`docs/FRONTEND.md §11`、`docs/DEVELOPMENT.md §17`、`docs/DESKTOP.md §11`、README/CHANGELOG。

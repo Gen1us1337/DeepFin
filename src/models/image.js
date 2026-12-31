@@ -3,16 +3,28 @@ import { AppError, ErrorCodes, isAppError } from '../core/errors.js';
 import { atomicWriteFile, ensureDir } from '../core/atomic.js';
 import { randomToken } from '../core/ids.js';
 import { fetchText, joinUrl, withRetry, parseUpstreamJson, classifyHttpStatus, sanitizeUpstreamText } from './upstream.js';
+import { resolveTaskModel } from './modelResolver.js';
 
 const SIZE_RE = /^\d{2,5}x\d{2,5}$/;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 
-function notConfigured(cfg) {
+function notConfigured(cfg, taskId = 'image.generate') {
   return new AppError(
     ErrorCodes.MODEL_NOT_CONFIGURED,
-    '尚未配置画图模型：请在 设置 → 画图模型 填写硅基流动 API Key（并确认 Base URL 与模型名）',
-    { status: 400, details: { setting: 'imageModel.apiKey', provider: cfg?.provider || 'siliconflow' } },
+    '尚未配置画图模型：请在 设置 → 模型与思考 为提供商通道填写 API Key，并确认任务「画图（画图工坊 / 人物形象图）」分配了 image 能力模型',
+    // setting 字段保留旧值以兼容既有调用方/测试；语义已迁移为 channels + taskModels
+    { status: 400, details: { setting: 'imageModel.apiKey', provider: cfg?.provider || 'siliconflow', taskId } },
   );
+}
+
+function cfgFromChannel(channel, modelOverride = null) {
+  const baseUrl = String(channel?.baseUrl || '').trim();
+  const firstImage = (channel?.models || []).find((m) => Array.isArray(m.capabilities) && m.capabilities.includes('image'));
+  const model = String(modelOverride || channel?.model || firstImage?.id || channel?.models?.[0]?.id || '').trim();
+  return {
+    provider: channel?.provider || 'custom', baseUrl,
+    model, fallbackModel: '', apiKey: String(channel?.apiKey || ''), channelId: channel?.id || null,
+  };
 }
 
 /** 根据文件头识别图片 MIME；无法识别返回 null。 */
@@ -50,26 +62,52 @@ export class ImageAdapter {
     this.maxBytes = maxBytes;
   }
 
+  /** 解析本次画图请求的通道/模型/备用模型（channel 仅用于设置页草稿测试）。 */
+  _resolve({ taskId = 'image.generate', override, channel, model } = {}) {
+    if (channel) {
+      const cfg = cfgFromChannel(channel, model || null);
+      return { cfg, fallbackModel: null, taskId: null };
+    }
+    const resolved = resolveTaskModel(this.settings, taskId, override || null);
+    const cfg = {
+      provider: resolved.channel.provider, baseUrl: String(resolved.channel.baseUrl || '').trim(),
+      model: resolved.model, fallbackModel: resolved.fallbackModel || '', apiKey: String(resolved.channel.apiKey || ''),
+      channelId: resolved.channelId, channelName: resolved.channel.name || null,
+    };
+    return { cfg, fallbackModel: resolved.fallbackModel || null, taskId };
+  }
+
+  /** 兼容旧调用：读取旧 imageModel 字段（仅供诊断/旧测试，不参与任务路由）。 */
   _cfg() {
     const m = this.settings.getEffective()?.imageModel || {};
     return {
-      provider: m.provider || 'siliconflow',
-      baseUrl: String(m.baseUrl || '').trim(),
-      model: String(m.model || '').trim(),
-      fallbackModel: String(m.fallbackModel || '').trim(),
-      apiKey: String(m.apiKey || ''),
+      provider: m.provider || 'siliconflow', baseUrl: String(m.baseUrl || '').trim(),
+      model: String(m.model || '').trim(), fallbackModel: String(m.fallbackModel || '').trim(), apiKey: String(m.apiKey || ''),
     };
   }
 
-  isConfigured() {
-    const c = this._cfg();
-    return Boolean(c.baseUrl && c.apiKey && c.model && /^https?:\/\//i.test(c.baseUrl));
+  _valid(c) {
+    return Boolean(c && c.baseUrl && c.apiKey && c.model && /^https?:\/\//i.test(c.baseUrl));
   }
 
-  _requireConfigured() {
-    const c = this._cfg();
-    if (!c.baseUrl || !c.apiKey || !c.model || !/^https?:\/\//i.test(c.baseUrl)) throw notConfigured(c);
-    return c;
+  isConfigured(taskId = 'image.generate', override = null) {
+    try { return this._valid(this._resolve({ taskId, override }).cfg); } catch { return false; }
+  }
+
+  _requireConfigured(opts = {}) {
+    let req;
+    try { req = this._resolve(opts); } catch (err) {
+      if (err?.code === ErrorCodes.MODEL_NOT_CONFIGURED || err?.code === ErrorCodes.IMAGE_MODEL_NOT_CONFIGURED) throw err;
+      throw err;
+    }
+    const c = req.cfg;
+    if (!this._valid(c)) throw notConfigured(c, opts.taskId || 'image.generate');
+    return req;
+  }
+
+  /** 配置校验公开版本：返回解析后的 {cfg,fallbackModel}，否则抛 MODEL_*（能力/通道错误原样抛出）。 */
+  ensureConfigured(opts = {}) {
+    return this._requireConfigured(opts);
   }
 
   async _downloadImage(url, cfg, { timeoutMs, signal }) {
@@ -183,16 +221,18 @@ export class ImageAdapter {
    * @param {AbortSignal} [opts.signal]
    * @returns {Promise<{images:Array<{fileName:string, absolutePath:string, bytes:number, mime:string, size:string, model:string, seed:number|null}>, requestedModel:string, model:string, fallbackUsed:boolean, latencyMs:number}>}
    */
-  async generate({ prompt, negativePrompt, size = '1024x1024', seed, model, n = 1, timeoutMs = 120000, signal } = {}) {
+  async generate({ prompt, negativePrompt, size = '1024x1024', seed, model, n = 1, timeoutMs = 120000, signal, taskId = 'image.generate', override, channel } = {}) {
     if (typeof prompt !== 'string' || !prompt.trim()) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'prompt 不能为空', { status: 400, details: { field: 'prompt' } });
     if (prompt.length > 4000) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'prompt 过长（上限 4000 字符）', { status: 400 });
     if (!SIZE_RE.test(String(size))) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'size 必须形如 1024x1024', { status: 400, details: { field: 'size' } });
     if (!Number.isInteger(n) || n < 1 || n > 4) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'n 必须是 1~4 的整数', { status: 400 });
     if (seed !== undefined && !Number.isInteger(seed)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'seed 必须是整数', { status: 400 });
-    const cfg = this._requireConfigured();
+    const req = this._requireConfigured({ taskId, override, channel });
+    const cfg = req.cfg;
     const requestedModel = String(model || cfg.model);
     const models = [requestedModel];
-    if (cfg.fallbackModel && cfg.fallbackModel !== requestedModel) models.push(cfg.fallbackModel);
+    const fallbackModel = channel ? '' : (req.fallbackModel || '');
+    if (fallbackModel && fallbackModel !== requestedModel) models.push(fallbackModel);
     const started = Date.now();
     let lastErr = null;
     for (let i = 0; i < models.length; i++) {
@@ -229,9 +269,10 @@ export class ImageAdapter {
     return { Authorization: `Bearer ${cfg.apiKey}`, Accept: 'application/json' };
   }
 
-  /** 列出模型（GET /models），供零成本连通性检查。 */
-  async listModels() {
-    const cfg = this._requireConfigured();
+  /** 列出模型（GET /models），供零成本连通性检查；可传未保存 channel（草稿拉取）。 */
+  async listModels({ channel, override, taskId = 'image.generate' } = {}) {
+    const req = this._requireConfigured({ channel, override, taskId });
+    const cfg = req.cfg;
     const url = joinUrl(cfg.baseUrl, 'models');
     const res = await fetchText(this.fetchImpl, url, { method: 'GET', headers: this._headers(cfg), timeoutMs: 15000, apiKey: cfg.apiKey, label: '画图模型' });
     const data = parseUpstreamJson(res.text, { apiKey: cfg.apiKey, label: '画图模型' });
@@ -240,13 +281,14 @@ export class ImageAdapter {
     return { models: rawList.map((m) => ({ id: String(m?.id ?? m?.name ?? ''), ownedBy: m?.owned_by ?? null })).filter((m) => m.id), latencyMs: res.latencyMs };
   }
 
-  /** 连通性测试：只拉模型列表验证地址与密钥，不生成图片（避免产生费用）。 */
-  async testConnection({ model } = {}) {
-    const cfg = this._requireConfigured();
+  /** 连通性测试：只拉模型列表验证地址与密钥，不生成图片（避免产生费用）；可传草稿 channel/model。 */
+  async testConnection({ model, channel, override } = {}) {
+    const req = this._requireConfigured({ channel, override });
+    const cfg = req.cfg;
     const started = Date.now();
     let list;
     try {
-      list = await this.listModels();
+      list = await this.listModels({ channel, override });
     } catch (err) {
       if (isAppError(err) && (err.code === ErrorCodes.MODEL_BAD_REQUEST || err.code === ErrorCodes.MODEL_BAD_RESPONSE)) {
         return { ok: false, provider: cfg.provider, model: model || cfg.model, latencyMs: Date.now() - started, checked: 'models', message: '接口已连通但未能读取模型列表（端点可能不支持 GET /models），请通过实际生成验证' };
@@ -255,7 +297,7 @@ export class ImageAdapter {
     }
     const ids = list.models.map((m) => m.id);
     const target = String(model || cfg.model);
-    const fallback = cfg.fallbackModel;
+    const fallback = channel ? '' : (req.fallbackModel || '');
     return {
       ok: true,
       provider: cfg.provider,

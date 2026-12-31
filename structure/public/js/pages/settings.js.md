@@ -48,3 +48,19 @@ api.setToken(token);
 - 自动更新只检查、不下载、不自动覆盖；外链通过 `target="_blank" rel="noopener noreferrer"`（Electron 壳会交给系统浏览器打开）。
 - 设置页无独立保存按钮用于人设/口吻/外观/令牌操作（即时生效）；API 表单需点「保存模型与检索设置」才写入。
 - 页面关闭/路由离开后仍在飞行的请求回调通过 `ctx.isActive()` 检查或渲染到已移除节点，无副作用。
+
+## v0.2.0 阶段 1 增补
+### 职责增补（v0.2.0 模型与思考 / 外观三卡片）
+- 模块级状态新增：`catalog`（GET /model-catalog）、`channelBusy{test,delete}`、`channelTestResult{}`、`taskSaveTimers Map`、`taskSaveChain`。
+- 新辅助函数：`providerDef(id)`、`capabilityModels(cap)`、`taskList()`、`groupList()`、`ensureTaskModel(id)`、`toChannelPayload(c)`（masked 已配置 Key → '__KEEP__'）、`saveTaskEntry/saveTaskNow/queueTaskThinking`、`channelTestHtml(test)`、`channelCardHtml(ch)`、`thinkingCtlHtml(task)`、`taskRowHtml(task)`、`modelSectionHtml()`、`apiHtml`（新 UI + `<details id="advancedBox">` 内保留 `legacyApiHtml()` 旧表单）、`openChannelModal(channelId)`、`deleteChannel(id)`、`testChannelCard(id)`、`resetTaskGroup(groupId)`、`resetTaskThinking(taskId)`、`updateThinkUi(ctl, level)`。
+- 新动作 `data-set-action`：`new-channel`、`edit-channel`、`delete-channel`、`test-channel`、`reset-group`、`reset-thinking`；表单 data 属性：`[data-task-model]`、`[data-task-fallback]`、`[data-task-thinking]`（range 0..4 → auto/off/low/high/max）、`[data-think-ctl]`、`[data-think-val]`。通道弹窗动作 `data-ce-action`：`cancel/toggle-clear/add-model/remove-model/cap/fetch-models/add-fetched/test/save`；字段 `data-ce-field`；拉取复选框 `[data-ce-fetched]`；模型行 `[data-ce-row]`。
+- 通道弹窗本地草稿 `d`：`{id,name,provider,baseUrl,apiKey,clearKey,apiKeyConfigured,apiKeyMasked,models[],fetched,fetchedError,testResult,error,busy,isNew}`；provider 切换联动预设 baseUrl/name/默认模型；fetch 调 `POST /channels/fetch-models {channelId?,channel:草稿}`；test 调 `POST /channels/test`；save 调 `PUT /settings {channels:[...others,payload], apiKey: clearKey?'':typed||'__KEEP__'}`。
+- 外观：`appearanceHtml()` 三卡片（light/dark/system，`data-set-action="set-theme" data-value=...`，`aria-pressed` 依据 `theme.currentThemePreference()`）；点击仅 `s.theme=pref; theme.applyTheme(pref,{persist:true,syncServer:true}); renderAppearBox()`（自动保存，无单独 PUT）。
+- 初始加载并行 `api.get('/model-catalog').catch(()=>null)`；`version` 默认 '0.2.0'；页面标题「模型与思考（模型 API）」。
+### 事件/数据流
+- 初始 GET /settings → 渲染通道卡+任务分组；任务模型下拉/备用下拉/滑条触发 PUT `{taskModels:{id:entry}}`（滑条 380ms 防抖），成功 applySettings 返回；失败回滚重新 GET settings。删除通道把引用任务重置为自动并在同一 PUT 提交。通道测试/拉取结果只存内存。
+### 依赖
+- 仍依赖 `api/store/theme/ui`；使用 `theme.currentThemePreference/applyTheme`；无新第三方依赖。
+### 限制
+- 旧版直连表单与检索方式仅保留在折叠的「高级选项」中（DOM 存在但不可见），新模型配置以 channels+taskModels 为准；切通道删除被任务引用的通道时 UI 自动重置相关任务；编辑通道中移除被引用模型会被后端拒绝并显示在弹窗。
+

@@ -37,3 +37,11 @@ const r = await chatService.chat(pid, { message:'扩写到 800 字', chapterId: 
 
 ## 里程碑 2 真实冒烟修复
 - 纯回复 `llm.chat` 传 `thinking: false`（maxTokens 4096）；草稿生成/编辑仍走 ChapterService（保留思考模式）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `chat(projectId, {message, action='auto', chapterId, override=null}) -> 原返回结构`：
+  - 纯回复分支：`ensureConfigured('chat.reply', override)`；`llm.chat({taskId:'chat.reply', override, ..., label:'创作对话回复'})`；`personaService.wrap({..., override})`。
+  - 写/改章节分支：`ensureConfigured(finalAction==='write_chapter'?'chapter.write':'chapter.revise', override)`；`chapterService.generate({..., override})`；确认回复的口吻包装透传 override。
+- file 仍用确定性 detectIntent（不调用 LLM）；消息持久化/返回结构不变。意图识别任务 `chat.reply` 目前用于纯回复分支（无独立 LLM 意图识别调用）。
+

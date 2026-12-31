@@ -39,3 +39,13 @@ catch (e) { if (e.code === 'EMBEDDING_NOT_CONFIGURED') { /* 改用本地 BM25 */
 
 ## 限制 / 备注
 `provider='local'` 时所有 `embed/testConnection/ensureConfigured` 均抛 `EMBEDDING_NOT_CONFIGURED`（不在这里实现本地向量）；对输入不做分词，只截断前 2000 字符；请求体不含 `encoding_format`（依赖服务端默认 float 数组）；若服务端默认返回 base64 向量会解析失败（`MODEL_BAD_RESPONSE`）；每批独立重试（最多 `retries` 次）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 构造依赖不变；新增内部 `_resolve({channel, override, model, taskId='embedding'})`、`_valid(c)`、`_requireConfigured(opts)`（能力/通道/模型/未配置错误保留，不把 MODEL_CAPABILITY_MISMATCH 等吞成 EMBEDDING_NOT_CONFIGURED）。
+- `isConfigured(taskId='embedding', override=null) -> boolean`；`getConfig(taskId='embedding', override=null) -> {provider,baseUrl,model,configured,channelId}`（无法解析返回 configured:false）。
+- `ensureConfigured({channel?,override?,taskId?} = {}) -> cfg`；`embed(texts, {model, channel, override, taskId='embedding', timeoutMs=60000, retries=1, batchSize=32, signal}) -> {vectors, model, dimensions, provider, channelId, batches}`（`model` 参数仍可临时覆盖请求体模型名，用于旧测试/兼容；任务路由走 resolver）。
+- `testConnection({timeoutMs=20000, channel, model, override})` 支持未保存通道草稿；未配置/错误语义不变；错误文案指向 设置 → 模型与思考。
+### 依赖
+- 新增 `./modelResolver.js`（resolveTaskModel）；输出多 `channelId` 字段。
+

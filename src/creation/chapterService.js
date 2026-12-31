@@ -137,12 +137,12 @@ export class ChapterService {
     };
   }
 
-  async _chatText(messages, { maxTokens, temperature, signal, label }) {
-    return this.llm.chat({ messages, temperature, maxTokens, timeoutMs: 240000, retries: 1, signal, label });
+  async _chatText(messages, { maxTokens, temperature, signal, label, taskId, override = null }) {
+    return this.llm.chat({ messages, taskId, override: override || null, temperature, maxTokens, timeoutMs: 240000, retries: 1, signal, label });
   }
 
   /** 05：按大纲生成整章正文（内部方法，不落盘）。 */
-  async _generateText({ project, chapter, chapters, bible, summary, instructions, signal }) {
+  async _generateText({ project, chapter, chapters, bible, summary, instructions, signal, override = null }) {
     const ctx = await this._buildContexts(project, chapter, chapters, bible, summary, instructions, { forEdit: false });
     const targetWords = chapter.targetWords || project.chapterLength || 2500;
     const messages = buildChapterMessages({
@@ -166,6 +166,8 @@ export class ChapterService {
       temperature: 0.85,
       signal,
       label: '章节正文生成',
+      taskId: 'chapter.write',
+      override,
     });
     const content = stripHeadingOnly(res.content, chapter.title);
     if (!content) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回章节正文', { status: 502 });
@@ -176,7 +178,7 @@ export class ChapterService {
   }
 
   /** 08：续写 / 重写 / 扩写 / 润色（内部方法，不落盘）。 */
-  async _editText({ project, chapter, chapters, bible, summary, operation, instructions, signal }) {
+  async _editText({ project, chapter, chapters, bible, summary, operation, instructions, signal, override = null }) {
     const operationLabel = OPERATION_LABELS[operation];
     const oldRaw = String(chapter.content || '').trim();
     // 发往模型的是纯文本（不含插图标记）；续写保留原正文（含图），其余操作完成后把原插图标记保留在结果末尾
@@ -219,6 +221,7 @@ export class ChapterService {
     });
     const res = await this._chatText(messages, {
       maxTokens, temperature: operation === 'polish' ? 0.5 : 0.75, signal, label: `章节编辑（${operationLabel}）`,
+      taskId: 'chapter.revise', override,
     });
     const warnings = [];
     let content;
@@ -304,7 +307,7 @@ export class ChapterService {
    * @param {boolean} [p.internal=false] 自动连写内部调用（跳过自动连写互斥检查）
    * @param {AbortSignal} [p.signal]
    */
-  async generate({ projectId, chapterId, instructions = '', action = 'generate', internal = false, signal } = {}) {
+  async generate({ projectId, chapterId, instructions = '', action = 'generate', internal = false, signal, override = null } = {}) {
     if (!EDIT_ACTIONS.includes(action)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, `action 只能是 ${EDIT_ACTIONS.join(' / ')}`, { status: 400, details: { field: 'action' } });
     }
@@ -312,7 +315,7 @@ export class ChapterService {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'instructions 必须是不超过 2000 字的字符串', { status: 400, details: { field: 'instructions' } });
     }
     await this.assertNoAutoWrite(projectId, { internal });
-    this.llm.ensureConfigured();
+    this.llm.ensureConfigured(action === 'generate' ? 'chapter.write' : 'chapter.revise', override);
     return this.lock.run(`chapter:${projectId}:${chapterId}`, async () => {
       const project = await this.store.getProject(projectId);
       const outline = await this.store.getOutline(projectId);
@@ -328,11 +331,11 @@ export class ChapterService {
       if (action === 'generate' || (action !== 'generate' && !hasContent && action === 'continue')) {
         // 生成整章（continue 且无正文时按整章生成处理）
         actualAction = 'generate';
-        result = await this._generateText({ project, chapter, chapters, bible, summary, instructions, signal });
+        result = await this._generateText({ project, chapter, chapters, bible, summary, instructions, signal, override });
       } else if (!hasContent) {
         throw new AppError(ErrorCodes.VALIDATION_ERROR, `该章节还没有正文，无法「${OPERATION_LABELS[action]}」；请先生成章节`, { status: 400, details: { field: 'chapterId' } });
       } else {
-        result = await this._editText({ project, chapter, chapters, bible, summary, operation: action, instructions, signal });
+        result = await this._editText({ project, chapter, chapters, bible, summary, operation: action, instructions, signal, override });
       }
       const committed = await this._commit({
         project, chapterId, content: result.content, action: actualAction, instructions, model: result.model,

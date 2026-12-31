@@ -34,3 +34,8 @@ if (!r.ok) console.log(r.issues.filter(i => i.severity !== '建议'));
 
 ## 里程碑 4 增补
 - 自检提示词、字数统计、引文校验统一使用 `extractPlainText(chapter.content)`（去插图标记/图注）生成 `chapterPlain`，避免把 `![...](img:...)` 标记发给模型或作为引文证据；章节正文落盘内容不被修改。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `checkChapter(projectId, chapterId, {signal, override=null}) -> 原结果结构`：`ensureConfigured('consistency', override)`；`chatJson({messages, taskId:'consistency', override, temperature:0.1,maxTokens:8192,timeoutMs:180000,retries:1,signal})`（移除硬编码 thinking:false；默认由任务分配决定）。
+

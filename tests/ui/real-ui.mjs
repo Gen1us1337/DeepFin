@@ -207,10 +207,29 @@ try {
       const d = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
       return (d.status === 'pending' && !d.running && !d.profileAvailable) ? d : false;
     }, { timeoutMs: 6000, intervalMs: 150, label: '取消后书籍状态恢复为待分析' });
-    // 重跑并等待完成
+    // 重跑并等待完成：本次分析临时选项（抽取模型/思考档、总评模型/思考档）→ override 生效且不改默认
     slowAnalyze = false;
+    const stBeforeAn = (await api('/api/v1/settings')).body.data.settings;
+    const textCh = stBeforeAn.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('text')));
+    await click('[data-book-action="toggle-analysis-options"]');
+    await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]')`, { timeoutMs: 4000, label: '本次分析选项面板' });
+    await fill('[data-an-model="map"]', `${textCh.id}|deepseek-v4-pro`);
+    await fill('[data-an-model="reduce"]', `${textCh.id}|deepseek-flash`);
+    await fill('[data-an-think="map"]', '3'); // high
+    await fill('[data-an-think="reduce"]', '2'); // low
+    const anReqBase = mock.requests.length;
     await click('[data-book-action="analyze"]');
     await page.waitForExpression(`document.querySelector('.portrait-card') && document.querySelectorAll('.dim-card').length === 4`, { timeoutMs: 20000, label: '分析完成 / 报告展示' });
+    const anReqs = mock.requests.slice(anReqBase).filter((r) => r.path === '/v1/chat/completions');
+    const mapReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('你是一位严谨的小说口味分析师'));
+    const reduceReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('汇总'));
+    assert(mapReq, '未捕获抽取请求');
+    assert(mapReq.body.model === 'deepseek-v4-pro' && mapReq.body.reasoning_effort === 'high', `本次抽取 override 未生效：${mapReq.body.model}/${mapReq.body.reasoning_effort}`);
+    assert(reduceReq, '未捕获总评请求');
+    assert(reduceReq.body.model === 'deepseek-flash' && reduceReq.body.reasoning_effort === 'low', `本次总评 override 未生效：${reduceReq.body.model}/${reduceReq.body.reasoning_effort}`);
+    const stAfterAn = (await api('/api/v1/settings')).body.data.settings;
+    assert(stAfterAn.taskModels['taste.map'].thinking === 'auto' && stAfterAn.taskModels['taste.map'].channelId === null, '分析 override 不应写入默认 taskModels');
+    assert(!(await exists('.analysis-override-panel')), '分析开始后本次选项面板应恢复默认并收起');
     const rep = await textOf('.report-main');
     assert(rep.includes('总体画像') && rep.includes('文风') && rep.includes('结构') && rep.includes('内容') && rep.includes('雷点'), '四维卡/总体画像缺失');
     assert(rep.includes('原文例句') && rep.includes('按这个口味开始写'), '原文例句或 CTA 缺失');
@@ -403,9 +422,25 @@ try {
 
   await step('创作台：快捷指令写下一章 → 对话改写 → 草稿卡进入章节阅读', async () => {
     const chapterCalls0 = state.chapterCalls;
+    // 创作台输入框旁「本次模型」：本次写章临时切换模型 + 思考强度（仅本次有效，不改默认）
+    const stChat = (await api('/api/v1/settings')).body.data.settings;
+    const chatTextCh = stChat.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('text') && m.id === 'deepseek-v4-pro'));
+    assert(chatTextCh, '应存在含 deepseek-v4-pro 的文本通道');
+    const chatReqBase = mock.requests.length;
+    await click('[data-studio-action="toggle-chat-override"]');
+    await page.waitForExpression(`document.querySelector('#chatOverrideModel') && document.querySelector('#chatOverrideThink')`, { timeoutMs: 4000, label: '本次模型选择器展开' });
+    await fill('#chatOverrideModel', `${chatTextCh.id}|deepseek-v4-pro`);
+    await page.waitForExpression(`document.querySelector('#chatOverrideModel')?.value === ${js(`${chatTextCh.id}|deepseek-v4-pro`)}`, { timeoutMs: 4000, label: '本次模型已选' });
+    await fill('#chatOverrideThink', '3');
     await click('[data-studio-action="quick-chip"][data-message="根据大纲写下一章"]');
     await page.waitForExpression(`document.querySelector('.draft-card') && !document.querySelector('.typing-bubble')`, { timeoutMs: 15000, label: '写下一章草稿卡' });
     assert(state.chapterCalls > chapterCalls0, '应调用 05 章节生成 mock');
+    const chatWriteReq = mock.requests.slice(chatReqBase).filter((r) => r.path === '/v1/chat/completions').find((r) => (r.body.messages?.[0]?.content || '').includes('你是一位小说写手'));
+    assert(chatWriteReq, '未捕获本次写章请求');
+    assert(chatWriteReq.body.model === 'deepseek-v4-pro' && chatWriteReq.body.reasoning_effort === 'high', `本次模型/思考 override 未生效：${chatWriteReq.body.model}/${chatWriteReq.body.reasoning_effort}`);
+    const stAfterChat = (await api('/api/v1/settings')).body.data.settings;
+    assert(stAfterChat.taskModels['chapter.write'].model === null && stAfterChat.taskModels['chapter.write'].thinking === 'auto', '对话临时 override 不应写入默认 taskModels');
+    await page.waitForExpression(`document.querySelector('.chat-override-toggle')?.innerText.includes('默认') && document.querySelector('.chat-override-toggle')?.innerText.includes('Auto')`, { timeoutMs: 4000, label: '发送后本次模型恢复默认' });
     const msgs1 = (await api(`/api/v1/projects/${uiProjectId}/messages?limit=500`)).body.data.items;
     assert(msgs1.length >= 2 && msgs1.at(-2).role === 'user' && msgs1.at(-1).hasDraft === true, '对话消息应持久化（用户 + 带草稿的 AI）');
     let chs = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
@@ -823,11 +858,19 @@ try {
     await page.waitForExpression(`document.querySelector('#artStylePrompt')?.value.includes('赛博朋克风格')`, { timeoutMs: 3000, label: '赛博朋克预设' });
     await fill('#artStylePrompt', `${await ev(`document.querySelector('#artStylePrompt').value`)}，银色反光`);
     await click('[data-art-action="set-aspect"][data-value="square"]');
+    // 本次临时画图模型（只列 image 能力；不落盘、不改默认任务分配）
+    const stForArt = (await api('/api/v1/settings')).body.data.settings;
+    const imgCh = stForArt.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('image') && m.id === 'image-fallback'));
+    assert(imgCh, '应存在含 image-fallback 的图片通道');
+    await fill('#artImageOverride', `${imgCh.id}|image-fallback`);
     await click('[data-art-action="generate"]');
     await page.waitForExpression(`!document.querySelector('[data-art-action="generate"] .spinner') && document.querySelector('.art-result-img img')`, { timeoutMs: 15000, label: '自由创作画图完成' });
     await page.waitForExpression(`document.querySelector('.art-result')?.innerText.includes('自由创作')`, { timeoutMs: 5000, label: '自由创作结果显示' });
     assert(state.imageCalls === imgBase + 1, '自由创作用应只调用 1 次画图模型');
     assert(state.imageSizes[state.imageSizes.length - 1] === '1024x1024', '方图应请求 1024x1024');
+    assert(state.lastImagePrompts[state.lastImagePrompts.length - 1].model === 'image-fallback', '本次临时画图模型 override 应生效（请求 image-fallback）');
+    const stAfterArt = (await api('/api/v1/settings')).body.data.settings;
+    assert(stAfterArt.taskModels['image.generate'].channelId === null && stAfterArt.taskModels['image.generate'].model === null, '临时画图模型不应写入 taskModels');
     const freeImg = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items[0];
     assert(freeImg.characterId === null && freeImg.freeform === true && freeImg.source === 'gallery', '自由创作图片不应关联人物');
     assert(freeImg.styleName === '赛博朋克' && freeImg.stylePrompt.includes('银色反光') && freeImg.aspect === 'square', '自由创作应记录画风/画幅');
@@ -919,10 +962,19 @@ try {
     await fill('#charScene', `${await ev(`document.querySelector('#charScene').value`)}——侧脸特写。`);
     await fill('#charStylePreset', 'anime-guofeng');
     await fill('#charStylePrompt', '青蓝调，柔光，工笔细节');
+    // 人物生图前临时换一个生图模型（只列 image 模型；仅本次有效）
+    assert(await exists('#charImageModel'), '人物详情应提供「本次生图模型」选择器');
+    const stCharImg = (await api('/api/v1/settings')).body.data.settings;
+    const charImgCh = stCharImg.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('image') && m.id === 'image-fallback'));
+    assert(charImgCh, '人物生图 override 应可选择含 image-fallback 的通道');
+    await fill('#charImageModel', `${charImgCh.id}|image-fallback`);
     const libBefore = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items.length;
     await click('.modal-character [data-char-action="generate"]');
     await page.waitForExpression(`!document.querySelector('.modal-character [data-char-action="generate"]')?.disabled && !document.querySelector('.modal-character [data-char-action="generate"] .spinner')`, { timeoutMs: 15000, label: '人物形象图生成完成' });
     assert(state.imageCalls === imgCalls0 + 1, '人物形象图应调用画图模型 1 次');
+    assert(state.lastImagePrompts[state.lastImagePrompts.length - 1].model === 'image-fallback', '人物生图临时 override 应生效（请求 image-fallback）');
+    const stAfterPortrait = (await api('/api/v1/settings')).body.data.settings;
+    assert(stAfterPortrait.taskModels['image.generate'].channelId === null, '人物生图临时 override 不应写入默认');
     const lib = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
     assert(lib.length === libBefore + 1, '人物形象图应新增进同一图片库');
     const portrait = lib[0];
@@ -971,46 +1023,105 @@ try {
   });
 
   // ============================================================ 5. 设置
-  await step('设置页：加载六分区；密钥不回显（密码框为空 + 掩码/已配置标记）', async () => {
-    await go('/settings', '#apiBox .api-card');
+  await step('设置页：模型与思考分区（通道卡片 + 15 个任务 + 思考滑条）；密钥不回显/仅掩码', async () => {
+    await go('/settings', '#apiBox .model-section');
     for (const id of ['sec-api', 'sec-people', 'sec-look', 'sec-connect', 'sec-about', 'sec-appearance', 'sec-update']) assert(await exists('#' + id), `缺少设置分区 #${id}`);
     const apiText = await textOf('#apiBox');
-    assert(apiText.includes('文本模型') && apiText.includes('画图模型') && apiText.includes('Embedding 与检索'), '模型 API 卡片不完整');
-    assert(apiText.includes('已配置 Key') && (apiText.match(/已配置 Key/g) || []).length >= 2, '已配置的密钥未显示掩码状态');
-    assert(apiText.includes('sk-') || apiText.includes('…') || /已配置（/.test(apiText), '缺少已配置掩码提示');
-    const keyVals = await ev(`Array.from(document.querySelectorAll('#apiBox input[type="password"]')).map(i => ({ v: i.value, t: i.type, ph: i.placeholder }))`);
-    assert(keyVals.length === 3 && keyVals.every((k) => k.v === '' && k.t === 'password' && k.ph.includes('已配置')), '密钥输入框应保持为空且仅显示占位提示');
+    for (const s of ['提供商通道', '按任务分配', '口味分析', '创作写作', '辅助处理', '画图与向量', '思考强度']) assert(apiText.includes(s), `模型与思考分区缺少「${s}」`);
+    assert(apiText.includes('已配置 Key') && (apiText.match(/已配置 Key/g) || []).length >= 2, '已配置的通道未显示掩码状态');
+    assert(/已配置 Key\s*sk-\*\*\*\*/.test(apiText) || apiText.includes('****'), '缺少已配置掩码提示');
+    const before = (await api('/api/v1/settings')).body.data.settings;
+    assert(Array.isArray(before.channels) && before.channels.length >= 3, '旧设置应已迁移为文本/画图/向量通道');
+    assert(before.channels.every((c) => c.apiKey === '' && c.apiKeyConfigured === true && c.apiKeyMasked.includes('****')), '公开通道不得回显明文 Key');
+    assert(!JSON.stringify(before.channels).includes('test-llm-key') && !JSON.stringify(before.channels).includes('test-image-key'), '通道公开视图泄漏了测试 Key');
+    assert((await ev(`document.querySelectorAll('.channel-card').length`)) === before.channels.length, '通道卡片数量不符');
+    assert((await ev(`document.querySelectorAll('.task-row').length`)) === 15, '按任务分配应有 15 个任务行（含 keywords.suggest 预留）');
+    assert((await ev(`document.querySelectorAll('.task-group').length`)) === 4, '任务应分为 4 个可折叠分组');
+    const sliderCount = await ev(`document.querySelectorAll('[data-task-thinking]').length`);
+    assert(sliderCount === 13, `应有 13 个文本任务的思考强度滑条（实际 ${sliderCount}）`);
+    assert((await ev(`document.querySelectorAll('.think-ticks i').length`)) >= 13 * 4, '思考强度滑条应有 4 个档位点');
+    assert(apiText.includes('Auto'), '思考强度应显示 Auto 档位名');
+    // 打开第一个通道的编辑弹窗：密码框为空且占位提示已配置
+    await click(`.channel-card[data-channel-id="${before.channels[0].id}"] [data-set-action="edit-channel"]`);
+    await page.waitForExpression(`document.querySelector('.ce-modal #ceKey')`, { timeoutMs: 5000, label: '通道编辑弹窗' });
+    const keyInfo = await ev(`(() => { const i = document.querySelector('#ceKey'); return { v: i.value, t: i.type, ph: i.placeholder }; })()`);
+    assert(keyInfo.v === '' && keyInfo.t === 'password' && keyInfo.ph.includes('已配置'), '通道 Key 输入框应保持为空且仅显示已配置占位');
+    assert((await textOf('.ce-modal')).includes('保存通道'), '通道编辑弹窗缺少保存按钮');
+    await click('.ce-modal [data-ce-action="cancel"]');
+    await page.waitForExpression(`!document.querySelector('.ce-modal')`, { timeoutMs: 4000, label: '关闭通道弹窗' });
     const secText = await textOf('#sec-people');
     assert(secText.includes('口味分析报告口吻') && secText.includes('创作对话口吻') && secText.includes('只换口吻，不改数据与正文'), '口吻开关说明缺失');
-    return { summary: '六分区齐全；3 个密钥框均为空密码框，仅显示「已配置（掩码）」' };
+    return { summary: `通道 ${before.channels.length} 个、任务 15 行/4 组、文本思考滑条 ${sliderCount} 个；密钥仅掩码不回显` };
   });
 
-  await step('设置页：保存（不传 Key → 保持原 Key）、测试三个连接、拉取模型并填入', async () => {
+  await step('设置页：通道测试连接（文本/生图/向量）→ 新增通道（拉取模型勾选/草稿测试/保存）→ 删除；任务分配与能力校验', async () => {
     const before = (await api('/api/v1/settings')).body.data.settings;
-    await click('[data-set-action="save-api"]');
-    await page.waitForExpression(`!document.querySelector('[data-set-action="save-api"]').disabled && document.querySelector('#apiBox .test-result.ok') === null`, { timeoutMs: 5000, label: '保存完成' }).catch(() => {});
-    await sleep(250);
-    const after = (await api('/api/v1/settings')).body.data.settings;
-    assert(after.textModel.apiKeyConfigured && after.imageModel.apiKeyConfigured && after.embedding.apiKeyConfigured, '保存后密钥不应丢失');
-    assert(after.textModel.baseUrl === before.textModel.baseUrl && after.textModel.model === before.textModel.model, '未改动的模型设置应保持不变');
-    // 测试三个连接（会先保存表单再测）
-    await click('[data-set-action="test-api"][data-kind="text"]');
-    await page.waitForExpression(`Array.from(document.querySelectorAll('#apiBox .test-result')).some(e => e.innerText.includes('文本模型连接成功'))`, { timeoutMs: 10000, label: '文本模型测试' });
-    await click('[data-set-action="test-api"][data-kind="image"]');
-    await page.waitForExpression(`Array.from(document.querySelectorAll('#apiBox .test-result')).some(e => e.innerText.includes('画图模型连接成功'))`, { timeoutMs: 10000, label: '画图模型测试' });
-    await click('[data-set-action="test-api"][data-kind="embedding"]');
-    await page.waitForExpression(`Array.from(document.querySelectorAll('#apiBox .test-result')).some(e => e.innerText.includes('Embedding连接成功'))`, { timeoutMs: 10000, label: 'Embedding 测试' });
-    const results = await ev(`Array.from(document.querySelectorAll('#apiBox .test-result.ok')).map(e => e.innerText)`);
-    assert(results.length >= 1 && results.some((x) => x.includes('Embedding连接成功')), '测试结果面板应显示最新的成功结果');
-    // 拉取模型列表
-    await click('[data-set-action="list-models"][data-kind="text"]');
-    await page.waitForExpression(`document.querySelector('#apiBox .model-chips .pick-chip')`, { timeoutMs: 8000, label: '拉取文本模型列表' });
-    const chipCount = await ev(`document.querySelectorAll('#apiBox .model-chips .pick-chip').length`);
-    assert(chipCount >= 2, '模型列表应至少有 2 个 mock 模型');
-    await click('#apiBox [data-set-action="pick-model"][data-model="deepseek-flash"]');
-    const modelVal = await ev(`document.querySelector('#apiBox [data-api="text.model"]').value`);
-    assert(modelVal === 'deepseek-flash', '点击模型 chip 应回填模型输入框');
-    return { summary: `文本/画图/Embedding 三组连接均成功（逐项断言）；拉取 ${chipCount} 个模型并回填` };
+    // 逐个测试现有通道（ch_text 文本 / ch_image 画图只列模型 / ch_embedding 向量真实短调用）
+    for (const ch of before.channels) {
+      await click(`.channel-card[data-channel-id="${ch.id}"] [data-set-action="test-channel"]`);
+      await page.waitForExpression(`(() => { const c = document.querySelector('.channel-card[data-channel-id="${ch.id}"]'); return c && !c.querySelector('[data-set-action="test-channel"] .spinner') && c.querySelector('.channel-test-out .test-result.ok') && !c.querySelector('.channel-test-out .test-result.bad'); })()`, { timeoutMs: 12000, label: `通道测试 ${ch.name}` });
+    }
+    const testTexts = await ev(`Array.from(document.querySelectorAll('.channel-test-out .test-result.ok')).map(e => e.innerText)`);
+    assert(testTexts.some((x) => x.includes('文本连接成功')), '文本通道测试结果缺失');
+    assert(testTexts.some((x) => x.includes('生图连接成功')), '生图通道测试结果缺失');
+    assert(testTexts.some((x) => x.includes('向量连接成功')), '向量通道测试结果缺失');
+    // 新增通道：自定义 provider + mock 地址 + Key → 拉取模型列表 → 勾选 image-main → 草稿测试连接 → 保存
+    await click('[data-set-action="new-channel"]');
+    await page.waitForExpression(`document.querySelector('.ce-modal #ceName')`, { timeoutMs: 5000, label: '添加通道弹窗' });
+    await fill('#ceName', 'E2E 草稿通道');
+    await fill('#ceProvider', 'custom');
+    await fill('#ceBase', mock.baseUrl);
+    await fill('#ceKey', 'test-ui-channel-key-123456');
+    await click('.ce-modal [data-ce-action="fetch-models"]');
+    await page.waitForExpression(`document.querySelector('.ce-modal .ce-fetched-item')`, { timeoutMs: 6000, label: '拉取模型列表' });
+    const fetchedIds = await ev(`Array.from(document.querySelectorAll('.ce-modal .ce-fetched-item .mp-id')).map(e => e.innerText)`);
+    assert(fetchedIds.includes('image-main') && fetchedIds.includes('deepseek-flash') && fetchedIds.includes('image-fallback'), '拉取到的模型列表不完整');
+    await ev(`(() => { const items = [...document.querySelectorAll('.ce-modal .ce-fetched-item')]; const target = items.find(x => x.querySelector('.mp-id')?.innerText === 'image-main'); target.querySelector('input[type=checkbox]').click(); return true; })()`);
+    await click('.ce-modal [data-ce-action="add-fetched"]');
+    await page.waitForExpression(`Array.from(document.querySelectorAll('.ce-model-row [data-ce-field="model-id"]')).some(i => i.value === 'image-main')`, { timeoutMs: 4000, label: '勾选模型加入清单' });
+    assert((await ev(`Array.from(document.querySelectorAll('.ce-model-row')).find(r => r.querySelector('[data-ce-field="model-id"]').value === 'image-main')?.querySelector('.cap-toggle.on[data-cap="image"]') !== null`)), '拉取模型应按名称自动标记 image 能力');
+    await click('.ce-modal [data-ce-action="test"]');
+    await page.waitForExpression(`document.querySelector('.ce-modal .ce-test .test-result.ok')`, { timeoutMs: 8000, label: '草稿通道测试连接' });
+    await click('.ce-modal [data-ce-action="save"]');
+    await page.waitForExpression(`!document.querySelector('.ce-modal')`, { timeoutMs: 8000, label: '保存新通道' });
+    const added = await waitFor(async () => { const st = (await api('/api/v1/settings')).body.data.settings; const c = st.channels.find((x) => x.name === 'E2E 草稿通道'); return c ? st : false; }, { timeoutMs: 6000, label: '新通道已保存' });
+    const newCh = added.channels.find((x) => x.name === 'E2E 草稿通道');
+    assert(newCh.apiKey === '' && newCh.apiKeyConfigured === true && newCh.apiKeyMasked.includes('****'), '新通道 Key 应只回显掩码');
+    assert(!JSON.stringify(added).includes('test-ui-channel-key-123456'), '公开设置不得出现新通道 Key 明文');
+    assert(newCh.models.some((m) => m.id === 'image-main' && m.capabilities.includes('image')), '新通道模型能力应保存');
+    assert(added.channels.length === before.channels.length + 1, '通道数应 +1');
+    await page.waitForExpression(`document.querySelectorAll('.channel-card').length === ${before.channels.length + 1}`, { timeoutMs: 5000, label: '通道卡片刷新' });
+    // 删除新通道（确认）
+    await click(`.channel-card[data-channel-id="${newCh.id}"] [data-set-action="delete-channel"]`);
+    await page.waitForExpression(`document.querySelector('[data-confirm="yes"]')`, { timeoutMs: 4000, label: '删除通道确认' });
+    await click('[data-confirm="yes"]');
+    await waitFor(async () => (await api('/api/v1/settings')).body.data.settings.channels.length === before.channels.length, { timeoutMs: 6000, label: '通道已删除' });
+    await page.waitForExpression(`document.querySelectorAll('.channel-card').length === ${before.channels.length}`, { timeoutMs: 5000, label: '通道卡片刷新' });
+
+    // 能力校验（保存即拒绝）：把文本任务分配给 image 模型
+    const imgCh = before.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('image')));
+    const bad = await api('/api/v1/settings', { method: 'PUT', body: { taskModels: { outline: { channelId: imgCh.id, model: imgCh.models.find((m) => m.capabilities.includes('image')).id, thinking: 'auto' } } } });
+    assert(bad.status === 400 && bad.body.error.code === 'MODEL_CAPABILITY_MISMATCH', `能力不匹配应被服务端拒绝：${bad.status}/${bad.body?.error?.code}`);
+
+    // 任务分配 UI：修改 consistency 思考强度（滑条 → high → 自动保存）；复位 ↺ → Auto
+    await fill('[data-task-row="consistency"] [data-task-thinking]', '3');
+    const savedThink = await waitFor(async () => { const st = (await api('/api/v1/settings')).body.data.settings; return st.taskModels.consistency.thinking === 'high' ? st : false; }, { timeoutMs: 6000, label: '任务思考强度保存' });
+    assert(savedThink.taskModels.consistency.channelId === null && savedThink.taskModels.consistency.model === null, '只改思考强度不应改变自动模型');
+    await page.waitForExpression(`document.querySelector('[data-think-val="consistency"]')?.innerText === 'High'`, { timeoutMs: 3000, label: '滑条档位名显示 High' });
+    await click('[data-task-row="consistency"] [data-set-action="reset-thinking"]');
+    const resetThink = await waitFor(async () => { const st = (await api('/api/v1/settings')).body.data.settings; return st.taskModels.consistency.thinking === 'auto' ? st : false; }, { timeoutMs: 6000, label: '思考强度复位自动' });
+    assert(resetThink.taskModels.consistency.thinking === 'auto', '↺ 未恢复 Auto');
+    // 模型下拉选择（自动 → 指定文本模型）→ 恢复分组默认
+    const textCh = before.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('text')));
+    const textModelOpt = textCh.models.find((m) => m.capabilities.includes('text'));
+    await fill('[data-task-row="outline"] [data-task-model]', `${textCh.id}|${textModelOpt.id}`);
+    const assigned = await waitFor(async () => { const st = (await api('/api/v1/settings')).body.data.settings; return st.taskModels.outline.channelId === textCh.id && st.taskModels.outline.model === textModelOpt.id ? st : false; }, { timeoutMs: 6000, label: '任务模型分配保存' });
+    assert(assigned.taskModels.outline.channelId === textCh.id, '模型下拉未保存');
+    await page.waitForExpression(`document.querySelector('[data-task-group="writing"] [data-set-action="reset-group"]')`, { timeoutMs: 3000 });
+    await click('[data-task-group="writing"] [data-set-action="reset-group"]');
+    const groupReset = await waitFor(async () => { const st = (await api('/api/v1/settings')).body.data.settings; return st.taskModels.outline.channelId === null && st.taskModels.outline.model === null && st.taskModels.outline.thinking === 'auto' ? st : false; }, { timeoutMs: 6000, label: '分组恢复默认' });
+    assert(groupReset.taskModels.outline.channelId === null, '分组恢复默认未清空任务分配');
+    return { summary: `3 类通道连接测试通过；新增/拉取模型/草稿测试/保存/删除通道通过（Key 仅掩码）；能力不匹配被拒；任务滑条/模型下拉自动保存与复位/分组恢复默认通过` };
   });
 
   await step('设置页：人设新增（实时气泡预览）→ 报告口吻开关+人设 → 删除人设自动回退默认编辑', async () => {
@@ -1080,16 +1191,23 @@ try {
     return { summary: '开关保存正确；force=1 手动检查：有新版本（说明+外链）/ 暂无发布版本（404）渲染正确；开关关闭时仍可手动检查' };
   });
 
-  await step('设置页：外观切换（亮→暗→亮）并写入 localStorage', async () => {
+  await step('设置页：外观三卡片（亮/暗/跟随系统）→ 自动保存到服务端；localStorage 仅缓存', async () => {
+    assert((await ev(`document.querySelectorAll('#appearBox [data-set-action="set-theme"]').length`)) === 3, '外观应有亮色/暗色/跟随系统三张卡片');
     await click('#appearBox [data-set-action="set-theme"][data-value="dark"]');
-    await page.waitForExpression(`document.documentElement.dataset.theme === 'dark'`, { timeoutMs: 3000, label: '切到暗色' });
-    assert((await ev(`localStorage.getItem('deepfin.theme')`)) === 'dark', '主题未写入 localStorage');
+    await page.waitForExpression(`document.documentElement.dataset.theme === 'dark' && localStorage.getItem('deepfin.theme') === 'dark'`, { timeoutMs: 3000, label: '切到暗色' });
     assert((await ev(`document.querySelector('#appearBox [data-set-action="set-theme"][data-value="dark"]').classList.contains('active')`)), '暗色卡片未高亮');
-    await sleep(200);
+    await waitFor(async () => (await api('/api/v1/settings')).body.data.settings.theme === 'dark', { timeoutMs: 5000, label: '主题 dark 自动保存' });
+    // 跟随系统：不保存按钮即时 PUT；dataset.themePreference=system
+    await click('#appearBox [data-set-action="set-theme"][data-value="system"]');
+    await page.waitForExpression(`document.documentElement.dataset.themePreference === 'system' && localStorage.getItem('deepfin.theme') === 'system'`, { timeoutMs: 3000, label: '切到跟随系统' });
+    await waitFor(async () => (await api('/api/v1/settings')).body.data.settings.theme === 'system', { timeoutMs: 5000, label: '主题 system 自动保存' });
+    const sysInfo = await ev(`({ actual: document.documentElement.dataset.theme, prefersDark: matchMedia('(prefers-color-scheme: dark)').matches, active: document.querySelector('#appearBox [data-set-action="set-theme"][data-value="system"]').classList.contains('active') })`);
+    assert(sysInfo.actual === (sysInfo.prefersDark ? 'dark' : 'light') && sysInfo.active, '跟随系统应匹配 prefers-color-scheme 并高亮卡片');
+    // 切回亮色（自动保存）
     await click('#appearBox [data-set-action="set-theme"][data-value="light"]');
-    await page.waitForExpression(`document.documentElement.dataset.theme === 'light'`, { timeoutMs: 3000, label: '切回亮色' });
-    assert((await ev(`localStorage.getItem('deepfin.theme')`)) === 'light', '切回亮色未写入');
-    return { summary: '外观卡片与侧栏主题按钮共用同一主题状态，localStorage=light/dark' };
+    await page.waitForExpression(`document.documentElement.dataset.theme === 'light' && localStorage.getItem('deepfin.theme') === 'light'`, { timeoutMs: 3000, label: '切回亮色' });
+    await waitFor(async () => (await api('/api/v1/settings')).body.data.settings.theme === 'light', { timeoutMs: 5000, label: '主题 light 自动保存' });
+    return { summary: '外观三卡片（亮/暗/跟随系统）即时生效并自动 PUT /settings {theme}；localStorage 缓存 light/dark/system；system 匹配系统外观' };
   });
 
   await step('设置页：API Token 生成/启用 → 本界面继续可用 → 停用 → 重置（旧令牌失效）→ 停用', async () => {
@@ -1183,6 +1301,15 @@ try {
         if (name === 'taste') await page.waitForExpression(`document.querySelector('.taste-hero') && !document.querySelector('.pref-exs .spinner')`, { timeoutMs: 9000, label: '口味页截图就绪' });
         await sleep(260);
         await shot(`${theme}-${name}.png`);
+        // 本次分析选项（临时模型/思考档）截图（在单书页）
+        if (name === 'report') {
+          await click('.book-head [data-book-action="toggle-analysis-options"]');
+          await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]')`, { timeoutMs: 4000, label: '本次分析选项截图就绪' });
+          await sleep(180);
+          await shot(`${theme}-book-analysis-override.png`, { keepScroll: true });
+          await click('.book-head [data-book-action="toggle-analysis-options"]');
+          await sleep(120);
+        }
         // 新建作品弹窗截图（在作品页）
         if (name === 'works') {
           await click('[data-works-action="new"]');
@@ -1202,6 +1329,13 @@ try {
       await page.waitForExpression(`document.querySelector('#studioRight .char-card')`, { timeoutMs: 6000, label: '人物卡截图就绪' });
       await sleep(260);
       await shot(`${theme}-studio-chat.png`);
+      // 本次模型/思考强度（仅本次有效）展开截图
+      await click('[data-studio-action="toggle-chat-override"]');
+      await page.waitForExpression(`document.querySelector('#chatOverrideModel') && document.querySelector('#chatOverrideThink')`, { timeoutMs: 4000, label: '本次模型选择器截图就绪' });
+      await sleep(160);
+      await shot(`${theme}-studio-override.png`);
+      await click('[data-studio-action="toggle-chat-override"]');
+      await sleep(120);
       const firstCh = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items[0];
       await click(`#studioLeft [data-studio-action="open-chapter"][data-id="${firstCh.id}"]`);
       await page.waitForExpression(`document.querySelector('.chapter-view .chapter-read') && document.querySelectorAll('.chapter-read .ce-figure img').length >= 2`, { timeoutMs: 8000, label: '章节阅读截图就绪' });
@@ -1260,7 +1394,7 @@ try {
       await sleep(120);
     }
     await setTheme('light');
-    return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+创作台 5 视角+画图工坊 4 视角`).join(' / ')}）` };
+    return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+单书本次分析选项+创作台 6 视角+画图工坊 4 视角`).join(' / ')}）` };
   });
 
   // ============================================================ 8. 路由直链 / 刷新 / ?theme= / 键盘 Esc / 无报错汇总

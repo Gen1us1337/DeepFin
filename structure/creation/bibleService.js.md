@@ -39,3 +39,8 @@ const r = await bibleService.updateFromChapter(pid, { source:'manual_update' });
 
 ## 里程碑 4 增补
 - `localSummaryFromChapter` 与 `updateFromChapter` 的章节正文、摘要、筛选与引文校验均改用 `extractPlainText`（插图与图注不参与故事圣经更新/字数）；手动 `updateManual` 对人物/世界/时间线/伏笔校验口径不变。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `updateFromChapter(projectId, {chapterId, signal, source='auto_update', override=null}) -> {storyBible,changes,summary,chapterId,chapterNumber,chapterSummary,endingState,warnings,model}`：`this.llm.ensureConfigured('bible.update', override)`；`llm.chatJson({messages, taskId:'bible.update', override, temperature:0.2,maxTokens:8192,timeoutMs:180000,retries:1,signal})`（移除硬编码 thinking:false）。其余合并/摘要/manual 逻辑不变。
+

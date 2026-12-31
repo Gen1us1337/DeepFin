@@ -204,3 +204,50 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 图库一次取回项目全部图片并前端筛选，未分页；删除图片不可恢复；复制描述依赖剪贴板权限（失败提示手动复制）。
 - 未配置画图模型时图库/预设/描述仍可用，仅「开始画图」禁用并给设置引导；未配置文本模型时「生成画面情节描述」给引导。
 - 里程碑 6：无界面改动；旧图片记录的 `width/height` 由后端在读取图片库时按文件头懒回填（卡片宽高/详情随即显示），不再长期为 `null`。
+
+---
+
+## 11. v0.2.0 阶段 1：主题持久化、模型与思考设置、本次临时切换、桌面标题栏
+
+### 11.1 主题（`public/js/theme.js`）
+
+- 偏好：`light | dark | system`。`data-theme` 始终是实际外观（light/dark），`data-theme-preference` 是偏好；`deepfin:theme` 事件 detail 为 `{theme: 实际外观, preference: 偏好}`。
+- 服务端 `settings.theme` 为权威：`app.js` 启动先 `initTheme()`（localStorage 首帧防闪）→ `await hydrateThemeFromServer()`（`GET /settings` 校准；若 URL 带 `?theme=` 则以该偏好显示并 `PUT /settings` 写回）→ 再进入路由。
+- 任何切换（设置页外观三卡片或侧栏快捷）立即 `applyTheme()`：写 dataset/localStorage、通知 Electron 主进程（`window.deepfinDesktop.notifyTheme`）、`PUT /settings {theme}` 自动保存；无保存按钮。保存失败只 console.warn，下次启动仍以服务端为准。
+- `system` 使用 `matchMedia('(prefers-color-scheme: dark)')` 并监听 change 实时重绘；侧栏快捷切换在偏好为 system 时按当前实际外观切到另一个（变为显式 light/dark）。侧栏仍高亮当前实际外观对应按钮。
+- 设置 → 外观：三张卡片（亮色/暗色/跟随系统）`data-set-action="set-theme" data-value=...`，`aria-pressed` 与 `.active` 跟随偏好；说明改为「自动保存到服务端，localStorage 仅缓存」。
+
+### 11.2 设置页「模型与思考」（`pages/settings.js`）
+
+- `#apiBox` 顶部渲染 `#channelsCard`（提供商通道）+ `#tasksCard`（按任务分配）；旧版「文本/画图/Embedding」表单与检索方式保留 DOM 但收纳进折叠的 `<details id="advancedBox">`（「高级选项」），供旧配置兼容/回退；旧测试依赖的选择器仍在 DOM 中但默认不可见。
+- 通道卡片 `.channel-card[data-channel-id]`：名称、provider 标签（名称与预设同名时省略重复标签）、Key 状态（`已配置 Key sk-****xxxx` / `未配置 Key`）、Base URL、模型胶囊（`.model-pill` + 能力徽标 `.cap-badge.cap-text|image|embedding`）、测试结果（`channelTestResult[id]`）、操作按钮：编辑/测试连接/删除。测试连接调 `POST /channels/test {channelId}`（逐能力测试并显示成功/失败行）。
+- 新增/编辑通道弹窗（`.modal.ce-modal`，`openChannelModal(channelId)`）：
+  - 本地草稿 `d`（不直接改 settings）；字段 name/provider/baseUrl/apiKey/clearKey/models；provider 切换联动预设 Base URL/名称/默认模型（新建时替换 Base URL；编辑时仅在原 URL 为空或等于旧预设时替换）。
+  - 模型清单行 `.ce-model-row`：模型 id 输入（input 仅更新草稿不重绘）、能力切换按钮 `.cap-toggle[data-cap]`（至少保留一种）、移除；「手动添加」。
+  - 拉取模型列表：`POST /channels/fetch-models {channelId?, channel: 草稿}` → `d.fetched`；显示复选列表 `.ce-fetched-item`；勾选后「加入所选」按 `suggestedCapabilities` 加入（去重）。
+  - 草稿测试连接：`POST /channels/test {channelId?, channel: 草稿}` → `d.testResult`；Key 可先用未保存输入；未改的旧 Key 发送 `__KEEP__`。
+  - 保存：`PUT /settings {channels: 其余通道(toChannelPayload，Key 保持 __KEEP__/空) + 当前通道}`；成功后 `applySettings` 重绘；失败弹窗内展示错误（如能力/引用校验、Key 校验）。删除通道：确认后 `PUT /settings {channels: 剩余, taskModels: 受影响任务重置为自动}`（一次提交），避免任务引用已删除通道。
+- 任务分配：4 个 `<details class="task-group" data-task-group>`（口味分析/创作写作/辅助处理/画图与向量），默认展开；`summary` 右侧「恢复默认」`data-set-action="reset-group"`（`preventDefault` 不切换折叠）。
+  - 任务行 `.task-row[data-task-row]`：名称+id+说明；模型下拉 `[data-task-model]`（选项值 `channelId|model`，空值=自动，仅列能力匹配模型；onChange 立即 `PUT /settings {taskModels:{id:entry}}` 并重绘）；图片任务额外 `[data-task-fallback]`（同通道其他 image 模型）；文本任务思考控件。
+  - 思考控件 `.think-ctl[data-think-ctl]`：`input[type=range][data-task-thinking] min=0 max=4`（值映射 auto/off/low/high/max）+ `.think-ticks` 4 个档位点 + `.think-val` 英文档位名 + `↺` `data-set-action="reset-thinking"`；拖动即时更新显示并 380ms 防抖保存；`is-auto` 置灰。保存失败重新拉取 settings 并回滚显示。
+  - 分组恢复默认：一次 PUT 该组所有任务为 `{channelId:null,model:null,thinking:'auto',fallbackModel:null}`。
+- 初始加载并行 `GET /settings`、personas、health、`GET /model-catalog`；任务目录缺失时显示空提示。
+
+### 11.3 本次临时切换（override）UI
+
+- **创作台 `pages/work.js`**：对话输入区上方「本次模型：默认 · 思考：Auto 仅本次有效」按钮（`data-studio-action="toggle-chat-override"`）展开 `.chat-override-panel`：`#chatOverrideModel`（文本能力模型，`channelId|model`；空=默认）、`#chatOverrideThink`（同款 0–4 滑条 + `#chatOverrideThinkVal`）、「默认」复位（`reset-chat-override`）。状态在 `st.chatOverride`（不落盘）；`sendChat` 组 `override` 随 `POST /chat` 发送，成功后 `resetChatOverrideState(false)` 恢复默认；失败保留以便重试同一条。`loadInitial` 额外取 `GET /settings` 存 `st.modelSettings` 以生成能力模型列表。人物详情弹窗新增 `#charImageModel`（本次生图模型，image 模型），随 `POST /images/generate` 的 `override` 发送；成功后清空。页面重新加载时用 `capModels('image')` 生成选项。
+- **画图工坊 `pages/art.js`**：`st.modelSettings` + 配置判断 `hasConfiguredCapability()`（按 channels 能力与 apiKeyConfigured，而不是只看旧字段）；步骤 4 新增 `#artImageOverride`（`仅本次有效 · 只列 image 能力模型`），`st.imageOverride` 仅在本次页面会话保存，`generate`/`redrawRecord` 的请求体附带 `override:{channelId,model}`；切换作品清空。`afterGenerateError` 仅在 `IMAGE_MODEL_NOT_CONFIGURED` 时置 `models.image=false`。
+- **单书页 `pages/book.js`**：`state.modelSettings`（reloadData 并行取 `/settings`）+ `state.analysisOptionsOpen` + `state.analysisOverride.{map,reduce}`；按钮 `data-book-action="toggle-analysis-options"` 展开 `.analysis-override-panel`，每行：模型下拉 `[data-an-model="map|reduce"]` + 思考滑条 `[data-an-think]` + 对应档位名 `[data-an-think-val]` + 「默认」`reset-analysis-override`。`startAnalysis` 以 `override:{map?,reduce?}` 提交，然后清空并收起（仅本次有效）。面板打开状态在重新 paint 时保持（`state.analysisOptionsOpen`）。
+
+### 11.4 桌面自绘标题栏（`public/js/app.js` + `index.html`）
+
+- `index.html` `<body>` 首部新增 `<header class="titlebar" id="titlebar">`；浏览器默认 `display:none`。
+- `initDesktopShell()`：检测 `window.deepfinDesktop?.isDesktop` 后给 `body` 加 `.desktop-shell`，填充 `.tb-brand`（鱼图标+「知鱼 DeepFin」）+ `.titlebar-actions` 三个按钮（最小化 `data-win="minimize"` / 最大化↔还原 `data-win="maximize"` / 关闭 `data-win="close"`，带 `aria-label`/`title` 与内联 SVG）；点击调 preload 对应方法；双击非按钮区域调 `toggleMaximize`；订阅 `onWindowState` 切换 `body.is-maximized` 并更新最大化按钮图标/标签。
+- CSS：桌面壳下 `body` 透明、`.titlebar` 固定顶部 38px 且圆角 12px（顶部）、`.app` 高 `calc(100vh - 38px)` 且底部圆角 12px、`.sidebar/.main` 高 100%；`.is-maximized` 时 `.titlebar/.app` 圆角归零。标题栏 `-webkit-app-region: drag`，按钮区 `no-drag`。
+- 浏览器截图/e2e 仍以普通页面运行（无 desktop-shell）；桌面窗口实测见 `tests/ui/desktop-dev.mjs`。
+
+### 11.5 自测更新（2026-12-31，全 mock 上游 + Electron 开发模式）
+
+- `node tests/ui/real-ui.mjs`：**33/33 步通过**（最终一轮 121.6s，截图 **37 张**）：新增断言覆盖新设置页（3 通道/15 任务/4 组/13 文本滑条）、通道测试三类能力、新增通道（拉取模型勾选/草稿测试/保存/删除）、任务分配（滑条自动保存/↺/分组恢复默认/能力不匹配 400）、外观三卡片（暗/跟随系统/亮 自动 PUT）、创作台本次模型（`deepseek-v4-pro` + `high` 请求断言 + 发送后恢复默认）、画图工坊与人物生图临时模型（`image-fallback` 请求断言、不写入 taskModels）、单书本次分析（map `deepseek-v4-pro/high`、reduce `deepseek-flash/low` 请求断言）。
+- 新增 `node tests/ui/desktop-dev.mjs`：**7/7 步通过**（最终一轮 29.9s）：开发模式 Electron 窗口自绘标题栏/透明背景/12px 圆角、最大化去圆角/还原恢复/双击切换、亮暗 6 张窗口截图（`desktop-window-{light,dark}-{library,studio,settings}.png`，透明角 alpha=0）、自绘关闭按钮退出释放端口、全新 userData/换端口重启从服务端恢复暗色主题。**本轮未重新打包 exe**（最终阶段统一打包；打包版需加 CLI `--no-sandbox --disable-gpu` 才能在本机启动，见 docs/DESKTOP.md §11）。
+- 截图更新：`docs/screenshots/` 现共 **47 张**（37 张浏览器：亮/暗各 6 页基础 12 + 新建作品弹窗 2 + 单书本次分析选项 2 + 创作台 6 视角 12 + 画图工坊 4 视角 8 + 新建后创作台空态 1；另 4 张旧桌面 exe 截图 + 6 张 v0.2.0 桌面窗口截图；`_fail.png` 已清理）。

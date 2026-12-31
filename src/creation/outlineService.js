@@ -86,9 +86,9 @@ export class OutlineService {
    * @param {{instructions?: string}} [opts]
    * @returns {Promise<task>}
    */
-  async startGenerate(projectId, { instructions } = {}) {
+  async startGenerate(projectId, { instructions, override = null } = {}) {
     const project = await this.store.getProject(projectId);
-    this.llm.ensureConfigured();
+    this.llm.ensureConfigured('outline', override);
     if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > 2000)) {
       throw validationError('instructions', 'instructions 必须是不超过 2000 字的字符串');
     }
@@ -99,16 +99,16 @@ export class OutlineService {
         throw new AppError(ErrorCodes.PROJECT_BUSY, '这部作品有正在运行的任务（大纲生成或自动连写），请等待完成或先暂停/取消', { status: 409, details: { taskId: active.id, type: active.type } });
       }
       return this.tasks.startTask('outline_generate', { projectId, title: project.title, broadcastProgress: false }, async (ctrl) => {
-        return this._runGenerate(projectId, ctrl, { instructions: typeof instructions === 'string' ? instructions.trim() : '' });
+        return this._runGenerate(projectId, ctrl, { instructions: typeof instructions === 'string' ? instructions.trim() : '', override });
       });
     });
   }
 
-  async _chatOutline(messages, { signal } = {}) {
-    return this.llm.chatJson({ messages, temperature: 0.5, maxTokens: 8192, timeoutMs: 240000, retries: 1, signal });
+  async _chatOutline(messages, { signal, override = null } = {}) {
+    return this.llm.chatJson({ messages, taskId: 'outline', override: override || null, temperature: 0.5, maxTokens: 8192, timeoutMs: 240000, retries: 1, signal });
   }
 
-  async _runGenerate(projectId, ctrl, { instructions, signal }) {
+  async _runGenerate(projectId, ctrl, { instructions, signal, override = null }) {
     const nowIso = () => this.now().toISOString();
     const project = await this.store.getProject(projectId);
     const modeLabel = MODE_LABELS[project.writingMode] || '原创参照';
@@ -143,7 +143,7 @@ export class OutlineService {
     let res = null;
     for (let attempt = 0; attempt < 2 && !cleaned; attempt++) {
       try {
-        res = await this._chatOutline(messages, { signal });
+        res = await this._chatOutline(messages, { signal, override });
         cleaned = sanitizeOutline(res.data, { chapterLength: project.chapterLength });
       } catch (err) {
         lastErr = err;

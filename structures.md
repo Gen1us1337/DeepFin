@@ -1,7 +1,8 @@
 # structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**里程碑 6 / v0.1.0 发布准备完成（收尾验收 + 真实组合链路冒烟 + 旧图片宽高回填 + EPUBCheck + 发布文档 + 最终打包）** · 共 **129** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 4、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 22（含 ui 3）、update 1。
+> 当前状态：**v0.2.0 阶段 1（模型通道 + 按任务分配 + 思考强度 + 临时切换 + 主题自动保存/跟随系统 + Electron 无边框圆角窗口 + 设置页收纳；未重新打包 exe）** · 共 **133** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 6、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 11、tests 24（含 ui 4）、update 1。
+> v0.2.0 阶段 1 新增（4 份）：`src/models/taskCatalog.js`、`src/models/modelResolver.js`（文档在 `models/`）、`tests/model-channels.test.mjs`、`tests/ui/desktop-dev.mjs`。同步更新 35 份既有文档（追加“v0.2.0 阶段 1 增补”）：electron main/preload，public index/app/theme/pages（settings/work/art/book）/styles.app.css，config defaults/settings，core errors，api routes/routes.projects/routes.creation，creation 9 个服务，models llm/embedding/image，taste analyzer/globalTaste，tests api/projects-api/ui-real-ui，root package.json/gitignore。文档新增 `docs/MODELS.md`；更新 `docs/API.md §16`、`docs/ARCHITECTURE.md §21`、`docs/FRONTEND.md §11`、`docs/DEVELOPMENT.md §17`、`docs/DESKTOP.md §11`、README（v0.2.0 进行中）、CHANGELOG（0.2.0 进行中）。
 > 里程碑 6 新增：`tests/smoke/real-release.mjs`（文档 `tests/smoke-real-release.md`）共 1 份。同步更新（“里程碑 6 增补”）：`creation/projectImages.js.md`（`_backfillDimensions` 旧记录宽高懒回填）、`tests/art.test.mjs.md`（回填断言）、`tests/smoke-real-art.md`（修复后重跑记录）、`root/package.json.md`（`smoke:release`）、`root/gitignore.md`（`last-release-*`）；文档：README 终稿（v0.1.0、FAQ、致谢、Release 附件说明）、`CHANGELOG.md`、`docs/RELEASE_NOTES_v0.1.0.md`、`docs/DESKTOP.md §10`（最终打包/SHA256/NSIS 冒烟）、`docs/DEVELOPMENT.md §16`、`docs/API.md §15.9`（M6 备注）。
 > 里程碑 5 新增：`src/creation/artService.js`、`public/js/pages/art.js`、`tests/art.test.mjs`、`tests/smoke/real-art.mjs`（文档 `tests/smoke-real-art.md`）共 4 份。同步更新（“里程碑 5 增补”）：creation 的 projectImages/characterService/projectService/prompts，app/app.js，api/routes.projects.js，public 的 app.js/router.js/pages/work.js（人物图鉴新流程）/styles.app.css，tests/helpers.mjs、tests/projects-api.test.mjs、tests/ui/real-ui.mjs（33 步/33 图）、tests/ui/desktop-smoke.mjs（8 步）、root/package.json（smoke:art 脚本）；docs 更新 README、API §15、ARCHITECTURE §19、FRONTEND §10、DEVELOPMENT §15、DESKTOP §9。
 > 里程碑 4 历史：新增 `contentMarkdown.js`、`projectImages.js`、`exporter.js`、`public/js/{content,download,imagePicker}.js`、`tests/studio.test.mjs`（7）；同步更新 20 份既有文档；docs 更新 API §14、ARCHITECTURE §18、FRONTEND §9、DEVELOPMENT §14、DESKTOP §8、README。
@@ -101,12 +102,14 @@
 - [loader.js](structure/plugins/loader.js.md) — `PluginManager` 安装/启用/禁用/卸载/自动加载/失败隔离。
 - [market.js](structure/plugins/market.js.md) — `MarketManager` 注册表读取、列表、下载安装、错误归一化。
 
-## 8. models 模型适配（4）
+## 8. models 模型适配（6）
 
+- [taskCatalog.js](structure/models/taskCatalog.js.md) — v0.2.0：15 个任务/4 分组/能力与提供商预设；模型名能力推断；旧设置→通道迁移；任务分配强校验；思考强度→请求参数映射（DeepSeek 实测 off→none/low/high/max 等）。
+- [modelResolver.js](structure/models/modelResolver.js.md) — v0.2.0：`resolveTaskModel(settings, taskId, override)` / `resolveFromEffective` / `listCapabilityModels`；override 优先、自动兜底、能力/备用校验。
 - [upstream.js](structure/models/upstream.js.md) — 上游 HTTP、超时、错误分类、脱敏、重试。
-- [llm.js](structure/models/llm.js.md) — `LLMAdapter`（chat / chatJson / chatStream / testConnection / listModels）。
-- [embedding.js](structure/models/embedding.js.md) — `EmbeddingAdapter`（批量、排序、维度校验、testConnection）。
-- [image.js](structure/models/image.js.md) — `ImageAdapter`（b64/url 保存、备用模型、零成本连通测试）。
+- [llm.js](structure/models/llm.js.md) — `LLMAdapter`（v0.2.0 按 taskId/override 解析通道/模型/思考强度；草稿 channel 测试/拉取；不支持参数剥离重试）。
+- [embedding.js](structure/models/embedding.js.md) — `EmbeddingAdapter`（v0.2.0 任务 embedding/override/草稿 channel；批量、排序、维度校验、testConnection）。
+- [image.js](structure/models/image.js.md) — `ImageAdapter`（v0.2.0 任务 image.generate/override/备用模型；b64/url 保存、零成本连通测试）。
 
 ## 9. retrieval 检索（4）
 
@@ -178,8 +181,9 @@
 - [run-desktop.mjs](structure/scripts/run-desktop.mjs.md) — `npm run desktop` 包装：清除 `ELECTRON_RUN_AS_NODE` 后启动 Electron 开发窗口。
 - [build-launcher.mjs](structure/scripts/build-launcher.mjs.md) — 用系统 csc.exe 编译 `dist/知鱼 DeepFin.exe` 启动器（含 `scripts/launcher/DeepFinLauncher.cs` 的入口/参数/退出码/旧内核沙箱兼容说明）。
 
-## 15. tests 测试（22）
+## 15. tests 测试（24）
 
+- [model-channels.test.mjs](structure/tests/model-channels.test.mjs.md) — v0.2.0：迁移、通道 CRUD/Key/主题、任务路由与思考映射、override 不落盘、能力校验、Image/Embedding 路由、通道测试/拉取/模型目录 API（5 用例；npm test 共 96）。
 - [art.test.mjs](structure/tests/art.test.mjs.md) — 里程碑 5：画风预设/默认画风、画面情节描述（人物/自由创作/未配置/校验）、出图（人物/自由创作/画风优先/默认画风/宽高/`asPortrait` 联动/错误路径）、图库编辑·插入章节·删除·宽高解析（4 用例；M6 追加旧图片宽高懒回填断言；npm test 共 91）。
 - [smoke-real-art.md](structure/tests/smoke-real-art.md) — 里程碑 5 真实冒烟脚本 `tests/smoke/real-art.mjs`（deepseek-flash 1 次画面情节描述 + 硅基流动 1 张真实生图；运行方式/结果/成本/脚本修复记录；M6 修复后重跑通过）。
 - [smoke-real-release.md](structure/tests/smoke-real-release.md) — 里程碑 6 发布前组合真实链路冒烟 `tests/smoke/real-release.mjs`（导入→分析→我的口味→原创作品→大纲→写第 1 章→场景描述→1 张真实生图→插章→单章/全书 TXT+EPUB 导出→核对；真实调用次数/费用/结果/EPUBCheck 说明）。
@@ -188,6 +192,7 @@
 - [ui/cdp.mjs](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（无头 Edge 启动、表达式求值、文件输入、截图、错误/CSP 采集）。
 - [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（里程碑 5：**33 步 + 33 张亮暗截图**；在 M4 全流程基础上新增画图工坊 4 步：人物出图/结果编辑·重画/自由创作·默认画风·筛选·上传/插入章节+人物图鉴联动；mock 上游 + 真实后端）。
 - [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；里程碑 5：**8 步**；目录/导入/设置/进入创作台/进入画图工坊/退出释放端口；4 张截图含 `desktop-exe-art.png`）。
+- [ui/desktop-dev.mjs](structure/tests/ui/desktop-dev.mjs.md) — v0.2.0：开发模式 Electron 窗口实测（**7 步**；自绘标题栏/透明圆角/最大化还原/双击、亮暗 6 张窗口截图 `desktop-window-*`、自绘关闭释放端口、清空 localStorage+换端口重启从服务端恢复主题）。
 - [helpers.mjs](structure/tests/helpers.mjs.md) — 测试启动器、mock 上游、口味 mock 处理器、EPUB 夹具、SSE 读取（M3：`waitForTask` 终态加 `cancelled`）。
 - [core.test.mjs](structure/tests/core.test.mjs.md) — core 基础模块单测。
 - [books.test.mjs](structure/tests/books.test.mjs.md) — 解析、章节、存储、导入错误路径单测。
@@ -392,6 +397,15 @@
 - 后端：`creation/projectImages.js.md`（`_backfillDimensions` 旧记录宽高懒回填，list/get 调用；缺失文件保持 null）、`tests/art.test.mjs.md`（第 4 用例回填断言）。
 - 测试/配置：`tests/smoke-real-art.md`（脚本修复后 M6 重跑 4/4、22.4s、完整 image 结果块）、`root/package.json.md`（`smoke:release`）、`root/gitignore.md`（`tests/smoke/last-release-*`）。
 - 文档：`docs/API.md §15.9`（M6 备注：懒回填、无新增端点/错误码、EPUBCheck 结论）、`docs/FRONTEND.md` M6 备注、`docs/DESKTOP.md §10`（最终打包/SHA256、desktop-smoke 8/8、NSIS 尝试记录）、`docs/DEVELOPMENT.md §16`（M6 修补/真实冒烟/EPUBCheck/NSIS/全历史检查/打包/遗留）、`docs/ARCHITECTURE.md §20`（发布前验证与仓库卫生）、README 终稿、`CHANGELOG.md`、`docs/RELEASE_NOTES_v0.1.0.md`。
+
+## 本轮摘要（v0.2.0 阶段 1，2026-12-31）
+
+- 范围：多提供商通道 + 模型能力标签；15 任务按能力分配（`keywords.suggest` 预留）+ 思考强度（Auto + off/low/high/max）+ 每组恢复默认；临时 override（创作台本次模型、画图工坊/人物本次生图模型、单书本次分析抽取/总评）；主题自动保存 + 跟随系统；Electron 无边框透明圆角窗口 + 自绘标题栏；设置页收纳（旧直连表单折叠在「高级选项」）；package.json 0.2.0；**暂不重新打包 exe**。
+- 真实探测：官方 DeepSeek `deepseek-flash` 10 次极小请求（≤10）：baseline 200、`thinking:{type:'disabled'}` 200 无 reasoning、`reasoning_effort: low/high/max` 200、`none` 200 无 reasoning、`off/bogus` 422（枚举 `none,minimal,low,medium,high,xhigh,ultra,max`）；同题 `none` 0 reasoning vs `high` 78 reasoning_tokens。结论与表见 `docs/MODELS.md §3`。
+- 验证：`npm test` **96/96**（约 42s；原 91 + `model-channels.test.mjs` 5）；`node tests/ui/real-ui.mjs` **33/33**（最终一轮 121.6s，**37 张浏览器截图**，JS/CSP/console.error 0）；`node tests/ui/desktop-dev.mjs` **7/7**（最终一轮 29.9s，**6 张窗口截图**，透明角 alpha=0）；本轮真实 API 仅 10 次探测请求，无画图/embedding 真实调用。
+- 文档：新增 `docs/MODELS.md`；追加 `docs/API.md §16`、`docs/ARCHITECTURE.md §21`、`docs/FRONTEND.md §11`、`docs/DEVELOPMENT.md §17`、`docs/DESKTOP.md §11`；README/CHANGELOG 标注 v0.2.0 进行中；新增 4 份 structure 文档 + 35 份既有文档“v0.2.0 阶段 1 增补”；截图新增 `{light,dark}-{book-analysis-override,studio-override}.png` 与 `desktop-window-{light,dark}-{library,studio,settings}.png`（共 47 张：37 张浏览器 + 4 张旧桌面 exe + 6 张桌面窗口）。
+- 未完成/限制：未重新打包 exe（`dist/` 仍 v0.1.0，不含本轮功能）；`desktop-smoke.mjs` 未在本轮重跑且断言需适配新设置页；本机开发 Electron 需 CLI `--no-sandbox --disable-gpu`，最终启动器需检查兼容参数；关键词检索/逐章分析改造在后续阶段；非 DeepSeek 思考强度为尽力映射；exe 未签名/NSIS 未验证等 M6 遗留保持。
+- 工作区提醒：`research/README.md`、`research/sources.md` 及 `research/notes/*` 存在外部改动/未跟踪文件，**未由本轮修改、未纳入提交**（保持只读基线）。
 
 ## 本轮摘要（里程碑 6 / v0.1.0 收尾）
 

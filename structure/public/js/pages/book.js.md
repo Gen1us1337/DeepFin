@@ -44,3 +44,15 @@ await copyWithToast(q.text, '原文例句已复制');
 - import `renderBookChapterHtml`（`../content.js`）：章节试读 `previews[index]` 改为保存完整 `content`；展开时用 `renderBookChapterHtml(content, { esc, assetUrl: aid => api.withToken('/api/v1/books/'+id+'/assets/'+aid), maxChars:900 })` 渲染（原书 `asset:` 插图显示为 `.ce-figure img` + 图注，纯文本超 900 字截断并显示「仅预览前段」）。
 - 书信息头 `.bh-meta` 在 `Number(b.imageCount)>0` 时追加「N 张原书插图（仅预览/阅读显示，口味分析只用文字）」。
 - 试读字数仍用后端 `charCount`（纯文本口径）；分析/档案/编辑逻辑未改。
+
+## v0.2.0 阶段 1 增补
+### 职责/签名增补（v0.2.0 本次分析选项）
+- 模块常量 `AN_THINK_LEVELS/LABELS/INDEX`（auto/off/low/high/max）；`state` 新增 `modelSettings`、`analysisOptionsOpen`、`analysisOverride: {map:{channelId,model,thinking}, reduce:{...}}`。
+- 辅助：`anCapModels(cap)`（从 modelSettings.channels 列 text 模型）、`anParse(v) -> {channelId,model}`、`buildAnalysisOverride() -> {map?,reduce?}|null`（只带有值的字段）、`analysisOverridePanelHtml() -> string`（title 行 + 两行：`[data-an-model="map|reduce"]` 模型下拉、`[data-an-think="map|reduce"]` range 0..4 滑条、`[data-an-think-val]` 档位名、`[data-book-action="reset-analysis-override"][data-part]`）。
+- `reloadData` 并行 GET /settings 存 state.modelSettings；HTML 头部 `.bh-actions` 新增 `[data-book-action="toggle-analysis-options"]` 按钮与面板（在「开始/重新分析」旁，运行中禁用）；`startAnalysis()` 请求体 `override ? {override} : {}`（POST /books/:id/analyze），开始后重置 override 并收起面板。
+- 事件：`onClick` 新增 toggle-analysis-options / reset-analysis-override；新增容器 `input`（滑条更新 state/档位显示）与 `change`（模型下拉更新 state → paint 保持面板展开）监听并在 `ctx.onCleanup` 移除。
+### 依赖/数据流
+- 仅新增 GET /settings 与 POST /analyze 的 override 字段；不改变报告/编辑/章节预览流程。
+### 限制
+- 选项仅本次分析有效，不落盘；若所选模型在该通道不存在/能力不符，由后端返回清晰错误。
+

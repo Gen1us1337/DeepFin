@@ -26,3 +26,8 @@ const sse = await readSse(`${ctx.base}/api/v1/tasks/${taskId}/events`, { until: 
 
 ## 限制 / 备注
 用例 5 末尾会把临时实例的 `market.registryUrl` 改成不存在的文件并断言 `MARKET_UNAVAILABLE`（不修改仓库文件）；用例 7 的 SSE 断言依赖 mock 分析足够快（已完成任务可快照）。`POST /taste/rebuild` 并发 409 未在 API 测试覆盖（单元/管线测试覆盖 NO_ANALYZED_BOOKS 与正常重建）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 健康检查版本断言更新为 `0.2.0`（package.json 升版）；其余断言不变。新增模型/通道相关 API 测试在 `tests/model-channels.test.mjs`（见对应文档）。
+

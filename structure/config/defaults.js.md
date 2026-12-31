@@ -47,3 +47,12 @@ cloneSettings(DEFAULT_SETTINGS).theme // 'light'
 - 新增 `creation: { autoStoryBible: true, autoConsistency: true }`（仅控制全自动连写每章写后的自动步骤）。
 - `security.maxImageBytes: 8 * 1024 * 1024`（形象图上传/生成落盘上限）。
 - 其余默认项不变；设置合并顺序仍为 defaults ← env ← data/settings.json。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 导入 `buildDefaultTaskModels`；`DEFAULT_SETTINGS` 新增：
+  - `channels: []`（旧无 channels 时由迁移函数在 effective 中生成，默认不落盘）
+  - `taskModels: buildDefaultTaskModels()`（15 个任务，全部 `{channelId:null, model:null, thinking:'auto', fallbackModel:null}`）
+- `ENUMS` 新增 `'channels.provider': ['deepseek','siliconflow','openrouter','openai','custom']`；`theme` 仍 `['light','dark','system']`。
+- 旧字段 `textModel/imageModel/embedding` 全部保留（迁移来源 + 兼容）。
+

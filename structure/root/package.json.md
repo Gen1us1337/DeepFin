@@ -61,3 +61,8 @@ npm run smoke:real
 
 ## 里程碑 6 增补
 - `scripts` 新增 `"smoke:release": "node tests/smoke/real-release.mjs"`（发布前组合真实链路冒烟：真实分析/大纲/写章/场景描述 + 1 张真实生图 + 导出，非必要不跑；不进 `npm test`）。其余依赖/打包配置不变。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `version: "0.2.0"`（其余脚本/依赖/build 配置不变；未新增依赖；`package-lock.json` 根版本同步为 0.2.0）。本轮未重新打包 exe/dist。
+

@@ -125,7 +125,7 @@ export class ChatService {
    * @param {{message:string, action?:string, chapterId?:string}} body
    * @returns {Promise<object>} { requestedAction, action, reply, draft, chapterId, chapter, messages:{user, assistant}, persona, warnings }
    */
-  async chat(projectId, { message, action = 'auto', chapterId } = {}) {
+  async chat(projectId, { message, action = 'auto', chapterId, override = null } = {}) {
     if (typeof message !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'message 必须是字符串', { status: 400, details: { field: 'message' } });
     const msg = message.trim();
     if (!msg) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'message 不能为空', { status: 400, details: { field: 'message' } });
@@ -159,7 +159,7 @@ export class ChatService {
 
     // 纯回复（咨询）——不修改正文，自动连写期间也允许
     if (finalAction === 'reply') {
-      this.llm.ensureConfigured();
+      this.llm.ensureConfigured('chat.reply', override);
       const taste = await buildTasteProfileText({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
       const bible = await this.store.getBible(projectId);
       const summary = await this.store.getSummary(projectId);
@@ -176,10 +176,10 @@ export class ChatService {
         recentMessages: existingMessages,
         message: msg,
       });
-      const res = await this.llm.chat({ messages, temperature: 0.7, maxTokens: 4096, timeoutMs: 150000, retries: 1, label: '创作对话回复', thinking: false });
+      const res = await this.llm.chat({ messages, taskId: 'chat.reply', override: override || null, temperature: 0.7, maxTokens: 4096, timeoutMs: 150000, retries: 1, label: '创作对话回复' });
       const rawReply = String(res.content || '').trim();
       if (!rawReply) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回对话回复', { status: 502 });
-      const persona = await this.personaService.wrap({ switchKey: 'chat', content: rawReply, taskLabel: '创作对话回复', maxTokens: 4096 });
+      const persona = await this.personaService.wrap({ switchKey: 'chat', content: rawReply, taskLabel: '创作对话回复', maxTokens: 4096, override: override || null });
       const reply = persona.content;
       const userMsg = { id: newId('m', 4), role: 'user', content: msg, action: requestedAction, chapterId: resolved.chapter?.id || null, createdAt };
       const assistantMsg = { id: newId('m', 4), role: 'assistant', content: reply, action: 'reply', requestedAction, chapterId: targetChapter?.id || null, hasDraft: false, createdAt: nowIso() };
@@ -199,16 +199,16 @@ export class ChatService {
       throw new AppError(ErrorCodes.OUTLINE_NOT_FOUND, '还没有大纲和章节，请先生成大纲（POST /projects/:id/outline/generate）', { status: 404, details: { projectId } });
     }
     await this.chapterService.assertNoAutoWrite(projectId);
-    this.llm.ensureConfigured();
+    this.llm.ensureConfigured(finalAction === 'write_chapter' ? 'chapter.write' : 'chapter.revise', override);
     let result;
     if (finalAction === 'write_chapter') {
-      result = await this.chapterService.generate({ projectId, chapterId: editTarget.id, instructions: msg, action: 'generate' });
+      result = await this.chapterService.generate({ projectId, chapterId: editTarget.id, instructions: msg, action: 'generate', override });
     } else {
-      result = await this.chapterService.generate({ projectId, chapterId: editTarget.id, instructions: msg, action: finalAction });
+      result = await this.chapterService.generate({ projectId, chapterId: editTarget.id, instructions: msg, action: finalAction, override });
     }
     const actualAction = result.action; // 可能是 generate（如 continue 遇到空章节时按整章生成）
     const rawReply = confirmReply(actualAction, result.chapter, result.version, result.warnings || []);
-    const persona = await this.personaService.wrap({ switchKey: 'chat', content: rawReply, taskLabel: '创作对话回复', maxTokens: 4096 });
+    const persona = await this.personaService.wrap({ switchKey: 'chat', content: rawReply, taskLabel: '创作对话回复', maxTokens: 4096, override: override || null });
     const reply = persona.content;
     const userMsg = { id: newId('m', 4), role: 'user', content: msg, action: requestedAction, chapterId: editTarget.id, createdAt };
     const assistantMsg = {

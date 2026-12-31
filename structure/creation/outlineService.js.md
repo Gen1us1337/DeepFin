@@ -29,3 +29,9 @@ const task = await outlineService.startGenerate(pid, { instructions:'突出旧�
 const view = await outlineService.getOutlineView(pid);   // view.volumes[0].chapters[i].status
 ```
 测试：`tests/creation.test.mjs`、`tests/projects-api.test.mjs`（生成/编辑/确认/自动确认/未确认拦截）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `startGenerate(projectId, {instructions, override=null})`：`ensureConfigured('outline', override)`；override 随任务 runner 传入 `_runGenerate`。
+- `_chatOutline(messages, {signal, override=null})`：`chatJson({taskId:'outline', override, temperature:0.5,maxTokens:8192,timeoutMs:240000,retries:1,signal})`；生成/清洗/保存/确认逻辑不变。
+

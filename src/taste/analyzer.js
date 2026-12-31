@@ -86,9 +86,20 @@ export class BookAnalyzer {
    * @param {{supplement?: string, updateGlobal?: boolean}} [opts]
    * @returns {Promise<object>} task（含 id）
    */
-  async startAnalysis(bookId, { supplement, updateGlobal } = {}) {
+  async startAnalysis(bookId, { supplement, updateGlobal, override } = {}) {
     const meta = await this.bookStore.getMeta(bookId); // 不存在 → BOOK_NOT_FOUND
-    this.llm.ensureConfigured(); // 未配置 → MODEL_NOT_CONFIGURED（不创建任务）
+    if (override !== undefined && override !== null) {
+      if (typeof override !== 'object' || Array.isArray(override)) {
+        throw new AppError(ErrorCodes.VALIDATION_ERROR, 'override 必须是对象（可含 map / reduce 两个本次临时覆盖）', { status: 400, details: { field: 'override' } });
+      }
+      for (const key of Object.keys(override)) {
+        if (!['map', 'reduce'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${key}（仅支持 map / reduce）`, { status: 400, details: { field: `override.${key}` } });
+      }
+    }
+    const mapOverride = override?.map || null;
+    const reduceOverride = override?.reduce || null;
+    this.llm.ensureConfigured('taste.map', mapOverride); // 未配置/能力不匹配 → 不创建任务
+    this.llm.ensureConfigured('taste.reduce', reduceOverride);
     if (supplement !== undefined) {
       if (typeof supplement !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'supplement 必须是字符串', { status: 400, details: { field: 'supplement' } });
       if (supplement.trim().length > 4000) throw new AppError(ErrorCodes.VALIDATION_ERROR, '补充说明不能超过 4000 字', { status: 400, details: { field: 'supplement', max: 4000 } });
@@ -109,7 +120,7 @@ export class BookAnalyzer {
       const doGlobal = updateGlobal === undefined ? Boolean(cfg.analysis.updateGlobalByDefault) : updateGlobal;
       const task = await this.tasks.startTask('book_analysis', { bookId, title: meta.title, updateGlobal: doGlobal }, async (ctrl) => {
         try {
-          return await this._run(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal });
+          return await this._run(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal, override: { map: mapOverride, reduce: reduceOverride } });
         } catch (err) {
           if (ctrl.signal?.aborted || err?.code === ErrorCodes.TASK_CANCELLED) {
             // 用户取消：不写 lastError，不把书标成 failed；恢复为分析前可用状态
@@ -145,15 +156,15 @@ export class BookAnalyzer {
     });
   }
 
-  async _chatForStage(messages, { maxTokens, model, temperature, label, signal }) {
-    return this.llm.chatJson({ messages, model, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
+  async _chatForStage(messages, { maxTokens, taskId, override, temperature, label, signal }) {
+    return this.llm.chatJson({ messages, taskId, override: override || null, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
   }
 
-  async _run(bookId, { ctrl, updateGlobal, signal }) {
+  async _run(bookId, { ctrl, updateGlobal, signal, override = {} }) {
     const checkAborted = () => throwIfCancelled(signal);
     checkAborted();
     const cfg = this.settings.getEffective();
-    const textModel = cfg.textModel;
+    let lastMapModel = null;
     const retr = cfg.retrieval;
     const retries = Math.max(0, Math.min(3, Number(cfg.analysis.maxMapRetries ?? 1)));
     const maxAttempts = 1 + retries;
@@ -206,9 +217,10 @@ export class BookAnalyzer {
         attempts++;
         if (attempt > 0) totals.mapRetries++;
         try {
-          const res = await this._chatForStage(messages, { maxTokens: 8192, model: textModel.model, temperature, signal });
+          const res = await this._chatForStage(messages, { maxTokens: 8192, taskId: 'taste.map', override: override.map || null, temperature, signal });
+          lastMapModel = res.model || lastMapModel;
           const cleaned = sanitizeMapExtraction(res.data, { bookTitle: meta.title, chapterId: block.chapterId, blockId: block.blockId, validator });
-          cleaned.model = res.model || textModel.model;
+          cleaned.model = res.model || null;
           if (compareCandidate(cleaned, best)) best = cleaned;
           if (!cleaned.degraded) break; // 全部引文通过校验，无需重试
         } catch (err) {
@@ -262,7 +274,7 @@ export class BookAnalyzer {
         warnings.push(`${block.blockId}（${block.chapterId}）抽取失败：${errInfo.message}`);
         this.logger?.warn?.('分块抽取最终失败，已跳过', { bookId, blockId: block.blockId, code: errInfo.code });
       }
-      await this.bookStore.saveExtractions(bookId, { savedAt: nowIso(), model: textModel.model, blocks: extractionRecords, totals: { ...totals } });
+      await this.bookStore.saveExtractions(bookId, { savedAt: nowIso(), model: lastMapModel, blocks: extractionRecords, totals: { ...totals } });
     }
 
     if (successes.length === 0) {
@@ -292,9 +304,9 @@ export class BookAnalyzer {
       reduceAttempts++;
       if (attempt > 0) totals.reduceAttempts++;
       try {
-        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, model: textModel.model, temperature, signal });
-        const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || textModel.model, blockCount: successes.length });
-        cleaned.model = res.model || textModel.model;
+        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal });
+        const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || null, blockCount: successes.length });
+        cleaned.model = res.model || null;
         if (compareCandidate(cleaned, reduceBest)) reduceBest = cleaned;
         if (!cleaned.degraded) break;
       } catch (err) {
@@ -325,7 +337,7 @@ export class BookAnalyzer {
       bookTitle: meta.title,
       author: meta.author || '',
       analyzedAt,
-      model: reduceBest.model || textModel.model,
+      model: reduceBest.model || null,
       sample: false,
       overall: reduceBest.profile.overall,
       style: reduceBest.profile.style,
@@ -363,7 +375,7 @@ export class BookAnalyzer {
     checkAborted();
     if (this.personaService) {
       try {
-        const wrapped = await this.personaService.wrap({ switchKey: 'report', content: profile.overall, maxTokens: 600, taskLabel: '口味分析报告', signal });
+        const wrapped = await this.personaService.wrap({ switchKey: 'report', content: profile.overall, maxTokens: 600, taskLabel: '口味分析报告', signal, override: override.reduce || null });
         checkAborted();
         if (wrapped.applied) {
           profile.overallOriginal = profile.overall;

@@ -51,3 +51,18 @@ settings.getPublic().textModel.apiKeyMasked;                  // 如 'sk-****345
 - 局部校验函数 `checkImageSize`、`checkPersonaSwitch(section, rawValue)`：`enabled` 必须布尔；`personaId` 为 1..64 非空字符串（`'default'` 或 `p_…`；存在性由 PersonaService 运行时解析，不存在回落默认并标 fallbackToDefault）；未知键报 `VALIDATION_ERROR`。
 - 设置更新语义（密钥省略/__KEEP__/空串清空）与公开视图（密钥掩码）不变；`personaReport/personaChat/creation` 非密钥，原样回显。
 - `autoUpdateCheck` 现在真正控制更新检查（见 `structure/update/updateChecker.js.md`）。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `sanitizeSettingsPatch` 允许节新增 `channels`（数组 ≤20；字段 id/name/provider/baseUrl/apiKey/models；模型 id 唯一、能力非空/自动推断、thinking 布尔；apiKey 可省略保留）、`taskModels`（键必须为 15 个任务 id；字段 channelId/model/thinking/fallbackModel；值校验枚举/长度）。
+- `SettingsStore._composeEffective(saved) -> effective`：defaults ← env ← saved；若 `saved` 无数组 `channels` 且生效通道为空 → `buildMigratedChannels(eff)` 注入迁移通道；补全缺失 taskModels；迁移时把旧 `imageModel.fallbackModel` 写入 `taskModels["image.generate"].fallbackModel`（仅当 saved 无 taskModels）。
+- `getEffective()` 调 `_composeEffective(this.saved)`；`getSecrets()` 额外收集 `channels[].apiKey`（长度≥6）用于日志脱敏；`getPublic()` 对每个通道：`apiKey:''` + `apiKeyConfigured/apiKeyMasked`。
+- `_crossValidate(effective)` 末尾调用 `validateAllTaskAssignments(effective)` → 保存时即可抛出 `MODEL_CAPABILITY_MISMATCH` / `MODEL_CHANNEL_NOT_FOUND` / `MODEL_NOT_FOUND`。
+- `update(patch)`：处理 `channels` 整表替换——按 id 保留旧 Key（省略/`'__KEEP__'`），空串清空，新值覆盖；无 id 用 `newId('ch',4)` 生成并去重；其余节合并逻辑不变；校验使用 `_composeEffective(nextSaved)`。
+- 旧 `isTextModelConfigured()` 保留（仅旧字段判断，供旧测试/兼容）；新代码应以模型解析器为准。
+### 示例
+```js
+await settings.update({ channels: [{ id:'ch_a', name:'DeepSeek', provider:'deepseek', baseUrl:'https://api.deepseek.com/v1', apiKey:'__KEEP__', models:[{id:'deepseek-flash',capabilities:['text']}] }] });
+// 公开视图 channels[0].apiKey === ''，apiKeyMasked 形如 sk-****xxxx
+```
+

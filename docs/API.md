@@ -1412,3 +1412,61 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 - **字段/行为**：无新增请求字段或错误码；`registerGenerated`、`update`、`insert` 等同 §15.3–§15.6。
 - **导出**：真实链路导出样本（1 章 + 1 图）通过 EPUBCheck 5.4.0（EPUB 3.3 规则：0 fatals / 0 errors / 0 warnings / 0 infos）；结构自检断言仍保留在 `tests/studio.test.mjs` 与 `tests/smoke/real-release.mjs`。
 - **版本**：`GET /api/v1/health` 返回 `version: "0.1.0"`（来自 package.json）；本轮未改 API 语义。
+
+---
+
+## 16. v0.2.0 阶段 1：模型通道、按任务分配、思考强度、临时切换与主题
+
+> 详细说明见 [docs/MODELS.md](MODELS.md)。本节列出 API 变化；旧字段/端点保持兼容。
+
+### 16.1 设置字段（`GET/PUT /api/v1/settings`）
+
+- 新增 `channels: Channel[]`（最多 20 条；整表替换）：
+  - `id?`（2–80 位字母/数字/下划线/短横线；省略由服务端生成）、`name`、`provider`（`deepseek|siliconflow|openrouter|openai|custom`）、`baseUrl`（http/https 必填）、`apiKey`、`models:[{id, capabilities:['text'|'image'|'embedding'], thinking?:boolean}]`（每通道最多 100 个，模型 id 不重复，能力至少一种）。
+  - 对外公开视图：`channels[].apiKey` 恒为 `''`，附 `apiKeyConfigured` 与 `apiKeyMasked`；日志脱敏同样覆盖 channels 的 Key。
+  - 密钥语义：省略或 `"__KEEP__"` 保留（按通道 id 匹配旧值）；`""` 清空（覆盖 env 层）；非空新值覆盖。新增通道省略 Key 视为空。
+  - 迁移：若 `settings.json` 中无 `channels` 且生效通道为空，由旧 `textModel/imageModel/embedding`（含 env 层）自动生成通道（文本 `ch_text`；画图与 embedding 同 baseUrl+Key 时合并为 `ch_siliconflow`/`ch_media`，否则分别 `ch_image`/`ch_embedding`），不重复、不丢 Key、不主动落盘 env Key；旧 `imageModel.fallbackModel` 迁移为 `taskModels["image.generate"].fallbackModel`。一旦保存过 `channels`（含 `[]`）不再自动迁移。
+- 新增 `taskModels: Record<TaskId, {channelId:string|null, model:string|null, thinking:'auto'|'off'|'low'|'high'|'max', fallbackModel:string|null}>`：
+  - 15 个任务 id：`taste.map`、`taste.reduce`、`taste.global`、`keywords.suggest`（预留）、`outline`、`chapter.write`、`chapter.revise`、`chat.reply`、`consistency`、`bible.update`、`characters.extract`、`art.scene`、`persona.wrap`、`image.generate`、`embedding`。
+  - 支持局部补丁 `{taskModels:{outline:{...}}}`（未涉及任务不变）；默认全部 `{channelId:null, model:null, thinking:'auto', fallbackModel:null}`（自动选首个具备能力的通道/模型，Auto 不传思考参数）。
+  - 保存时强校验：能力不匹配 `MODEL_CAPABILITY_MISMATCH`；通道不存在 `MODEL_CHANNEL_NOT_FOUND`；模型/备用模型不存在 `MODEL_NOT_FOUND`；非文本任务设非 auto 思考返回 `VALIDATION_ERROR`；非 `image.generate` 任务带备用模型返回 `VALIDATION_ERROR`。
+- `theme`：`light|dark|system`；外观切换立即 `PUT /settings {theme}` 自动保存（无保存按钮），服务端为权威来源，localStorage 仅缓存。
+
+### 16.2 新增端点
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/v1/model-catalog` | 返回 `{tasks, groups, capabilities, thinkingLevels, providers, modelIdPlaceholder}`；用于设置页与外部工具；无模型调用。 |
+| `POST /api/v1/channels/test` | body `{channelId?, channel?, kind?, model?}`。`channel` 可为未保存草稿（`apiKey:"__KEEP__"` 时沿用该 id 的已保存 Key）；`kind` 为 `text|image|embedding`，省略时测试该通道具备的全部能力。逐项返回 `results:[{kind, ok, model?, latencyMs, error?}]`（HTTP 200，整体 `ok=all(ok)`；单 kind 时同时平铺字段）。文本测试发一条极短对话；embedding 测试发一条短文本；画图测试只调 `GET /models`，不生成图片。缺 Key 草稿返回 400 `MODEL_NOT_CONFIGURED`。 |
+| `POST /api/v1/channels/fetch-models` | body `{channelId?, channel?}`；调通道 `GET /models`；返回 `{channelId, latencyMs, models:[{id, ownedBy, suggestedCapabilities}]}`（能力按模型名自动推断）。 |
+
+### 16.3 本次临时 override（不落盘）
+
+- `POST /api/v1/projects/:id/chat`、`/chapters/:cid/generate`、`/chapters/:cid/check`、`/outline/generate`、`/story-bible/update`、`/characters/extract`、`/characters/:cid/image/generate`、`/scene-description`、`/images/generate` 新增可选 `override: {channelId?, model?, thinking?}`（其他字段 400 `VALIDATION_ERROR`）。
+- `POST /api/v1/books/:id/analyze` 与 `POST /api/v1/taste/rebuild` 新增 `override`；单书分析支持 `override: {map?: Override, reduce?: Override}`（分别对应 `taste.map` / `taste.reduce`），其他顶层键 400。
+- 语义：仅本次请求生效；不写入 `settings.json`/`taskModels`；能力必校验（文本任务不能临时切 image 模型，生图任务不能切 text 模型）；仅给 `model` 时在通道中按能力查找；仅给 `thinking` 时沿用任务模型；画图/向量任务传非 auto 思考返回 400 `VALIDATION_ERROR`。
+- 失败错误：未知任务 `MODEL_TASK_NOT_FOUND`、通道不存在 `MODEL_CHANNEL_NOT_FOUND`、模型不存在 `MODEL_NOT_FOUND`、能力不匹配 `MODEL_CAPABILITY_MISMATCH`。
+
+### 16.4 思考强度与请求参数
+
+- 档位 `auto`（不传参数）/`off`/`low`/`high`/`max`，仅文本任务；`auto` 为默认。
+- DeepSeek 官方实测映射：`off → reasoning_effort:"none"`、`low → "low"`、`high → "high"`、`max → "max"`；`auto` 不传。详见 `docs/MODELS.md §3`（探测 10 次极小请求，含 `reasoning_tokens` 对比）。
+- 其他 provider 方言：OpenAI/custom 通用 `reasoning_effort`（max→high、off→none）；OpenRouter `reasoning.effort`/`{enabled:false}`；SiliconFlow `enable_thinking`。上游 400/422 表示不支持该参数时自动剥离并重试一次。
+- 旧调用兼容：无 `taskId` 的 LLM 调用按 `chapter.write` 解析（且 `thinking:false` 等价 `off`）；旧 `imageModel/embedding` 字段仍可读取/更新（在未保存过 channels 时反映到迁移通道）。
+
+### 16.5 新增错误码
+
+| 错误码 | HTTP | 说明 |
+|---|---|---|
+| `MODEL_TASK_NOT_FOUND` | 400 | 未知任务 id |
+| `MODEL_CHANNEL_NOT_FOUND` | 400（`/channels/test` 指定不存在 channelId 时为 404） | 通道不存在 |
+| `MODEL_NOT_FOUND` | 400 | 模型不存在（含备用模型） |
+| `MODEL_CAPABILITY_MISMATCH` | 400 | 任务/override/备用模型能力不匹配 |
+
+兼容：`MODEL_NOT_CONFIGURED.details.setting` 仍保留旧值 `textModel.apiKey`（并附 `channelsSetting:'channels'`、`taskId`）；画图旧错误保留 `imageModel.apiKey`（附 `channelsSetting`、`taskId`）。
+
+### 16.6 变更端点（请求/响应字段）
+
+- 以下业务错误码由统一解析层产生并在调用时返回：`MODEL_NOT_CONFIGURED`（400）、`EMBEDDING_NOT_CONFIGURED`（400）、`IMAGE_MODEL_NOT_CONFIGURED`（400，画图业务入口的友好包装）。
+- `/api/v1/health` 版本 `version` 随 package.json 升至 `0.2.0`。
+- 模型调用 `LLMAdapter.chat/chatJson` 返回新增可选 `taskId/channelId/thinking/reasoningContent`；`image` 结果 `requestedModel/fallbackUsed` 语义不变。

@@ -4,6 +4,11 @@ import { DEFAULT_SETTINGS, ENUMS, cloneSettings, deepMerge } from './defaults.js
 import { readJson, atomicWriteFile, ensureDir } from '../core/atomic.js';
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { maskSecret } from '../core/logger.js';
+import { newId } from '../core/ids.js';
+import {
+  TASK_BY_ID, THINKING_LEVELS, PROVIDER_IDS, MODEL_CAPABILITIES,
+  buildMigratedChannels, normalizeModelCapabilities, validateAllTaskAssignments,
+} from '../models/taskCatalog.js';
 
 /** 密钥字段路径：[section, field]。 */
 export const SECRET_FIELDS = [
@@ -77,7 +82,7 @@ export function buildEnvLayer(env = {}) {
 export function sanitizeSettingsPatch(patch) {
   if (!isPlainObject(patch)) throw new AppError(ErrorCodes.VALIDATION_ERROR, '设置补丁必须是 JSON 对象', { status: 400 });
   const out = {};
-  const allowedSections = new Set(['server', 'textModel', 'imageModel', 'embedding', 'retrieval', 'apiToken', 'market', 'analysis', 'security', 'creation', 'personaReport', 'personaChat', 'autoUpdateCheck', 'theme']);
+  const allowedSections = new Set(['server', 'textModel', 'imageModel', 'embedding', 'retrieval', 'apiToken', 'market', 'analysis', 'security', 'creation', 'personaReport', 'personaChat', 'autoUpdateCheck', 'theme', 'channels', 'taskModels']);
   const checkImageSize = (val, field) => {
     if (typeof val !== 'string' || !/^\d{2,5}x\d{2,5}$/.test(val)) throw invalid(field, '必须形如 1024x1536');
     return val;
@@ -112,6 +117,96 @@ export function sanitizeSettingsPatch(patch) {
     if (section === 'theme') {
       if (!ENUMS.theme.includes(rawValue)) throw invalid('theme', `可选值：${ENUMS.theme.join(' / ')}`);
       out.theme = rawValue;
+      continue;
+    }
+    if (section === 'channels') {
+      if (!Array.isArray(rawValue)) throw invalid('channels', '必须是数组');
+      if (rawValue.length > 20) throw invalid('channels', '最多 20 个提供商通道');
+      const seenIds = new Set();
+      const channels = [];
+      for (let i = 0; i < rawValue.length; i++) {
+        const raw = rawValue[i];
+        const base = `channels[${i}]`;
+        if (!isPlainObject(raw)) throw invalid(base, '必须是对象');
+        const ch = {};
+        let hasModels = false;
+        for (const [k, v] of Object.entries(raw)) {
+          if (k === 'id') {
+            if (v === undefined || v === null || v === '') continue;
+            if (typeof v !== 'string' || !/^[A-Za-z0-9_-]{2,80}$/.test(v)) throw invalid(`${base}.id`, '必须是 2~80 位字母、数字、下划线或短横线');
+            if (seenIds.has(v)) throw invalid(`${base}.id`, `通道 id 重复：${v}`);
+            seenIds.add(v); ch.id = v;
+          } else if (k === 'name') ch.name = checkStr(v, `${base}.name`, { max: 60, allowEmpty: false }).trim();
+          else if (k === 'provider') {
+            if (!PROVIDER_IDS.includes(v)) throw invalid(`${base}.provider`, `可选值：${PROVIDER_IDS.join(' / ')}`);
+            ch.provider = v;
+          } else if (k === 'baseUrl') {
+            if (typeof v !== 'string' || !v.trim()) throw invalid(`${base}.baseUrl`, '不能为空');
+            validateUrl(v.trim(), `${base}.baseUrl`);
+            ch.baseUrl = v.trim();
+          } else if (k === 'apiKey') ch.apiKey = checkStr(v, `${base}.apiKey`, { max: 500 });
+          else if (k === 'models') {
+            if (!Array.isArray(v)) throw invalid(`${base}.models`, '必须是数组');
+            if (v.length > 100) throw invalid(`${base}.models`, '每个通道最多 100 个模型');
+            const seenModels = new Set();
+            const models = [];
+            for (let j = 0; j < v.length; j++) {
+              const rm = v[j]; const mbase = `${base}.models[${j}]`;
+              if (!isPlainObject(rm)) throw invalid(mbase, '必须是对象');
+              let modelOut = {};
+              for (const [mk, mv] of Object.entries(rm)) {
+                if (mk === 'id') {
+                  const id = checkStr(mv, `${mbase}.id`, { max: 200, allowEmpty: false }).trim();
+                  if (seenModels.has(id)) throw invalid(`${mbase}.id`, `模型 id 重复：${id}`);
+                  seenModels.add(id); modelOut.id = id;
+                } else if (mk === 'capabilities') {
+                  if (!Array.isArray(mv) || mv.length === 0 || mv.some((c) => !MODEL_CAPABILITIES.includes(c))) {
+                    throw invalid(`${mbase}.capabilities`, `必须是非空数组，可选值：${MODEL_CAPABILITIES.join(' / ')}`);
+                  }
+                  modelOut.capabilities = MODEL_CAPABILITIES.filter((c) => mv.includes(c));
+                } else if (mk === 'thinking') {
+                  modelOut.thinking = checkBool(mv, `${mbase}.thinking`);
+                } else throw invalid(`${mbase}.${mk}`, '未知设置项');
+              }
+              if (!modelOut.id) throw invalid(`${mbase}.id`, '不能为空');
+              modelOut.capabilities = normalizeModelCapabilities(modelOut.id, modelOut.capabilities);
+              if (modelOut.thinking === undefined) modelOut.thinking = modelOut.capabilities.includes('text');
+              models.push(modelOut);
+            }
+            ch.models = models; hasModels = true;
+          } else throw invalid(`${base}.${k}`, '未知设置项');
+        }
+        if (!ch.name) throw invalid(`${base}.name`, '不能为空');
+        if (!ch.provider) throw invalid(`${base}.provider`, '不能为空');
+        if (!ch.baseUrl) throw invalid(`${base}.baseUrl`, '不能为空');
+        if (!hasModels) ch.models = [];
+        if (ch.apiKey === undefined) delete ch.apiKey; // 更新时省略/__KEEP__ 保留原 Key；新通道视为空
+        channels.push(ch);
+      }
+      out.channels = channels;
+      continue;
+    }
+    if (section === 'taskModels') {
+      if (!isPlainObject(rawValue)) throw invalid('taskModels', '必须是对象');
+      const taskOut = {};
+      for (const [taskId, entry] of Object.entries(rawValue)) {
+        const task = TASK_BY_ID[taskId];
+        if (!task) throw invalid(`taskModels.${taskId}`, '未知任务 id');
+        if (!isPlainObject(entry)) throw invalid(`taskModels.${taskId}`, '必须是对象');
+        const norm = {};
+        for (const [k, v] of Object.entries(entry)) {
+          if (k === 'channelId' || k === 'model' || k === 'fallbackModel') {
+            if (v === null || v === undefined || v === '') norm[k] = null;
+            else norm[k] = checkStr(v, `taskModels.${taskId}.${k}`, { max: k === 'model' || k === 'fallbackModel' ? 200 : 80, allowEmpty: false }).trim();
+          } else if (k === 'thinking') {
+            if (v === null || v === undefined || v === '') norm.thinking = 'auto';
+            else if (!THINKING_LEVELS.includes(v)) throw invalid(`taskModels.${taskId}.thinking`, `可选值：${THINKING_LEVELS.join(' / ')}`);
+            else norm.thinking = v;
+          } else throw invalid(`taskModels.${taskId}.${k}`, '未知设置项');
+        }
+        taskOut[taskId] = norm;
+      }
+      out.taskModels = taskOut;
       continue;
     }
     if (!isPlainObject(rawValue)) throw invalid(section, '必须是对象');
@@ -276,9 +371,31 @@ export class SettingsStore {
     for (const secret of this.getSecrets()) this.logger.addSecret(secret);
   }
 
+  /** 组合生效设置并在旧数据上注入迁移后的 channels（不写盘，不泄露）。 */
+  _composeEffective(saved) {
+    const eff = deepMerge(deepMerge(this.defaults, this.base), saved);
+    const hasSavedChannels = Array.isArray(saved?.channels);
+    let migrated = false;
+    if (!hasSavedChannels && (!Array.isArray(eff.channels) || eff.channels.length === 0)) {
+      eff.channels = buildMigratedChannels(eff);
+      migrated = true;
+    }
+    if (!isPlainObject(eff.taskModels)) eff.taskModels = cloneSettings(this.defaults.taskModels || {});
+    // 兼容旧/部分 taskModels：补齐缺失任务为默认（自动）
+    for (const taskId of Object.keys(this.defaults.taskModels || {})) {
+      if (!isPlainObject(eff.taskModels[taskId])) eff.taskModels[taskId] = cloneSettings(this.defaults.taskModels[taskId]);
+    }
+    // 旧 imageModel.fallbackModel 在迁移时保留为 image.generate 的备用生图模型
+    if (migrated && !saved?.taskModels && eff.taskModels['image.generate'] && !eff.taskModels['image.generate'].fallbackModel) {
+      const legacyFb = String(eff.imageModel?.fallbackModel || '').trim();
+      if (legacyFb) eff.taskModels['image.generate'].fallbackModel = legacyFb;
+    }
+    return eff;
+  }
+
   /** 内部使用：完整生效设置（含明文密钥）。禁止直接返回给客户端。 */
   getEffective() {
-    return deepMerge(deepMerge(this.defaults, this.base), this.saved);
+    return this._composeEffective(this.saved);
   }
 
   /** 生效设置中的全部密钥（用于日志脱敏）。 */
@@ -288,6 +405,11 @@ export class SettingsStore {
     for (const [section, field] of SECRET_FIELDS) {
       const v = eff?.[section]?.[field];
       if (typeof v === 'string' && v.length >= 6) list.push(v);
+    }
+    if (Array.isArray(eff.channels)) {
+      for (const ch of eff.channels) {
+        if (typeof ch?.apiKey === 'string' && ch.apiKey.length >= 6) list.push(ch.apiKey);
+      }
     }
     return list;
   }
@@ -303,6 +425,8 @@ export class SettingsStore {
     if (effective.apiToken.enabled && !(typeof effective.apiToken.token === 'string' && effective.apiToken.token.length >= 8)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, '启用 API Token 前请先设置至少 8 位的 token', { status: 400, details: { field: 'apiToken.token' } });
     }
+    // 按任务分配强校验：通道/模型存在 + 能力匹配（保存时即拦截，不等到运行才失败）
+    validateAllTaskAssignments(effective);
   }
 
   /**
@@ -320,6 +444,13 @@ export class SettingsStore {
       view[section][`${prefix}Configured`] = raw.length > 0;
       view[section][`${prefix}Masked`] = raw ? maskSecret(raw) : '';
     }
+    if (Array.isArray(view.channels) && Array.isArray(eff.channels)) {
+      view.channels = view.channels.map((ch, i) => {
+        const raw = String(eff.channels[i]?.apiKey || '');
+        const { apiKey: _secret, ...rest } = ch;
+        return { ...rest, apiKey: '', apiKeyConfigured: raw.length > 0, apiKeyMasked: raw ? maskSecret(raw) : '' };
+      });
+    }
     return view;
   }
 
@@ -334,7 +465,24 @@ export class SettingsStore {
     const run = async () => {
       const clean = sanitizeSettingsPatch(patch);
       const nextSaved = cloneSettings(this.saved);
+      const existingChannels = this._composeEffective(nextSaved).channels || [];
       for (const [section, secPatch] of Object.entries(clean)) {
+        if (section === 'channels') {
+          const existingById = new Map(existingChannels.map((c) => [c.id, c]));
+          const usedIds = new Set();
+          nextSaved.channels = secPatch.map((ch) => {
+            let id = ch.id || newId('ch', 4);
+            while (usedIds.has(id)) id = newId('ch', 4);
+            usedIds.add(id);
+            const prev = existingById.get(id);
+            let apiKey;
+            if (ch.apiKey === undefined || ch.apiKey === KEEP) apiKey = prev ? String(prev.apiKey || '') : '';
+            else apiKey = ch.apiKey; // "" 清空；非空新值
+            const { apiKey: _drop, ...rest } = ch;
+            return { ...rest, id, apiKey };
+          });
+          continue;
+        }
         if (!isPlainObject(secPatch)) { nextSaved[section] = secPatch; continue; }
         nextSaved[section] = isPlainObject(nextSaved[section]) ? nextSaved[section] : {};
         for (const [key, value] of Object.entries(secPatch)) {
@@ -347,7 +495,7 @@ export class SettingsStore {
           }
         }
       }
-      const effective = deepMerge(deepMerge(this.defaults, this.base), nextSaved);
+      const effective = this._composeEffective(nextSaved);
       this._crossValidate(effective);
       await ensureDir(path.dirname(this.filePath));
       await atomicWriteFile(this.filePath, JSON.stringify(nextSaved, null, 2) + '\n');

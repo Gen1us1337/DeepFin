@@ -52,3 +52,14 @@ registerProjectRoutes(router, services);
 - `POST /api/v1/projects/:id/scene-description`：`getProject` → body → `artService.generateSceneDescription(id, body)` → `200 { sceneDescription, model, freeform, characterId, chapterId, usage }`（不写数据）。
 - `PUT /api/v1/projects/:id/art-style`：`getProject` → body（允许 `stylePreset`/`stylePrompt`）→ `artService.setDefaultStyle(id, body)` → `200 { project, artStyle }`；不调用 `assertNoActiveTask`（只改作品外观设置，不碰正文/大纲）。
 - 以上路由的 body 校验/错误码由 `ArtService` 负责；路由自身不重复校验字段（与场景/生成端点保持单一口径）。JSON 上限沿用 `JSON_LIMIT=128KB`。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 以下端点允许并透传 `override`（仅本次，不落盘）：
+  - `POST /projects/:id/outline/generate` → `outlineService.startGenerate({instructions, override})`
+  - `POST /projects/:id/chapters/:cid/generate` → `chapterService.generate({..., override})`
+  - `POST /projects/:id/chapters/:cid/check`（现在读取 JSON body，仅允许 `override`）→ `consistencyService.checkChapter(...,{override})`
+  - `POST /projects/:id/chat` → `chatService.chat(...,{override})`
+  - `POST /projects/:id/images/generate` / `POST /projects/:id/scene-description`：body 交 `artService`（其字段白名单已含 override）
+- 未知字段仍 400 VALIDATION_ERROR；所有既有响应结构不变。
+

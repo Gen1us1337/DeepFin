@@ -21,6 +21,7 @@ tests/smoke/last-creative-result.json
 tests/smoke/last-creative-image.*
 tests/smoke/last-ui-result.json
 tests/smoke/last-desktop-result.json
+tests/smoke/last-desktop-dev-result.json
 tests/smoke/last-art-result.json
 tests/smoke/last-art-image.*
 tests/smoke/last-release-result.json
@@ -28,6 +29,7 @@ tests/smoke/last-release-image.*
 tests/smoke/last-release-export.*
 docs/screenshots/_fail.png
 docs/screenshots/_desktop-fail.png
+docs/screenshots/_desktop-dev-fail.png
 coverage/
 
 # 设计资料里由工具产生的浏览器缓存（不属于设计稿内容）

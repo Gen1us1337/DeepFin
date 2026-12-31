@@ -54,3 +54,15 @@
 - 「重画」使用已保存的描述与画风；弹窗/结果卡里尚未保存的修改不会带入（界面有提示）。
 - 未配置文本模型时只能手写描述（`gen-scene` 报 `MODEL_NOT_CONFIGURED` 并给设置链接）；未配置画图模型时开始画图禁用并引导去设置。
 - 复制描述依赖浏览器剪贴板权限；失败时 toast 提示手动选择文本复制（自动化无用户手势环境可能走失败提示）。
+
+## v0.2.0 阶段 1 增补
+### 职责/签名增补（v0.2.0 本次画图模型）
+- 状态 `st.modelSettings`、`st.imageOverride`（'|' 分隔，切换作品清空，不落盘）；`st.models` 改为按 channels 能力判断。
+- 辅助：`hasConfiguredCapability(settings, cap) -> boolean`（通道 apiKeyConfigured 且含能力模型；无 channels 时回退旧字段）；`configuredImageModels() -> [{channelId,channelName,model}]`（只含已配置通道的 image 模型）；`imageOverridePayload() -> {channelId,model}|null`；`imageOverrideHtml() -> string`（`#artImageOverride` 下拉，选项「默认（按任务分配）」+ 模型列表）。
+- setup 步骤 4 渲染 `imageOverrideHtml()`；`onInput` 处理 `#artImageOverride` 更新 st.imageOverride；`generate()` 与 `redrawRecord()` 请求体：`if (imageOverride) body.override = imageOverride`。
+- `afterGenerateError` 仅在 `IMAGE_MODEL_NOT_CONFIGURED` 置 `st.models.image=false`；未配置提示文案/链接保持（«画图模型未配置»«去设置配置画图模型»）。
+### 依赖/数据流
+- `loadInitial` 已 GET /settings；不新增端点；临时 override 只随当前页面会话存在，切作品重置。
+### 限制
+- 场景描述仍走 `art.scene` 任务（不随本次画图模型变化）；重画沿用当前临时画图模型（若已选择）。
+

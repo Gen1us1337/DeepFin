@@ -58,3 +58,18 @@ if (justCreated === id) { sessionStorage.removeItem('deepfin.justCreated'); show
 - 点击 `generate`：若 `sceneText` 为空先调用同一场景描述接口；随后 `POST /projects/:pid/images/generate {characterId, asPortrait:true, sceneDescription, stylePreset, stylePrompt, aspect:'portrait'}`（取代旧的 `/characters/:cid/image/generate` 调用）；成功后 `reloadCharacters()/reloadImages()` + `load()` 重新读取人物详情 + `renderRight()`，toast「形象图已生成并设为人物形象图（已进入项目图片库）」；失败在弹窗内 `err` 与 toast 展示（未配置模型时由后端错误 message 引导去设置）。
 - 输入/变更监听：`input` 同步 `charPrompt/charScene/charStylePrompt`；`change` 同步 `charStylePreset` 与 `charUpload`；渲染期间 `busy` 禁用相关控件。人物卡头像仍由 `reloadCharacters()` 刷新（最新形象图 URL）。
 - E2E：`tests/ui/real-ui.mjs` 中人物图鉴步骤改为先生成/编辑画面情节描述、选 `anime-guofeng` + 画风词，再出图并断言 `source:'character'` 与人物 `image.libraryId`；旧 `tests/projects-api.test.mjs` 仍覆盖旧人物接口的兼容行为。
+
+## v0.2.0 阶段 1 增补
+### 职责/签名增补（v0.2.0 本次模型）
+- `st.modelSettings`（loadInitial 并行 GET /settings）；`st.chatOverride={open,channelId,model,thinking}`（仅本次、不落盘）。
+- 辅助：`capModels(cap) -> [{channelId,channelName,model}]`；`parseModelVal(v) -> {channelId,model}`（`channelId|model`）；`chatOverridePayload() -> {channelId?,model?,thinking?}|null`；`resetChatOverrideState(keepOpen)`；`chatOverrideHtml() -> string`（折叠按钮 `[data-studio-action="toggle-chat-override"]` + 展开面板 `#chatOverrideModel`、`#chatOverrideThink`、`#chatOverrideThinkVal`、`[data-studio-action="reset-chat-override"]`）。
+- `sendChat(rawMessage)`：请求体新增 `...(override ? {override} : {})`（POST /chat）；成功后 `resetChatOverrideState(false)`；失败保留 override 以便重试同一条。
+- 事件：`onClick` 新增 toggle/reset-chat-override（重新 renderCenter 并滚动消息到底）；`onInput` 处理 `#chatOverrideThink`（更新 st.chatOverride.thinking/档位名/控件 class）；`onChange` 处理 `#chatOverrideModel`（解析 channelId/model → renderCenter）。
+- 人物详情弹窗 `openCharacterModal`：新增局部 `imageOverrideVal` 与 `#charImageModel`（本次生图模型，只列 image 模型）；`change` 记录；`images/generate` 请求体附 `override:{channelId,model}`，成功后清空并重载详情。
+- 依赖：仅新增 GET /settings 与上述 DOM/事件；其余创作台流程不变。
+### 示例
+```js
+const override = chatOverridePayload(); // 例如 {channelId:'ch_text', model:'deepseek-v4-pro', thinking:'high'}
+await api.post(`/projects/${pid}/chat`, { message, action:'auto', ...(override?{override}:{}) });
+```
+

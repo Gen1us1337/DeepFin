@@ -43,7 +43,7 @@ export class AutoWriteService {
 
   _assertConfigured() {
     try {
-      this.llm.ensureConfigured();
+      this.llm.ensureConfigured('chapter.write');
     } catch (err) {
       throw err;
     }

@@ -11,7 +11,7 @@
  *  - 外部链接（target=_blank / window.open）仅 http/https 交给系统浏览器（shell.openExternal），禁止应用内新窗口与外部导航；
  *  - 退出时优雅关闭后端（关闭 SSE/HTTP 监听并释放端口），单实例二次启动聚焦已有窗口。
  */
-const { app, BrowserWindow, shell, Menu, dialog, session } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, session, ipcMain, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -145,7 +145,10 @@ if (!gotLock) {
         throw err;
       }
     }
-    backendInfo = { url: info.url, port: info.port, dataDir, packaged: app.isPackaged, portableMode: Boolean(PORTABLE_DIR), portableDir: PORTABLE_DIR || null, userDataDir: app.getPath('userData'), rootDir };
+    let themePreference = 'light';
+    try { themePreference = String(backend?.services?.settings?.getEffective?.()?.theme || 'light'); } catch { /* ignore */ }
+    if (!['light', 'dark', 'system'].includes(themePreference)) themePreference = 'light';
+    backendInfo = { url: info.url, port: info.port, dataDir, packaged: app.isPackaged, portableMode: Boolean(PORTABLE_DIR), portableDir: PORTABLE_DIR || null, userDataDir: app.getPath('userData'), rootDir, themePreference };
     logStartup(`backend started: url=${info.url} port=${info.port} dataDir=${dataDir} portable=${Boolean(PORTABLE_DIR)}`);
     try {
       // 写入运行信息供本机排障/桌面自测读取（不含任何密钥）
@@ -172,15 +175,26 @@ if (!gotLock) {
   }
 
   function createWindow() {
-    const dark = false; // 首次打开默认亮色（与前端默认一致）；主题在页面内切换
+    // 主题来源：后端 settings.theme（light/dark/system）；窗口本身透明，页面根容器绘制主题背景与圆角，
+    // nativeTheme.themeSource 同步给原生控件/滚动条；渲染层切换主题时通过 IPC 通知（见 theme:changed）。
+    const pref = backendInfo?.themePreference || 'light';
+    try { nativeTheme.themeSource = pref === 'system' ? 'system' : pref; } catch { /* ignore */ }
     mainWindow = new BrowserWindow({
       width: 1440,
       height: 900,
       minWidth: 1100,
       minHeight: 720,
       show: false,
+      frame: false, // 去白边：无边框 + 透明背景 + 根容器圆角（自绘标题栏）
+      transparent: true,
+      backgroundColor: '#00000000',
+      roundedCorners: true,
+      thickFrame: true,
+      hasShadow: true,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
       autoHideMenuBar: true,
-      backgroundColor: dark ? '#0F1113' : '#F6F8FB',
       title: '知鱼 DeepFin',
       icon: path.join(__dirname, '..', 'build', 'icon.ico'),
       webPreferences: {
@@ -194,6 +208,14 @@ if (!gotLock) {
     });
     Menu.setApplicationMenu(null);
     mainWindow.setMenuBarVisibility(false);
+    const sendWindowState = () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      try { mainWindow.webContents.send('window:state', { maximized: mainWindow.isMaximized() }); } catch { /* ignore */ }
+    };
+    mainWindow.on('maximize', sendWindowState);
+    mainWindow.on('unmaximize', sendWindowState);
+    mainWindow.on('restore', sendWindowState);
+    mainWindow.webContents.on('did-finish-load', sendWindowState);
     mainWindow.once('ready-to-show', () => { try { mainWindow.show(); } catch { /* ignore */ } });
     // 禁止 window.open / 新窗口：仅 http/https 外部链接交给系统浏览器
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -217,6 +239,28 @@ if (!gotLock) {
     mainWindow.on('closed', () => { mainWindow = null; });
     mainWindow.loadURL(backendInfo.url).catch((err) => { startupError = String(err?.message || err); });
   }
+
+  // 自绘标题栏/主题 IPC：仅作用于发起请求的窗口；不暴露任意文件/命令能力
+  ipcMain.on('window:minimize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.minimize();
+  });
+  ipcMain.on('window:toggle-maximize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return;
+    if (win.isMaximized()) win.unmaximize(); else win.maximize();
+  });
+  ipcMain.on('window:close', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) win.close();
+  });
+  ipcMain.on('theme:changed', (event, payload) => {
+    try {
+      const pref = payload && ['light', 'dark', 'system'].includes(payload.preference) ? payload.preference : 'system';
+      nativeTheme.themeSource = pref;
+      if (backendInfo) backendInfo.themePreference = pref;
+    } catch { /* ignore */ }
+  });
 
   app.whenReady().then(async () => {
     logStartup('app ready');

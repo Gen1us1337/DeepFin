@@ -52,3 +52,15 @@ node tests/ui/desktop-smoke.mjs
 - 旧版 Windows 内核（build < 19041，如本机 Windows Server 2019 17763）Chromium 沙箱在部分宿主上启动即崩溃：由启动器 `dist/知鱼 DeepFin.exe` 对旧内核子进程设置 `ELECTRON_DISABLE_SANDBOX=1` 并追加 `--no-sandbox`（现代 Windows 保持沙箱开启）；`start.bat` 优先调用该启动器。直接双击 `DeepFin-*-portable.exe` 在这些旧内核上可能失败（见 `docs/DESKTOP.md` 已知限制）。
 - 单实例锁：第二次启动会聚焦已有窗口；`userData` 位于只读目录会导致锁失败，因此所有默认路径都指向可写位置。
 - 打包版不读取 `.env.local`；模型密钥在打包版中由用户在设置页填写并保存到数据目录 `settings.json`（或由 `DEEPFIN_DATA_DIR` 等环境透传的配置决定）。
+
+## v0.2.0 阶段 1 增补
+### 职责增补
+- 无边框透明圆角窗口与主题同步：`BrowserWindow({frame:false, transparent:true, backgroundColor:'#00000000', roundedCorners:true, thickFrame:true, hasShadow:true})`；启动后端后读取 `settings.theme` 写入 `backendInfo.themePreference`（并落盘 runtime json），设置 `nativeTheme.themeSource`。
+- 最小 IPC：`window:minimize`、`window:toggle-maximize`（最大化/还原）、`window:close`（关闭 → 正常 before-quit 关闭后端）、`theme:changed`（仅同步 nativeTheme 与 themePreference）；`maximize/unmaximize/restore` 与 `did-finish-load` 时向渲染进程发送 `window:state {maximized}`。
+### 签名/调用
+- `ipcMain.on(channel, (event, payload) => ...)`，窗口通过 `BrowserWindow.fromWebContents(event.sender)` 定位；渲染端调用见 `electron/preload.cjs`。
+### 依赖/数据流
+- 原有单实例锁、端口避让、退出关闭后端、外链系统浏览器、禁止导航/新窗口不变；主题偏好来自后端 SettingsStore → main → nativeTheme/renderer；渲染层切换主题 → `theme:changed` → nativeTheme。
+### 备注
+- 开发模式（Electron 33）在本机 Windows Server 2019 启动需 CLI `--no-sandbox --disable-gpu`（见 docs/DESKTOP.md §11）；透明窗口背景由渲染层 CSS 变量绘制，backgroundColor 保持透明以保留圆角。
+

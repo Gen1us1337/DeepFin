@@ -1,5 +1,6 @@
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { fetchText, joinUrl, withRetry, parseUpstreamJson } from './upstream.js';
+import { resolveTaskModel } from './modelResolver.js';
 
 /** 送入 embedding 接口的单条文本最大字符数（超出截断，避免超出模型上下文）。 */
 export const EMBEDDING_MAX_INPUT_CHARS = 2000;
@@ -7,8 +8,8 @@ export const EMBEDDING_MAX_INPUT_CHARS = 2000;
 function notConfigured(cfg) {
   return new AppError(
     ErrorCodes.EMBEDDING_NOT_CONFIGURED,
-    '尚未配置 Embedding 服务：可在 设置 → 向量检索 选择「本地关键词（BM25）」，或填写 Embedding API（如硅基流动 BAAI/bge-m3）',
-    { status: 400, details: { setting: 'embedding.apiKey', provider: cfg?.provider || 'siliconflow' } },
+    '尚未配置 Embedding 模型：请到 设置 → 模型与思考 添加带 embedding 能力的模型，并确认「向量检索」任务已分配；也可在 设置 → 高级选项 将检索方式改为「本地关键词（BM25）」',
+    { status: 400, details: { setting: 'channels', taskId: 'embedding', provider: cfg?.provider || 'siliconflow' } },
   );
 }
 
@@ -17,10 +18,18 @@ function sanitizeInput(text) {
   return s.length > EMBEDDING_MAX_INPUT_CHARS ? s.slice(0, EMBEDDING_MAX_INPUT_CHARS) : s;
 }
 
+function cfgFromChannel(channel, modelOverride = null) {
+  const baseUrl = String(channel?.baseUrl || '').trim();
+  const provider = channel?.provider || 'custom';
+  const firstEmbed = (channel?.models || []).find((m) => Array.isArray(m.capabilities) && m.capabilities.includes('embedding'));
+  const model = String(modelOverride || channel?.model || firstEmbed?.id || channel?.models?.[0]?.id || '').trim();
+  return { provider, baseUrl, model, apiKey: String(channel?.apiKey || ''), channelId: channel?.id || null, channelName: channel?.name || null };
+}
+
 /**
  * Embedding 适配器（OpenAI 兼容 /embeddings）。
- * provider 为 'local' 或缺少 baseUrl/apiKey/model 时视为未配置（抛 EMBEDDING_NOT_CONFIGURED），
- * 检索层会自动回退到本地 BM25。
+ * v0.2.0：按任务 embedding 解析通道/模型（可在本次 override）；可传未保存 channel 做测试。
+ * 未配置（没有 embedding 模型或缺少密钥）时抛 EMBEDDING_NOT_CONFIGURED，检索层自动回退本地 BM25。
  */
 export class EmbeddingAdapter {
   /**
@@ -35,38 +44,56 @@ export class EmbeddingAdapter {
     this.fetchImpl = fetchImpl;
   }
 
-  /** 当前 embedding 配置（含明文 apiKey，仅供内部使用）。 */
-  _cfg() {
-    const e = this.settings.getEffective()?.embedding || {};
+  /** 解析本次请求的 embedding 配置（channel/override 仅本次；否则按 embedding 任务）。 */
+  _resolve({ channel, override, model, taskId = 'embedding' } = {}) {
+    if (channel) {
+      const cfg = cfgFromChannel(channel, model || null);
+      return { provider: cfg.provider, baseUrl: cfg.baseUrl, model: cfg.model, apiKey: cfg.apiKey, channelId: cfg.channelId };
+    }
+    const ov = override && typeof override === 'object' && !Array.isArray(override) ? { ...override } : null;
+    const resolved = resolveTaskModel(this.settings, taskId, ov);
     return {
-      provider: e.provider || 'siliconflow',
-      baseUrl: String(e.baseUrl || '').trim(),
-      model: String(e.model || '').trim(),
-      apiKey: String(e.apiKey || ''),
+      provider: resolved.channel.provider, baseUrl: String(resolved.channel.baseUrl || '').trim(),
+      model: resolved.model, apiKey: String(resolved.channel.apiKey || ''), channelId: resolved.channelId,
     };
   }
 
-  getConfig() {
-    const c = this._cfg();
-    return { provider: c.provider, baseUrl: c.baseUrl, model: c.model, configured: this.isConfigured() };
+  /** 兼容旧调用：当前生效的 embedding 配置（无则返回 configured:false；含明文 apiKey 仅内部用）。 */
+  _cfg() {
+    try { return this._resolve({}); } catch { return { provider: 'custom', baseUrl: '', model: '', apiKey: '', channelId: null }; }
   }
 
-  /** 是否可用（非 local 且 baseUrl/apiKey/model 齐全）。 */
-  isConfigured() {
-    const c = this._cfg();
-    return c.provider !== 'local' && Boolean(c.baseUrl && c.apiKey && c.model && /^https?:\/\//i.test(c.baseUrl));
+  getConfig(taskId = 'embedding', override = null) {
+    try {
+      const c = this._resolve({ taskId, override });
+      return { provider: c.provider, baseUrl: c.baseUrl, model: c.model, configured: this._valid(c), channelId: c.channelId };
+    } catch {
+      return { provider: 'custom', baseUrl: '', model: '', configured: false, channelId: null };
+    }
   }
 
-  _requireConfigured() {
-    const c = this._cfg();
-    if (c.provider === 'local') throw notConfigured(c);
-    if (!c.baseUrl || !c.apiKey || !c.model || !/^https?:\/\//i.test(c.baseUrl)) throw notConfigured(c);
+  _valid(c) {
+    return Boolean(c && c.provider !== 'local' && c.baseUrl && c.apiKey && c.model && /^https?:\/\//i.test(c.baseUrl));
+  }
+
+  /** 是否可用（有 embedding 模型且 baseUrl/apiKey/model 齐全）。 */
+  isConfigured(taskId = 'embedding', override = null) {
+    try { return this._valid(this._resolve({ taskId, override })); } catch { return false; }
+  }
+
+  _requireConfigured(opts = {}) {
+    let c;
+    try { c = this._resolve(opts); } catch (err) {
+      if ([ErrorCodes.EMBEDDING_NOT_CONFIGURED, ErrorCodes.MODEL_CAPABILITY_MISMATCH, ErrorCodes.MODEL_CHANNEL_NOT_FOUND, ErrorCodes.MODEL_NOT_FOUND, ErrorCodes.VALIDATION_ERROR, ErrorCodes.MODEL_TASK_NOT_FOUND].includes(err?.code)) throw err;
+      throw notConfigured({ provider: 'custom' });
+    }
+    if (!this._valid(c)) throw notConfigured(c);
     return c;
   }
 
   /** 配置校验的公开版本：已配置返回配置，否则抛 EMBEDDING_NOT_CONFIGURED。 */
-  ensureConfigured() {
-    return this._requireConfigured();
+  ensureConfigured(opts = {}) {
+    return this._requireConfigured(opts);
   }
 
   async _embedBatch(cfg, inputs, model, { timeoutMs, signal }) {
@@ -98,17 +125,17 @@ export class EmbeddingAdapter {
   /**
    * 批量生成向量（每批 batchSize 条，按批重试）。
    * @param {string[]} texts
-   * @param {{model?:string, timeoutMs?:number, retries?:number, batchSize?:number, signal?:AbortSignal}} [opts]
-   * @returns {Promise<{vectors:number[][], model:string, dimensions:number, provider:string, batches:number}>}
+   * @param {{model?:string, channel?:object, override?:object, taskId?:string, timeoutMs?:number, retries?:number, batchSize?:number, signal?:AbortSignal}} [opts]
+   * @returns {Promise<{vectors:number[][], model:string, dimensions:number, provider:string, channelId:string|null, batches:number}>}
    */
-  async embed(texts, { model, timeoutMs = 60000, retries = 1, batchSize = 32, signal } = {}) {
+  async embed(texts, { model, channel, override, taskId = 'embedding', timeoutMs = 60000, retries = 1, batchSize = 32, signal } = {}) {
     if (!Array.isArray(texts)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'texts 必须是字符串数组', { status: 400 });
     if (texts.some((t) => typeof t !== 'string')) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'texts 只能包含字符串', { status: 400 });
-    const cfg = this._requireConfigured();
+    const cfg = this._requireConfigured({ channel, override, taskId });
     const useModel = String(model || cfg.model);
     if (!useModel) throw notConfigured(cfg);
     const inputs = texts.map((t) => sanitizeInput(t));
-    if (inputs.length === 0) return { vectors: [], model: useModel, dimensions: 0, provider: cfg.provider, batches: 0 };
+    if (inputs.length === 0) return { vectors: [], model: useModel, dimensions: 0, provider: cfg.provider, channelId: cfg.channelId || null, batches: 0 };
     if (inputs.some((s) => s.length === 0)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'embed 的文本不能为空', { status: 400 });
 
     const size = Math.max(1, Math.min(256, Number.isInteger(batchSize) ? batchSize : 32));
@@ -130,14 +157,14 @@ export class EmbeddingAdapter {
         vectors.push(vec);
       }
     }
-    return { vectors, model: lastModel, dimensions, provider: cfg.provider, batches };
+    return { vectors, model: lastModel, dimensions, provider: cfg.provider, channelId: cfg.channelId || null, batches };
   }
 
-  /** 连通性测试：对一句短文本生成向量，返回模型与维度。 */
-  async testConnection({ timeoutMs = 20000 } = {}) {
-    const cfg = this._requireConfigured();
+  /** 连通性测试：对一句短文本生成向量，返回模型与维度；可传未保存 channel/model 测草稿。 */
+  async testConnection({ timeoutMs = 20000, channel, model, override } = {}) {
+    const cfg = this._requireConfigured({ channel, model, override });
     const started = Date.now();
-    const result = await this.embed(['DeepFin 连接测试'], { model: cfg.model, retries: 0, timeoutMs });
+    const result = await this.embed(['DeepFin 连接测试'], { channel, model: model || cfg.model, override, retries: 0, timeoutMs });
     return {
       ok: true,
       provider: result.provider,

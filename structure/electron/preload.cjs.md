@@ -23,3 +23,18 @@ if (window.deepfinDesktop?.isDesktop) console.log('运行在知鱼 DeepFin 桌�
 ## 限制 / 备注
 - 不提供文件系统/系统 API；页面所有数据仍走本机 HTTP API，保持与浏览器版一致的安全边界。
 - 若后续需要原生能力（保存对话框等）应新增白名单 IPC 并同步更新本文件与文档；本里程碑无此需求。
+
+## v0.2.0 阶段 1 增补
+### 职责/签名增补
+- 仍仅暴露 `window.deepfinDesktop`（contextIsolation+sandbox），新增最小窗口控制与主题通知：
+  - `minimize()` → ipcRenderer.send('window:minimize')
+  - `toggleMaximize()` → 'window:toggle-maximize'
+  - `close()` → 'window:close'
+  - `onWindowState(cb) -> unsubscribe`：订阅 'window:state'，回调 `{maximized:boolean}`
+  - `notifyTheme({preference,theme})` → 'theme:changed'（仅同步主进程 nativeTheme）
+- preload 首帧/ DOMContentLoaded 给 `document.documentElement` 加 `has-desktop-shell`（透明背景尽早生效），不依赖页面脚本。
+### 调用/返回
+- 前端 `public/js/app.js` 的 `initDesktopShell()` 调用；返回类型均为 void 或取消订阅函数；不暴露 Node/任意 ipcRenderer。
+### 限制
+- 仅接受受控频道；payload 只保留 preference/theme 字段；主题/窗口控制仅作用于发起请求的窗口。
+

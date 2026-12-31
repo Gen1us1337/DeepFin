@@ -1,0 +1,201 @@
+# 模型通道、按任务分配与思考强度（v0.2.0）
+
+本文档说明知鱼 DeepFin v0.2.0 的「模型与思考」体系：多提供商通道、模型能力标签、按任务分配、思考强度映射（含官方 DeepSeek 真实探测结论）、本次临时切换（override）与迁移/错误码。
+
+> 安全边界：所有 API Key 只写不读；`GET /settings` 仅返回掩码（`apiKeyConfigured` / `apiKeyMasked`），日志与错误信息自动脱敏；不打印密钥，不把密钥写入文档或 git。
+
+---
+
+## 1. 提供商通道（channels）
+
+设置字段 `settings.channels` 是数组（最多 20 条），每条结构：
+
+```json
+{
+  "id": "ch_text",
+  "name": "DeepSeek 官方",
+  "provider": "deepseek",
+  "baseUrl": "https://api.deepseek.com/v1",
+  "apiKey": "sk-****（仅服务端/本地 settings.json，对外只返回掩码）",
+  "models": [
+    { "id": "deepseek-flash", "capabilities": ["text"], "thinking": true },
+    { "id": "deepseek-v4-pro", "capabilities": ["text"], "thinking": true }
+  ]
+}
+```
+
+- `provider` 预设：`deepseek` / `siliconflow` / `openrouter` / `openai` / `custom`（都按 OpenAI 兼容 `/chat/completions`、`/embeddings`、`/images/generations`、`/models` 调用；具体请求体方言见 §5）。
+- `models[].capabilities`：`['text']`、`['image']`、`['embedding']` 的任意非空子集（顺序固定 text → image → embedding）。
+  - 自动识别规则（模型名不区分大小写）：
+    - 生图：含 `seedream` / `z-image` / `kolors` / `flux` / `dall-e` / `gpt-image` / `imagen` / `stable-diffusion` / `sdxl` / `wanx` / `hunyuan-image` / `qwen-image` / `jimeng` / `recraft` / `ideogram` / `midjourney`，或独立的 `image*` / `img*` 词段（如 `image-main`、`img-a`）→ `image`。
+    - 向量：含 `embed` / `bge` / `text-embedding` / `jina` / `voyage` / `nomic`，或独立词段 `m3` / `e5` / `gte` / `emb`（如 `bge-m3`、`emb-a`）→ `embedding`。
+    - 其余默认 `text`。
+  - 用户可在设置页通道编辑弹窗里手动修改每个模型的能力标签（至少保留一种）。
+- 密钥语义：`apiKey` 省略或 `"__KEEP__"` 保留旧值；`""` 显式清空（覆盖环境层）；非空新值覆盖。新建通道省略 Key 视为空。
+- `PUT /settings {channels}` 是整表替换：未改动的已有通道在 UI 提交时发送 `apiKey: "__KEEP__"`，不会清空 Key。
+
+### 1.1 迁移与兼容
+
+- 首次加载时若 `settings.json` 中没有 `channels` 且生效 `channels` 为空，服务端自动由旧字段迁移（只在内存/生效设置中；不主动把环境层 Key 写入 `settings.json`）：
+  - `textModel` → 通道 `ch_text`（默认名称「DeepSeek 官方」，模型 = `model` + `proModel`，能力 `text`）。
+  - `imageModel` → 画图模型 + `fallbackModel`（能力 `image`）。
+  - `embedding`（非 `local`）→ embedding 模型（能力 `embedding`）。
+  - 画图与 embedding 的 `baseUrl` 与 `apiKey` 完全相同时合并为一个通道（如 `ch_siliconflow`），不重复保存同一 Key；不同时拆成独立通道。注意：`imageModel` 与 `embedding` 默认都指向硅基流动、但在 `.env.local` 里 `IMAGE_API_KEY` 与 `EMBEDDING_API_KEY` 不同时会生成两个通道。
+  - 旧 `imageModel.fallbackModel` 在迁移时写入 `taskModels["image.generate"].fallbackModel`，保持旧行为。
+- 旧 `textModel` / `imageModel` / `embedding` 字段继续保留并可由旧表单/兼容接口更新；一旦保存过 `channels`（即使为空数组），通道不再自动迁移，旧字段仅作兼容视图，不参与新任务路由。
+- `.env.local` 仍作为开发默认来源（`LLM_*`、`IMAGE_*`、`EMBEDDING_*` 映射到旧字段后再迁移）。
+- 旧 `thinking: false` 等价于 `off`；旧的 `ensureConfigured()` 无参数调用等价于校验 `chapter.write` 任务。
+
+---
+
+## 2. 任务列表（taskModels，共 15 个，预留关键词任务）
+
+默认全部为「自动」：`{ channelId: null, model: null, thinking: "auto", fallbackModel: null }`。修改后立即保存；`taskModels` 支持局部补丁 `{ taskModels: { "outline": {...} } }`（未涉及的任务保持不变）。
+
+| 分组 | 任务 id | 名称 | 能力 | 说明 |
+|---|---|---|---|---|
+| 口味分析 | `taste.map` | 口味分析·章节/分块抽取 | text | 01 逐块抽取 |
+| 口味分析 | `taste.reduce` | 口味分析·汇总/总评 | text | 02 单书汇总 |
+| 口味分析 | `taste.global` | 我的口味·全局画像/重新归纳 | text | 03 全局归纳 |
+| 口味分析 | `keywords.suggest` | AI 关键词建议（预留） | text | 后续阶段使用，本轮仅可分配 |
+| 创作写作 | `outline` | 故事设定与分章大纲 | text | 04 大纲 |
+| 创作写作 | `chapter.write` | 逐章正文生成 | text | 05 整章生成/全自动连写 |
+| 创作写作 | `chapter.revise` | 续写/重写/扩写/润色/对话改写 | text | 08 编辑 |
+| 创作写作 | `chat.reply` | 对话纯回复/意图识别 | text | 创作对话咨询回复 |
+| 辅助处理 | `consistency` | 一致性自检 | text | 06 |
+| 辅助处理 | `bible.update` | 故事圣经更新（含滚动摘要） | text | 圣经更新与摘要 |
+| 辅助处理 | `characters.extract` | 人物图鉴提取 | text | 07 |
+| 辅助处理 | `art.scene` | 画面情节描述（画图工坊/人物生图） | text | 画图前置描述 |
+| 辅助处理 | `persona.wrap` | 人设口吻包装 | text | 09；只包装说明文字 |
+| 画图与向量 | `image.generate` | 画图（画图工坊/人物形象图） | image | 可另配 `fallbackModel`（同通道 image 模型） |
+| 画图与向量 | `embedding` | 向量检索（Embedding） | embedding | 例句向量/查询向量 |
+
+- 能力约束：文本任务只能选 `text` 模型；`image.generate` 只能选 `image` 模型，备用模型也必须为同一通道内的 `image` 模型；`embedding` 只能选 `embedding` 模型。
+- 自动（未分配）兜底：按 `channels` 顺序选第一个具备所需能力的通道/模型。若没有任何可用模型，返回 `MODEL_NOT_CONFIGURED`（文本/画图）或 `EMBEDDING_NOT_CONFIGURED`（向量），并在 `message` 中引导到 设置 → 模型与思考。
+- 显式分配引用的通道/模型失效：保存时立即拒绝（`MODEL_CHANNEL_NOT_FOUND` / `MODEL_NOT_FOUND` / `MODEL_CAPABILITY_MISMATCH`）；调用时也再次校验并给出同样清晰的错误码与中文引导。
+- 模型目录接口：`GET /api/v1/model-catalog` 返回任务/分组/能力/思考档位/提供商预设，供设置页与外部工具使用。
+
+---
+
+## 3. 思考强度（thinking）
+
+- 设置值：`auto`（默认，跟随模型默认，不传参数）、`off`、`low`、`high`、`max`。
+- 仅文本任务（`capability === 'text'`）可设置；图片/向量任务只能为 `auto`，否则保存/调用返回 `VALIDATION_ERROR`。
+- UI：4 个实际档位点（Off / Low / High / Max）+ 最左侧 Auto；滑块右侧显示英文档位名（Auto/Off/Low/High/Max），`↺` 一键回到自动。拖动即切到具体档位并自动保存（约 380ms 防抖）；`auto` 状态滑块手柄置灰。
+- 旧 `thinking: false`（以及 `true`）仍被适配器接受：`false → off`、`true → auto`。
+
+### 3.1 官方 DeepSeek 真实探测结论（2026-12-27/31，`deepseek-flash`）
+
+探测使用 `.env.local` 的官方配置，经官方 `/chat/completions` 发起极小请求（最多 10 次，全部不打印密钥/正文全文）。结果摘要：
+
+| # | 请求体附加参数 | HTTP | 耗时 | `reasoning_content` 长度 | reasoning_tokens | 结论 |
+|---|---|---|---|---|---|---|
+| 1 | 无（baseline） | 200 | 2233ms | 48 | 13 | 默认开启思考 |
+| 2 | `thinking: { type: "disabled" }` | 200 | 308ms | 无（null） | 0 | 官方接受，等价关闭思考 |
+| 3 | `reasoning_effort: "low"` | 200 | 463ms | 76 | 18 | 接受 |
+| 4 | `reasoning_effort: "high"` | 200 | 385ms | 44 | 11 | 接受 |
+| 5 | `reasoning_effort: "max"` | 200 | 491ms | 91 | 21 | 接受 |
+| 6 | `reasoning_effort: "none"` | 200 | 357ms | 无（null） | 0 | 接受，思考关闭（prompt tokens 与关闭思考时一致） |
+| 7 | `reasoning_effort: "off"` | 422 | 324ms | — | — | 拒绝；错误列出合法值：`none, minimal, low, medium, high, xhigh, ultra, max` |
+| 8 | `reasoning_effort: "bogus"` | 422 | 114ms | — | — | 同上（验证枚举） |
+| 9 | 同一鸡兔同笼题：`reasoning_effort: "none"` | 200 | 1978ms | 无 | 0 | `completion_tokens=250`，`content_len=407`（更长解释） |
+| 10 | 同一题：`reasoning_effort: "high"` | 200 | 1748ms | 109 | 78 | `completion_tokens=165`，`content_len=123`（推理占 78 tokens） |
+
+结论与映射：
+
+- 官方 DeepSeek 通道（`provider === 'deepseek'`，或迁移通道的 baseUrl 为 DeepSeek 官方时）：`auto` 不传任何思考参数；`off → reasoning_effort: "none"`；`low → "low"`；`high → "high"`；`max → "max"`。不发送非法的 `"off"`。
+- 探测说明：推理长度随题目/温度波动，耗时不能作为唯一依据；但 `reasoning_tokens` 与 `reasoning_content` 在 none/off 时为 0 或缺失、在 low/high/max 时存在，足以确认参数生效。`thinking:{type:"disabled"}` 也被官方接受，适配器保留对旧逻辑的兼容入口。
+- 探测脚本不入库（`tests/.tmp/probe-thinking*.mjs`，gitignore）；本表为脱敏摘要。
+
+### 3.2 各提供商方言映射
+
+| provider | auto | off | low | high | max | 备注 |
+|---|---|---|---|---|---|---|
+| `deepseek` | 不传 | `reasoning_effort: "none"` | `reasoning_effort: "low"` | `reasoning_effort: "high"` | `reasoning_effort: "max"` | 官方实测（§3.1） |
+| `openai` | 不传 | `reasoning_effort: "none"` | `reasoning_effort: "low"` | `reasoning_effort: "high"` | `reasoning_effort: "high"` | OpenAI 兼容通用努力档位 |
+| `custom` | 不传 | `reasoning_effort: "none"` | `reasoning_effort: "low"` | `reasoning_effort: "high"` | `reasoning_effort: "high"` | 尽力映射；不支持时自动剥离重试 |
+| `openrouter` | 不传 | `reasoning: { enabled: false }` | `reasoning: { effort: "low" }` | `reasoning: { effort: "high" }` | `reasoning: { effort: "high" }` | OpenRouter 风格 |
+| `siliconflow` | 不传 | `enable_thinking: false` | `enable_thinking: true` | `enable_thinking: true` | `enable_thinking: true` | 不额外传 `thinking_budget`；上游拒绝时剥离重试 |
+
+- **不支持时忽略**：若上游对带思考参数的请求返回 400/422，且错误信息匹配 `reasoning_effort|reasoning|thinking|enable_thinking|unknown parameter|unknown field|unsupported|extra_forbidden` 等，适配器会剥掉全部思考参数、按 `auto` 再重试一次并记录 warn；不改变既定模型/通道。`response_format` 不支持时的剥离重试与此互不影响（最多 3 轮）。
+- 请求体里属于思考参数的键：`reasoning_effort`、`reasoning`、`thinking`、`enable_thinking`、`thinking_budget`。
+- **未实现**：不发送 `thinking_budget`；不自动探测每个模型是否支持思考；OpenAI o 系列/各家的 `reasoning.effort` 新方言可能有差异，以“不支持则剥离”为兜底。
+
+---
+
+## 4. 每次调用临时切换（override，仅本次、不落盘）
+
+三处 UI：
+
+1. **创作台输入框旁**「本次模型」选择器：文本可用模型下拉 + 思考强度滑块 +「默认」复位；发送 `/projects/:id/chat` 时携带 `override`，仅影响该条消息，成功后自动恢复默认（失败保留以便重试同一条）。
+2. **画图工坊「开始画图」前 / 人物生图前**：临时画图模型下拉（只列 image 能力模型）；随 `/projects/:id/images/generate` 的 `override` 发送，不修改默认 `taskModels`。画图工坊内保留到切换作品/刷新页面；人物详情弹窗内成功后恢复默认。
+3. **单书页分析选项**：「本次抽取模型/思考档」「本次总评模型/思考档」→ `POST /books/:id/analyze` 的 `override: { map: {...}, reduce: {...} }`；开始分析后恢复默认。全局口味重新归纳 `POST /taste/rebuild` 也接受单个 `override`。
+
+override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）：
+
+- 仅 `thinking`：沿用任务解析出的通道/模型，只覆盖思考强度。
+- 仅 `model`：在所有通道中查找该模型（优先任务通道），要求具备任务能力。
+- `channelId + model`：直接指定；不存在/不具备能力返回对应错误码。
+- 画图/向量任务给非 `auto` 思考强度 → `VALIDATION_ERROR`。
+- `override` 在每次请求中即时解析，**不会写入 `data/settings.json` 或 `taskModels`**；不传则完全按任务分配。
+
+其他支持 override 的端点：`POST /projects/:id/outline/generate`、`POST /projects/:id/chapters/:cid/generate`、`POST /projects/:id/chapters/:cid/check`、`POST /projects/:id/story-bible/update`、`POST /projects/:id/characters/extract`、`POST /projects/:id/scene-description`、`POST /projects/:id/characters/:cid/image/generate`、`POST /taste/rebuild`。
+
+---
+
+## 5. 统一解析与适配层
+
+- `src/models/taskCatalog.js`：任务/分组/能力/提供商预设、能力推断、迁移（`buildMigratedChannels`）、任务分配校验（`validateTaskAssignment(s)`）、请求参数映射（`thinkingRequestParams`）。
+- `src/models/modelResolver.js`：`resolveFromEffective(effective, taskId, override)` / `resolveTaskModel(settings, taskId, override)` / `listCapabilityModels`。
+- `LLMAdapter`：所有 `chat/chatJson/chatStream` 以 `taskId` 解析通道/模型/思考；无 `taskId` 时按 `chapter.write` 解析（兼容旧调用）。`testConnection` / `listModels` 可接收未保存的草稿 `channel`（设置页测试连接/拉取模型用，不落盘）。
+- `EmbeddingAdapter`：任务 `embedding`，支持 `override` 与草稿 `channel`；`getConfig()` 返回解析后的 provider/model/configured。
+- `ImageAdapter`：任务 `image.generate`，支持 `override`、草稿 `channel`；备用模型取任务分配的 `fallbackModel`（临时切通道时不沿用旧备用）。
+- 调用点已改为按任务 id：
+  - `analyzer`：map=`taste.map`，reduce=`taste.reduce`；`globalTaste`=`taste.global`。
+  - `outlineService`=`outline`；`chapterService`：整章=`chapter.write`，编辑=`chapter.revise`。
+  - `chatService`：纯回复=`chat.reply`，写/改章节委托 `chapterService`。
+  - `consistencyService`=`consistency`；`bibleService`=`bible.update`；`characterService` 提取=`characters.extract`、旧形象图=`image.generate`。
+  - `personaService`=`persona.wrap`；`artService` 描述=`art.scene`、出图=`image.generate`。
+  - `analyzer/exampleSearch/routes` 的向量调用=`embedding`。
+- 注意：M2 曾对工具型调用硬编码 `thinking:false`；v0.2.0 起改由任务的 `thinking` 决定，默认全部 `auto`（跟随模型默认），因此自检/提取等默认会带思考；若希望旧行为，请在「按任务分配」里把这些任务设为 Off。
+
+---
+
+## 6. 接口
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/v1/model-catalog` | 任务清单/分组/思考档位/提供商预设 |
+| `POST /api/v1/channels/test` | 测试通道：body `{channelId?, channel?, kind?, model?}`；`kind` 缺省时测试该通道具备的全部能力；逐项返回 `{kind, ok, model, latencyMs, error?}`。不会生成图片（画图只列模型）。草稿 Key 可为 `__KEEP__`。 |
+| `POST /api/v1/channels/fetch-models` | 拉取通道模型：body `{channelId?, channel?}`；GET `/models`；返回 `{models:[{id, ownedBy, suggestedCapabilities}]}`。 |
+| `PUT /api/v1/settings` | 新增/更新 `channels`（整表替换，Key 语义见 §1）与 `taskModels`（局部补丁或整表；保存即校验能力）。 |
+| `GET /api/v1/settings` | 返回 `channels`（密钥掩码）、`taskModels`、`theme` 等公开设置。 |
+
+`POST /books/:id/analyze` 新增 `override: {map?, reduce?}`；`POST /projects/:id/chat` 新增 `override`；画图/场景描述/章节生成/自检等见 §4。
+
+---
+
+## 7. 错误码
+
+| 错误码 | HTTP | 触发 |
+|---|---|---|
+| `MODEL_CAPABILITY_MISMATCH` | 400 | 任务/override 选择的模型不具备所需能力；备用模型不是 image；保存/调用均校验 |
+| `MODEL_CHANNEL_NOT_FOUND` | 400（通道测试不存在为 404） | 任务/override 引用不存在的通道 |
+| `MODEL_NOT_FOUND` | 400 | 任务/override 引用不存在的模型；或备用模型不存在 |
+| `MODEL_TASK_NOT_FOUND` | 400 | 未知任务 id |
+| `MODEL_NOT_CONFIGURED` | 400 | 文本/画图任务没有任何可用模型或缺少 Key；通道测试缺 Key |
+| `EMBEDDING_NOT_CONFIGURED` | 400 | 向量任务无可用 embedding 模型/缺 Key |
+| `IMAGE_MODEL_NOT_CONFIGURED` | 400 | 画图业务端点（工坊/人物形象图）缺少可用画图模型时的友好错误 |
+| `VALIDATION_ERROR` | 400 | override 字段非法、非文本任务设思考强度、`channels`/`taskModels` 结构非法等 |
+
+兼容说明：`MODEL_NOT_CONFIGURED` 的 `details.setting` 仍保留旧值 `textModel.apiKey`；画图旧错误保留 `imageModel.apiKey`，同时附 `channelsSetting: "channels"`、`taskId`，新代码与文档以 `channels` + `taskModels` 为准。
+
+---
+
+## 8. 已知限制
+
+- 仅支持 OpenAI 兼容协议；Anthropic/Gemini 原生协议需写成自定义 OpenAI 兼容网关。
+- 思考强度对非 DeepSeek 通道是尽力映射；不支持时被忽略（重试一次），不会阻止调用。
+- 通道模型的 `thinking` 布尔字段目前仅作展示/元数据，不影响是否发送思考参数（由任务 `thinking` 决定）。
+- 拉取模型列表只从 `GET /models` 获取，接口不提供时需手动添加模型 id。
+- 测试连接中的文本项会真实发送一条极短对话（消耗极少 token）；画图项只列模型，不生成图片。

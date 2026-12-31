@@ -45,3 +45,18 @@ document.getElementById('sec-api')?.scrollIntoView({ behavior: 'smooth', block: 
 - import `renderArt`（`./pages/art.js`）；`PAGES.art = renderArt`；`NAV` 新增 `['art','画图工坊','image','#/art']`（位于「我的作品」之后，共 6 个主导航项）；`sectionOf` 无需改（`art` 直接返回 `art`）。
 - `renderSidebar()` 新增 `section === 'art'` 分支：标题「作品画室」+ 作品数；列出全部作品的 `a.side-item[href="#/art"][data-art-work="<id>"]`（当前 `localStorage['deepfin.art.project']` 对应项加 `.active`）；没有作品时提示 + 「新建作品」链接到 `#/works`。
 - 全局 click 监听新增：命中 `[data-art-work]` 时写入 `localStorage['deepfin.art.project']`（随后正常导航到 `#/art`，画图工坊据此预选作品）。
+
+## v0.2.0 阶段 1 增补
+### 职责/签名增补
+- 导入 `theme.js` 的 `currentThemePreference/toggleTheme/hydrateThemeFromServer/applyTheme/initTheme/currentTheme`；启动流程改为异步 IIFE：`initDesktopShell()` → `await hydrateThemeFromServer()` → `startRouter` / `renderCurrent`（服务端 theme 先于首屏）。
+- `initDesktopShell() -> void`：仅 `window.deepfinDesktop.isDesktop` 时执行；给 `body` 加 `desktop-shell`；填充 `#titlebar`（`icon('fish')`+「知鱼 DeepFin」+ `[data-win="minimize|maximize|close"]` 三按钮，内联 SVG，aria-label/title）；点击调 preload 方法；双击品牌/非按钮区调 `toggleMaximize`；`onWindowState` 切换 `body.is-maximized` 并更新最大化/还原按钮图标+标签。
+- 侧栏主题点击：若 `currentThemePreference()==='system'` 调 `toggleTheme()`（按实际外观切到另一个）；否则 `applyTheme(sideBtn.dataset.value,{persist:true,syncServer:true})`。
+- 侧栏设置分区文案「模型 API」→「模型与思考」；其余导航/鉴权弹窗/事件总线/路由不变。
+### 依赖
+- 新增依赖 `window.deepfinDesktop`（可选，浏览器不存在）；`theme.js` 新增 API；`icon()` 既有。
+### 示例
+```js
+// 桌面窗口最大化状态同步
+window.deepfinDesktop.onWindowState(({maximized}) => document.body.classList.toggle('is-maximized', maximized));
+```
+

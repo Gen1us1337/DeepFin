@@ -6,6 +6,9 @@ import { summarizeProfile } from '../taste/analyzer.js';
 import { saveManualBookProfile } from '../taste/profileEditor.js';
 import { registerProjectRoutes } from './routes.projects.js';
 import { registerCreationRoutes } from './routes.creation.js';
+import {
+  TASKS, TASK_GROUPS, MODEL_CAPABILITIES, THINKING_LEVELS, PROVIDER_PRESETS, inferModelCapabilities,
+} from '../models/taskCatalog.js';
 
 const JSON_LIMIT = 256 * 1024;
 const SMALL_JSON_LIMIT = 64 * 1024;
@@ -276,9 +279,9 @@ function registerBookRoutes(router, services) {
   router.post('/api/v1/books/:id/analyze', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (!['supplement', 'updateGlobal'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['supplement', 'updateGlobal', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
-    const task = await services.analyzer.startAnalysis(params.id, { supplement: body.supplement, updateGlobal: body.updateGlobal });
+    const task = await services.analyzer.startAnalysis(params.id, { supplement: body.supplement, updateGlobal: body.updateGlobal, override: body.override });
     sendOk(res, { taskId: task.id, status: task.status, task }, 202);
   });
 
@@ -366,7 +369,106 @@ function registerPluginRoutes(router, services) {
   });
 }
 
+/** 把设置页表单里的未保存通道与已保存通道合并（__KEEP__/省略 Key 时沿用已保存值；绝不回显）。 */
+function resolveDraftChannel(services, body) {
+  const existingList = services.settings.getEffective().channels || [];
+  let raw = null;
+  if (body.channel && typeof body.channel === 'object' && !Array.isArray(body.channel)) raw = body.channel;
+  else if (typeof body.channelId === 'string' && body.channelId) {
+    raw = existingList.find((c) => c.id === body.channelId);
+    if (!raw) throw new AppError(ErrorCodes.MODEL_CHANNEL_NOT_FOUND, `通道不存在：${body.channelId}`, { status: 404, details: { channelId: body.channelId } });
+  } else {
+    throw new AppError(ErrorCodes.VALIDATION_ERROR, '缺少 channel（草稿通道对象）或 channelId', { status: 400, details: { field: 'channel' } });
+  }
+  const existing = existingList.find((c) => c.id === (body.channelId || raw.id));
+  let apiKey = raw.apiKey;
+  if (apiKey === undefined || apiKey === null || apiKey === '__KEEP__') apiKey = existing ? String(existing.apiKey || '') : '';
+  const channel = {
+    id: raw.id || existing?.id || null,
+    name: String(raw.name || existing?.name || '通道'),
+    provider: String(raw.provider || existing?.provider || 'custom'),
+    baseUrl: String(raw.baseUrl || '').trim(),
+    apiKey: String(apiKey),
+    models: Array.isArray(raw.models) ? raw.models : (existing?.models || []),
+  };
+  if (!/^https?:\/\//i.test(channel.baseUrl)) {
+    throw new AppError(ErrorCodes.VALIDATION_ERROR, '通道 Base URL 必须是合法的 http(s) 地址', { status: 400, details: { field: 'channel.baseUrl' } });
+  }
+  if (!channel.apiKey) {
+    throw new AppError(ErrorCodes.MODEL_NOT_CONFIGURED, '该通道尚未填写 API Key（或在表单里输入本次要测试的 Key）', { status: 400, details: { setting: 'channel.apiKey', channelId: channel.id } });
+  }
+  return channel;
+}
+
+function pickChannelTestModel(channel, kind, modelOverride) {
+  if (!MODEL_CAPABILITIES.includes(kind)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'kind 只能是 text / image / embedding', { status: 400, details: { field: 'kind' } });
+  const models = Array.isArray(channel.models) ? channel.models : [];
+  if (modelOverride) {
+    const m = models.find((x) => x.id === modelOverride);
+    if (!m) throw new AppError(ErrorCodes.MODEL_NOT_FOUND, `通道中不存在模型：${modelOverride}`, { status: 400, details: { field: 'model', model: modelOverride } });
+    if (!Array.isArray(m.capabilities) || !m.capabilities.includes(kind)) {
+      throw new AppError(ErrorCodes.MODEL_CAPABILITY_MISMATCH, `模型「${modelOverride}」不具备 ${kind} 能力，不能按 ${kind} 测试`, { status: 400, details: { field: 'kind', model: modelOverride, required: kind, actual: m.capabilities || [] } });
+    }
+    return m.id;
+  }
+  const found = models.find((x) => Array.isArray(x.capabilities) && x.capabilities.includes(kind));
+  if (!found) {
+    throw new AppError(ErrorCodes.MODEL_CAPABILITY_MISMATCH, `通道「${channel.name}」中没有具备 ${kind} 能力的模型`, { status: 400, details: { field: 'kind', required: kind } });
+  }
+  return found.id;
+}
+
 function registerModelRoutes(router, services) {
+  // 模型目录（任务清单/分组/思考档位/提供商预设/能力标签）——供设置页渲染与文档对照
+  router.get('/api/v1/model-catalog', ({ res }) => {
+    sendOk(res, {
+      tasks: TASKS, groups: TASK_GROUPS, capabilities: MODEL_CAPABILITIES, thinkingLevels: THINKING_LEVELS,
+      providers: PROVIDER_PRESETS,
+      modelIdPlaceholder: '例如 deepseek-flash / Tongyi-MAI/Z-Image-Turbo / BAAI/bge-m3',
+    });
+  });
+
+  // 通道测试连接（可测试未保存草稿；支持按 kind 测试单项或一次测试该通道所有能力）
+  router.post('/api/v1/channels/test', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['channel', 'channelId', 'kind', 'model'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const channel = resolveDraftChannel(services, body);
+    const kinds = body.kind ? [String(body.kind)] : MODEL_CAPABILITIES.filter((c) => (channel.models || []).some((m) => Array.isArray(m.capabilities) && m.capabilities.includes(c)));
+    if (kinds.length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, '请先为该通道添加至少一个模型（并标记能力）再测试连接', { status: 400, details: { field: 'channel.models' } });
+    const results = [];
+    for (const kind of kinds) {
+      const started = Date.now();
+      try {
+        const model = pickChannelTestModel(channel, kind, kind === 'text' || kind === 'image' || kind === 'embedding' ? body.model : undefined);
+        let r;
+        if (kind === 'text') r = await services.llm.testConnection({ channel, model });
+        else if (kind === 'image') r = await services.image.testConnection({ channel, model });
+        else r = await services.embedding.testConnection({ channel, model });
+        results.push({ kind, model, ok: Boolean(r?.ok), latencyMs: r?.latencyMs ?? (Date.now() - started), ...r });
+      } catch (err) {
+        results.push({ kind, ok: false, latencyMs: Date.now() - started, error: { code: err?.code || 'CONNECTION_FAILED', message: String(err?.message || err), details: err?.details } });
+      }
+    }
+    const ok = results.length > 0 && results.every((r) => r.ok);
+    sendOk(res, { ok, channelId: channel.id || null, name: channel.name, results, ...(results.length === 1 ? results[0] : {}) });
+  });
+
+  // 拉取通道模型列表（可测未保存 Base URL/Key 草稿；返回模型 id 与按名称推断的能力标签）
+  router.post('/api/v1/channels/fetch-models', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['channel', 'channelId'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const channel = resolveDraftChannel(services, body);
+    const list = await services.llm.listModels({ channel });
+    sendOk(res, {
+      channelId: channel.id || null, latencyMs: list.latencyMs,
+      models: list.models.map((m) => ({ id: m.id, ownedBy: m.ownedBy ?? null, suggestedCapabilities: inferModelCapabilities(m.id) })),
+    });
+  });
+
   router.post('/api/v1/models/test', async ({ req, res }) => {
     const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
     const kind = body.kind === undefined ? 'text' : String(body.kind);
@@ -432,10 +534,10 @@ function registerTasteRoutes(router, services) {
   router.post('/api/v1/taste/rebuild', async ({ req, res }) => {
     const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (key !== 'supplement') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['supplement', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     if (body.supplement !== undefined) needString(body.supplement, 'supplement', { max: 4000, allowEmpty: true });
-    services.llm.ensureConfigured();
+    services.llm.ensureConfigured('taste.global', body.override || null);
     await services.tasks.init();
     const metas = await services.bookStore.list();
     if (!metas.some((m) => !m.sample && m.analysis?.lastAnalyzedAt)) {
@@ -450,6 +552,7 @@ function registerTasteRoutes(router, services) {
       return services.tasks.startTask('taste_rebuild', { broadcastProgress: false }, async (ctrl) => {
         const g = await services.globalTaste.update({
           signal: ctrl.signal,
+          override: body.override || null,
           onProgress: (p) => ctrl.progress(Math.max(2, Math.min(95, Number(p?.percent) || 5)), p?.stage || 'global', p?.message || '重新归纳我的口味…').catch(() => {}),
         });
         return { updatedAt: g.updatedAt, summary: g.summary, books: g.sourceBookIds.length };

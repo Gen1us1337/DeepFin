@@ -58,7 +58,7 @@ export class PersonaService {
    * @param {string} [p.taskLabel] 仅日志
    * @returns {Promise<{content:string, applied:boolean, personaId:string|null, personaName:string|null, fallbackToDefault?:boolean, personaLocked?:boolean, error?:{code:string,message:string}}>}
    */
-  async wrap({ switchKey, content, signal, maxTokens = 1024, taskLabel = '口吻包装' }) {
+  async wrap({ switchKey, content, signal, maxTokens = 1024, taskLabel = '口吻包装', override = null }) {
     const original = String(content ?? '');
     let resolved;
     try {
@@ -79,13 +79,14 @@ export class PersonaService {
       });
       const res = await this.llm.chat({
         messages,
+        taskId: 'persona.wrap',
+        override: override || null,
         temperature: 0.4,
         // 思考型模型需要为 reasoning 预留预算，包装短文字也给 4096 起
         maxTokens: Math.max(4096, Math.min(8192, maxTokens)),
         timeoutMs: 90000,
         retries: 1,
         signal,
-        thinking: false,
         label: `${taskLabel}（口吻包装）`,
       });
       const wrapped = cleanPersonaOutput(res.content);

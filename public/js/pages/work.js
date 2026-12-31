@@ -26,6 +26,9 @@ const STATUS_LABEL = { pending: '待写', draft: '草稿', done: '已写' };
 const ACTION_LABEL = { generate: '生成', continue: '续写', rewrite: '重写', expand: '扩写', polish: '润色', save: '手动保存', restore: '恢复版本', reply: '回复', write_chapter: '写下一章', custom: '按要求修改' };
 const CHAPTER_ACTION_LABEL = { generate: '生成本章', continue: '续写', rewrite: '重写', expand: '扩写', polish: '润色' };
 const RIGHT_TABS = [['characters', '人物图鉴'], ['outline', '大纲'], ['bible', '故事圣经']];
+const THINK_LEVELS = ['auto', 'off', 'low', 'high', 'max'];
+const THINK_LABELS = { auto: 'Auto', off: 'Off', low: 'Low', high: 'High', max: 'Max' };
+const THINK_INDEX = { auto: 0, off: 1, low: 2, high: 3, max: 4 };
 
 function asArray(v) { return Array.isArray(v) ? v : []; }
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
@@ -41,6 +44,7 @@ export async function renderWork(container, ctx) {
     rightTab: 'characters', selectedChapterId: null, chapterFilter: 'all',
     chapterView: null, // { chapter, mode, blocks, dirty, activeBlock, generating, checking, check, error, saving }
     chatDraft: '', chatBusy: false, chatError: '', lastFailedMessage: null, outlineInstr: '',
+    modelSettings: null, chatOverride: { open: false, channelId: null, model: null, thinking: 'auto' },
     outlineBusy: null, outlineError: '', outlineInstrDraft: '',
     exportOpen: false, chaptersCollapsed: false,
     autoBusy: false, autoPollTimer: null, charExtractBusy: false,
@@ -49,6 +53,52 @@ export async function renderWork(container, ctx) {
   let dead = false;
   const unsubs = new Set();
   const isActive = () => !dead && ctx.isActive();
+
+  // ------------------------------------------------------------------ 本次临时切换（模型 / 思考强度；仅本次调用，不落盘）
+  function capModels(cap) {
+    const out = [];
+    for (const ch of asArray(st.modelSettings?.channels)) {
+      for (const m of asArray(ch.models)) if (asArray(m.capabilities).includes(cap)) out.push({ channelId: ch.id, channelName: ch.name, model: m.id });
+    }
+    return out;
+  }
+  function parseModelVal(v) {
+    if (!v) return { channelId: null, model: null };
+    const i = String(v).indexOf('|');
+    return i > 0 ? { channelId: v.slice(0, i), model: v.slice(i + 1) } : { channelId: null, model: null };
+  }
+  function chatOverridePayload() {
+    const o = st.chatOverride;
+    const p = {};
+    if (o.channelId && o.model) { p.channelId = o.channelId; p.model = o.model; }
+    if (o.thinking && o.thinking !== 'auto') p.thinking = o.thinking;
+    return Object.keys(p).length ? p : null;
+  }
+  function resetChatOverrideState(keepOpen = false) {
+    st.chatOverride = { open: keepOpen, channelId: null, model: null, thinking: 'auto' };
+  }
+  function chatOverrideHtml() {
+    const o = st.chatOverride;
+    const models = capModels('text');
+    const selVal = o.channelId && o.model ? `${o.channelId}|${o.model}` : '';
+    const selected = models.find((m) => `${m.channelId}|${m.model}` === selVal);
+    const summary = selected ? `${selected.model}` : '默认';
+    const thinkLbl = THINK_LABELS[o.thinking] || 'Auto';
+    if (!o.open) {
+      return `<div class="chat-override"><button type="button" class="btn ghost sm chat-override-toggle" data-studio-action="toggle-chat-override" aria-expanded="false">${icon('sliders')} 本次模型：${esc(summary)} · 思考：${esc(thinkLbl)} <span class="tiny muted">仅本次有效</span></button></div>`;
+    }
+    return `<div class="chat-override is-open"><button type="button" class="btn ghost sm chat-override-toggle" data-studio-action="toggle-chat-override" aria-expanded="true">${icon('sliders')} 本次模型：${esc(summary)} · 思考：${esc(thinkLbl)} <span class="tiny muted">收起</span></button>
+      <div class="chat-override-panel">
+        <label class="co-field"><span class="tiny muted">本次模型（仅本条消息）</span><select id="chatOverrideModel" class="input sm"><option value="">默认（按任务分配）</option>${models.map((m) => `<option value="${esc(m.channelId + '|' + m.model)}" ${selVal === m.channelId + '|' + m.model ? 'selected' : ''}>${esc(m.model)} · ${esc(m.channelName)}</option>`).join('')}</select></label>
+        <div class="think-ctl ${o.thinking === 'auto' ? 'is-auto' : ''}" data-chat-think-ctl title="本次消息的思考强度（仅本次有效）">
+          <span class="think-cap">思考</span>
+          <div class="think-track-wrap"><span class="think-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i></span><input type="range" class="think-range" min="0" max="4" step="1" value="${THINK_INDEX[o.thinking] ?? 0}" id="chatOverrideThink" aria-label="本次思考强度" aria-valuetext="${thinkLbl}"></div>
+          <output class="think-val" id="chatOverrideThinkVal">${thinkLbl}</output>
+        </div>
+        <button type="button" class="btn ghost sm" data-studio-action="reset-chat-override">${icon('refresh')} 默认</button>
+        <span class="tiny muted">仅本次有效，不改默认设置；发送后自动恢复默认。</span>
+      </div></div>`;
+  }
 
   // ------------------------------------------------------------------ 小工具
   const chapterById = (id) => st.chapters.find((c) => c.id === id) || null;
@@ -85,7 +135,7 @@ export async function renderWork(container, ctx) {
       const detail = await api.get(base);
       if (!isActive()) return;
       st.project = detail.project; st.stats = detail.stats || null;
-      const [chs, msgs, chars, bible, imgs, aw, outlineRes] = await Promise.all([
+      const [chs, msgs, chars, bible, imgs, aw, outlineRes, settingsRes] = await Promise.all([
         api.get(`${base}/chapters`).catch(() => null),
         api.get(`${base}/messages?limit=500&offset=0`).catch(() => null),
         api.get(`${base}/characters`).catch(() => null),
@@ -93,8 +143,10 @@ export async function renderWork(container, ctx) {
         api.get(`${base}/images`).catch(() => null),
         api.get(`${base}/auto-write`).catch(() => null),
         detail.outline?.exists ? api.get(`${base}/outline`).catch(() => null) : Promise.resolve(null),
+        api.get('/settings').catch(() => null),
       ]);
       if (!isActive()) return;
+      st.modelSettings = settingsRes?.settings || null;
       st.chapters = asArray(chs?.items);
       st.messages = asArray(msgs?.items);
       st.characters = asArray(chars?.characters);
@@ -305,6 +357,7 @@ export async function renderWork(container, ctx) {
       ${st.chatError ? `<div class="chat-error" role="alert">${icon('info')}<span class="grow">${esc(st.chatError)}</span>${st.lastFailedMessage ? `<button type="button" class="btn secondary sm" data-studio-action="retry-chat">${icon('refresh')} 重试</button>` : ''}</div>` : ''}
       <div class="chat-composer">
         <div class="chat-chips" aria-label="快捷指令">${chips.map((c) => `<button type="button" class="chip-btn" data-studio-action="quick-chip" data-message="${esc(c.msg)}" ${st.chatBusy || !hasOutline ? 'disabled' : ''} title="点击直接发送">${esc(c.label)}</button>`).join('')}</div>
+        ${chatOverrideHtml()}
         <div class="chat-input-row">
           <textarea id="chatInput" class="input chat-input" rows="2" maxlength="2000" placeholder="${hasOutline ? '告诉知鱼你想怎么写…（Enter 发送，Shift+Enter 换行）' : '先生成大纲后再开始对话'}" ${st.chatBusy || !hasOutline ? 'disabled' : ''} aria-label="创作要求">${esc(st.chatDraft)}</textarea>
           <button type="button" class="btn primary chat-send" data-studio-action="send-chat" ${st.chatBusy || !hasOutline ? 'disabled' : ''}>${st.chatBusy ? '<span class="spinner sm"></span>' : icon('arrow-right')} 发送</button>
@@ -497,12 +550,14 @@ export async function renderWork(container, ctx) {
     if (!message) { toast('请输入创作要求', 'warn'); return; }
     if (!st.outline) { toast('先生成大纲，再开始对话式创作', 'warn'); return; }
     if (message.length > 2000) { toast('单条要求不能超过 2000 字', 'warn'); return; }
+    const override = chatOverridePayload(); // 仅本次消息有效，不落盘
     st.chatBusy = true; st.chatError = ''; st.chatDraft = ''; st.lastFailedMessage = message;
     if (!st.chapterView) renderCenter();
     try {
-      const data = await api.post(`${base}/chat`, { message, action: 'auto' });
+      const data = await api.post(`${base}/chat`, { message, action: 'auto', ...(override ? { override } : {}) });
       if (!isActive()) return;
       st.chatBusy = false; st.lastFailedMessage = null;
+      resetChatOverrideState(false); // 发送成功后恢复默认
       if (data?.messages?.user) st.messages.push(data.messages.user);
       if (data?.messages?.assistant) st.messages.push(data.messages.assistant);
       await Promise.all([reloadChapters(), reloadOutlineBundle()]); // 章节状态/字数 + 圣经/人物可能因写后任务刷新
@@ -661,6 +716,7 @@ export async function renderWork(container, ctx) {
     let el = null; let detail = null; let err = ''; let busy = null; let promptText = ''; let loadErr = '';
     // 里程碑 5：人物形象图统一走画图工坊流程 —— 画面情节描述（可改）+ 画风 → 作为该人物形象图并进入同一图库
     let sceneText = ''; let sceneBusy = false;
+    let imageOverrideVal = ''; // 本次生图临时切换（仅本次有效，不改默认任务分配）
     let stylePresetId = st.project?.artStyle?.presetId || '';
     let stylePrompt = st.project?.artStyle?.stylePrompt || '';
     const artPresets = []; let presetsLoaded = false;
@@ -681,6 +737,7 @@ export async function renderWork(container, ctx) {
             <div class="field u-mt8"><label class="f-label" for="charScene">画面情节描述 <span class="opt">可编辑 · 留空时生成形象图会自动先写一段</span></label><textarea id="charScene" class="input" rows="3" maxlength="1200" placeholder="例如：林晚站在雾港邮局柜台后，午后斜阳落在旧钟上，神情克制" ${disabled}>${esc(sceneText)}</textarea></div>
             <div class="field"><label class="f-label" for="charStylePreset">画风预设</label><select id="charStylePreset" class="input" ${disabled}>${styleOptions}</select></div>
             <div class="field"><label class="f-label" for="charStylePrompt">画风提示词 <span class="opt">可选 · 用户提示词优先级最高</span></label><input id="charStylePrompt" class="input" type="text" maxlength="500" value="${esc(stylePrompt)}" placeholder="可自由改写/追加画风提示词（如：国风二次元，青蓝色调）" ${disabled}></div>
+            <div class="field"><label class="f-label" for="charImageModel">本次生图模型 <span class="opt">仅本次有效 · 只列 image 能力模型</span></label><select id="charImageModel" class="input" ${disabled}><option value="">默认（按任务分配）</option>${capModels('image').map((m) => `<option value="${esc(m.channelId + '|' + m.model)}" ${imageOverrideVal === m.channelId + '|' + m.model ? 'selected' : ''}>${esc(m.model)} · ${esc(m.channelName)}</option>`).join('')}</select></div>
             <div class="row gap-6 wrap">
               <button type="button" class="btn primary sm" data-char-action="generate" ${disabled}>${busy === 'generate' ? '<span class="spinner sm"></span> 正在生成形象图…' : `${icon('sparkles')} 生成形象图`}</button>
               <input type="file" id="charUpload" accept="image/png,image/jpeg,image/webp" hidden ${disabled}>
@@ -720,6 +777,7 @@ export async function renderWork(container, ctx) {
         });
         node.addEventListener('change', async (ev) => {
           if (ev.target.id === 'charStylePreset') { stylePresetId = ev.target.value; return; }
+          if (ev.target.id === 'charImageModel') { imageOverrideVal = ev.target.value; return; }
           if (ev.target.id !== 'charUpload') return;
           const file = ev.target.files?.[0]; ev.target.value = '';
           if (!file || busy) return;
@@ -758,10 +816,13 @@ export async function renderWork(container, ctx) {
                 const r = await api.post(`${base}/scene-description`, payload);
                 sceneText = r.sceneDescription || '';
               }
+              const ov = parseModelVal(imageOverrideVal);
               await api.post(`${base}/images/generate`, {
                 characterId, asPortrait: true, sceneDescription: sceneText.trim(),
                 stylePreset: stylePresetId || null, stylePrompt: String(stylePrompt || '').trim(), aspect: 'portrait',
+                ...(ov.channelId && ov.model ? { override: { channelId: ov.channelId, model: ov.model } } : {}),
               });
+              imageOverrideVal = ''; // 仅本次有效
               await Promise.all([reloadCharacters(), reloadImages()]);
               busy = null; await load(); renderRight();
               toast('形象图已生成并设为人物形象图（已进入项目图片库）', 'success');
@@ -1224,6 +1285,8 @@ export async function renderWork(container, ctx) {
     if (action === 'auto-resume') { await autoAction('resume'); return; }
     if (action === 'auto-cancel') { await autoAction('cancel'); return; }
     if (action === 'send-chat') { await sendChat(st.chatDraft); return; }
+    if (action === 'toggle-chat-override') { st.chatOverride.open = !st.chatOverride.open; renderCenter(); const ms = container.querySelector('#chatMessages'); if (ms) ms.scrollTop = ms.scrollHeight; return; }
+    if (action === 'reset-chat-override') { resetChatOverrideState(true); renderCenter(); const ms = container.querySelector('#chatMessages'); if (ms) ms.scrollTop = ms.scrollHeight; return; }
     if (action === 'retry-chat') { if (st.lastFailedMessage) { st.chatError = ''; await sendChat(st.lastFailedMessage); } return; }
     if (action === 'quick-chip') { await sendChat(btn.dataset.message); return; }
     if (action === 'extract-characters') { await extractCharacters(); return; }
@@ -1267,6 +1330,17 @@ export async function renderWork(container, ctx) {
   const onInput = (ev) => {
     const t = ev.target;
     if (t.id === 'chatInput') { st.chatDraft = t.value; return; }
+    if (t.id === 'chatOverrideThink') {
+      const level = THINK_LEVELS[Number(t.value)] || 'auto';
+      st.chatOverride.thinking = level;
+      const ctl = t.closest('.think-ctl');
+      if (ctl) {
+        ctl.classList.toggle('is-auto', level === 'auto');
+        const out = ctl.querySelector('#chatOverrideThinkVal'); if (out) out.textContent = THINK_LABELS[level];
+        t.setAttribute('aria-valuetext', THINK_LABELS[level]);
+      }
+      return;
+    }
     if (t.id === 'outlineInstructions') { st.outlineInstrDraft = t.value; return; }
     if (t.id === 'charPrompt') return;
     if (t.dataset.ceBlock !== undefined) {
@@ -1292,6 +1366,13 @@ export async function renderWork(container, ctx) {
 
   const onChange = async (ev) => {
     const t = ev.target;
+    if (t.id === 'chatOverrideModel') {
+      const v = parseModelVal(t.value);
+      st.chatOverride.channelId = v.channelId; st.chatOverride.model = v.model;
+      renderCenter();
+      const ms = container.querySelector('#chatMessages'); if (ms) ms.scrollTop = ms.scrollHeight;
+      return;
+    }
     if (t.dataset?.ceWidth !== undefined) {
       const cv = st.chapterView; if (!cv) return; const i = Number(t.dataset.ceWidth); if (cv.blocks?.[i]) { cv.blocks[i].width = ['small', 'medium', 'large'].includes(t.value) ? t.value : 'medium'; markDirty(); const fig = t.closest('.ce-image-block'); if (fig) { fig.classList.remove('width-small', 'width-medium', 'width-large'); fig.classList.add(`width-${cv.blocks[i].width}`); } }
       return;

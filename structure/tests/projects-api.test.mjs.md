@@ -33,3 +33,8 @@ npm.cmd test
 
 ## 里程碑 5 增补
 - 仅一处适配：mock 画图返回图由 1×1（68 字节）改为 `build/icon.png`（256×256，3421 字节）后，旧人物生图步骤的 `img.bytes === PNG_1X1.length` 改为 `img.bytes > PNG_1X1.length`（仍验证 media 路由与字节落盘）；其余 M2 用例不变。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- 更新检查 User-Agent 正则更新为 `/^DeepFin\/0\.2\.0/`；其余生图/自检/圣经等断言保持不变（旧 imageModel 字段兼容通过迁移通道继续有效；新通道/任务测试见 tests/model-channels.test.mjs）。
+

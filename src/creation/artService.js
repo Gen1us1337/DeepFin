@@ -37,7 +37,7 @@ const MAX_SCENE = 1200;
 const MAX_STYLE_PROMPT = 500;
 const MAX_CAPTION = 300;
 const MAX_HINT = 900;
-const SENSITIVE_KEYS = new Set(['stylePreset', 'stylePrompt', 'caption', 'characterId', 'sceneDescription', 'freeform', 'aspect', 'size', 'seed', 'asPortrait']);
+const SENSITIVE_KEYS = new Set(['stylePreset', 'stylePrompt', 'caption', 'characterId', 'sceneDescription', 'freeform', 'aspect', 'size', 'seed', 'asPortrait', 'override']);
 
 function vErr(field, message) {
   return new AppError(ErrorCodes.VALIDATION_ERROR, message, { status: 400, details: { field } });
@@ -237,7 +237,7 @@ export class ArtService {
    */
   async generateSceneDescription(projectId, input = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw vErr('body', '请求体必须是对象');
-    for (const key of Object.keys(input)) if (!['characterId', 'chapterId', 'hint', 'freeform'].includes(key) && key !== 'signal') throw vErr(key, `不支持的参数：${key}`);
+    for (const key of Object.keys(input)) if (!['characterId', 'chapterId', 'hint', 'freeform', 'override'].includes(key) && key !== 'signal') throw vErr(key, `不支持的参数：${key}`);
     const freeform = input.freeform === true;
     if (input.freeform !== undefined && typeof input.freeform !== 'boolean') throw vErr('freeform', 'freeform 必须是布尔值');
     if (input.hint !== undefined && typeof input.hint !== 'string') throw vErr('hint', 'hint 必须是字符串');
@@ -264,7 +264,7 @@ export class ArtService {
       chapterText = plain ? `【第 ${(Number(chapter.index) || 0) + 1} 章 ${chapter.title || ''}】\n${plain.slice(0, 1500)}` : '';
     }
     const modeLabel = project.writingMode === 'fanfic' ? '同人续写·改写' : '原创参照';
-    this.llm.ensureConfigured();
+    this.llm.ensureConfigured('art.scene', input.override || null);
     const messages = buildSceneDescriptionMessages({
       projectTitle: project.title, genre: project.genre || '', modeLabel,
       characterText: character ? characterTextOf(character) : '',
@@ -273,7 +273,8 @@ export class ArtService {
     });
     const started = Date.now();
     const res = await this.llm.chat({
-      messages, temperature: 0.75, maxTokens: 700, timeoutMs: 60000, retries: 1, thinking: false,
+      messages, taskId: 'art.scene', override: input.override || null,
+      temperature: 0.75, maxTokens: 700, timeoutMs: 60000, retries: 1,
       label: '场景描述', signal: input.signal,
     });
     const sceneDescription = sanitizeSceneDescription(res?.content || '');
@@ -289,8 +290,8 @@ export class ArtService {
   }
 
   _notConfiguredError() {
-    return new AppError(ErrorCodes.IMAGE_MODEL_NOT_CONFIGURED, '画图模型未配置：请到「设置 → 画图模型」填写硅基流动 API Key（并确认 Base URL 与模型名）', {
-      status: 400, details: { setting: 'imageModel.apiKey' },
+    return new AppError(ErrorCodes.IMAGE_MODEL_NOT_CONFIGURED, '画图模型未配置：请到「设置 → 模型与思考」为提供商通道填写 API Key，并确认「画图」任务分配了 image 能力模型', {
+      status: 400, details: { setting: 'imageModel.apiKey', channelsSetting: 'channels', taskId: 'image.generate' },
     });
   }
 
@@ -330,7 +331,12 @@ export class ArtService {
       character = (bible.characters || []).find((c) => c.id === characterId);
       if (!character) throw new AppError(ErrorCodes.CHARACTER_NOT_FOUND, '人物不存在', { status: 404, details: { characterId } });
     }
-    if (!this.image.isConfigured()) throw this._notConfiguredError();
+    try {
+      this.image.ensureConfigured({ taskId: 'image.generate', override: input.override || null });
+    } catch (err) {
+      if (err?.code === ErrorCodes.MODEL_NOT_CONFIGURED) throw this._notConfiguredError();
+      throw err;
+    }
     const { preset, stylePrompt, stylePresetId, styleName, style } = this._styleFields(project, input);
     const cfg = this.settings.getEffective().imageModel || {};
     const requestedSize = input.size || ASPECTS[aspect].size;
@@ -344,6 +350,7 @@ export class ArtService {
         result = await this.image.generate({
           prompt: fullPrompt, negativePrompt, size: trySize,
           seed: Number.isInteger(input.seed) ? input.seed : undefined, timeoutMs: 150000, signal: input.signal,
+          taskId: 'image.generate', override: input.override || null,
         });
         usedSize = trySize;
         break;

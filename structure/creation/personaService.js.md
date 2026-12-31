@@ -33,3 +33,8 @@ const reply = wrapped.content; // 草稿正文不经过这里
 
 ## 里程碑 2 真实冒烟修复
 - `wrap` 的 `llm.chat` 传 `thinking: false`、maxTokens 保底 4096、timeout 90s：口吻改写是工具型任务，关闭思考避免 reasoning 占预算/拖慢对话。
+
+## v0.2.0 阶段 1 增补
+### 增补（v0.2.0）
+- `wrap({switchKey, content, signal, maxTokens=1024, taskLabel='口吻包装', override=null}) -> 原返回结构`：`llm.chat({taskId:'persona.wrap', override, temperature:0.4, maxTokens:max(4096,min(8192,maxTokens)), timeoutMs:90000, retries:1, signal, label})`（移除 thinking:false）；失败回退原文语义不变。
+
