@@ -47,11 +47,28 @@
 | 23 | Stop Your Writing from Sounding Like AI（Rebecca Dugas，经 unslop 索引） | 文章 | https://youraicopyeditor.substack.com/p/stop-your-writing-from-sounding-like（经 unslop 索引，未单独 fetch 核对） | copyeditor 的 AI-isms 分类：过分华丽、陈词滥调、说教等 | 中（Substack，二手引用）；作为 AI 腔清单来源 |
 | 24 | How I Overcame Producing AI Slop（Nick Garnett，经 unslop 索引） | 文章 | https://nickgarnett.substack.com/p/how-i-overcame-producing-ai-slop（经 unslop 索引，未单独 fetch 核对） | 五条反 AI 腔策略：显式指定长度/角度/读者/语气 | 中（Substack，二手引用）；作为反 AI 腔策略来源 |
 
+## E. 信息检索 / 关键词排序
+
+| # | 标题 | 类型 | URL | 要点 | 可信度 / 局限 |
+|---|---|---|---|---|---|
+| 25 | Azure Search `BM25Similarity` 接口文档 | 官方文档 | https://learn.microsoft.com/javascript/api/@azure/search-documents/bm25similarity | Okapi BM25 官方定义：k1 默认 1.2（词频饱和）、b 默认 0.75（长度归一化） | 高（微软官方）；英文 |
+| 26 | pg_fts `pg_fts_rank.c`（PostgreSQL BM25/BM25F 源码） | 开源项目 | https://api.pgxn.org/src/pg_fts/pg_fts-1.18.3/pg_fts_rank.c | 完整 BM25 公式 + Lucene 风格 IDF = ln(1+(N−df+0.5)/(df+0.5)) | 高（可执行源码）；公式可直接照抄 |
+| 27 | SMILE NLP `RELEVANCE.md` | 开源项目 | https://raw.githubusercontent.com/haifengl/smile/master/nlp/RELEVANCE.md | TF 饱和、IDF、BM25/BM25+ 家族；「BM25 是词项检索事实标准」 | 中高（知名库文档）；英文 |
+| 28 | bm25-vectorizer（BM25 / BM25L / BM25+ / BM25-adpt） | 开源项目 | https://pypi.org/project/bm25-vectorizer/ | BM25 各变体、TF×IDF、长度归一化与词频饱和的实现对比 | 中（PyPI 包）；用于变体取舍 |
+| 29 | MPI IRDM 讲义：Query Likelihood / Dirichlet 平滑 | 官方文档 | https://resources.mpi-inf.mpg.de/departments/d5/teaching/ws13_14/irdm/slides/irdm-3-4-5.pdf | QLM 排序、Dirichlet / Jelinek-Mercer / 两阶段平滑（Zhai & Lafferty） | 高（课程讲义）；用于「为何不用 QLM」的依据 |
+| 30 | UvA-DARE：基于词项邻近的文档检索 | 论文/专著章节 | https://pure.uva.nl/ws/files/3606801/48920_UBA002001025_10.pdf | 邻近信息显著提升检索；问题—答案多局部表达 | 高（学术专著）；英文 |
+| 31 | span size ratio / matching term ratio | 论文 | https://d-nb.info/1052550274/34 | ssr = 覆盖全部查询词的最小窗口跨度；mtr = 覆盖的查询词占比 | 中高（学术文献）；proximity/coverage 度量来源 |
+| 32 | Easysearch：中文搜索一定要装分词器吗？ | 官方文档 | https://easysearch.cn/knowledge-base/usage/easysearch-chinese-search-without-tokenizer/ | 中文按字切分 100% 查全、ngram 中缀/容错但膨胀、IK 何时装 | 中（厂商知识库）；中文、贴合本项目 |
+| 33 | 中文分词词典大小对 IR 性能的影响（ACM） | 论文 | https://dl.acm.org/doi/pdf/10.1145/355214.355235 | 最长匹配分词下大词典（22 万词）优于小词典（6.5 万） | 高（ACM）；中文 IR 经典 |
+| 34 | Microsoft Learn：混合检索与 RRF | 官方文档 | https://learn.microsoft.com/training/modules/design-implement-intelligent-search-with-sql/06-implement-hybrid-search-ranking | RRF = 1/(k+rank)，k 通常 60，融合不同量纲排序 | 高（微软官方）；用于未来向量+关键词融合 |
+| 35 | 结构化文档检索与 passage retrieval（Moffat 等） | 论文/博士论文 | https://theses.hal.science/tel-00511981v1/preview/these-popovici-08.pdf | passage retrieval 的目标与做法（划分段落、按段排序） | 中高（博士论文）；英文 |
+
 ---
 
 ## 核对说明
 
 - **已 web_fetch 核对**：#12 novelist（PyPI 页，获取了完整功能/架构/质量边界描述）。
+- **E 节（#25–35，信息检索）**：均来自 web_search 返回的可访问链接，未逐一全文 fetch；引用只取「公式/参数/通识性结论」层面（如 BM25 公式、k1/b 默认值、RRF 公式），这些是教科书级事实，可交叉印证。
 - **其余为 web_search 返回的可访问链接**，未逐一全文 fetch；引用时只取其「要点」层面的通识性结论，未整段复制原文。
 - **标注「经 unslop 索引，未单独核对」的条目**（#23、#24）：其链接来自 #22 的引用目录，未单独打开原文，请在落地时按需回溯原始 Substack。
 - **可信度分层**：论文 > 官方文档 > 开源项目 > 从业者文章。网文类来源（#10、#11、#17、#18）偏实战经验，结论需结合本项目验证。
