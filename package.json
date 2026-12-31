@@ -16,6 +16,7 @@
     "test": "node --test --test-concurrency=1",
     "smoke:real": "node tests/smoke/real-api.mjs",
     "smoke:chapter": "node tests/smoke/real-chapter-analysis.mjs",
+    "smoke:keywords": "node tests/smoke/real-keywords-suggest.mjs",
     "smoke:creative": "node tests/smoke/real-creative.mjs",
     "smoke:art": "node tests/smoke/real-art.mjs",
     "smoke:release": "node tests/smoke/real-release.mjs",

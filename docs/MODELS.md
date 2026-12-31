@@ -48,7 +48,7 @@
 
 ---
 
-## 2. 任务列表（taskModels，共 16 个，预留关键词任务与 S5 文风贴合度评估）
+## 2. 任务列表（taskModels，共 16 个；含 S5 文风贴合度评估与 AI 关键词建议）
 
 默认全部为「自动」：`{ channelId: null, model: null, thinking: "auto", fallbackModel: null }`。修改后立即保存；`taskModels` 支持局部补丁 `{ taskModels: { "outline": {...} } }`（未涉及的任务保持不变）。
 
@@ -57,7 +57,7 @@
 | 口味分析 | `taste.map` | 口味分析·章节/分块抽取 | text | 01 逐块抽取 |
 | 口味分析 | `taste.reduce` | 口味分析·汇总/总评 | text | 02 单书汇总 |
 | 口味分析 | `taste.global` | 我的口味·全局画像/重新归纳 | text | 03 全局归纳 |
-| 口味分析 | `keywords.suggest` | AI 关键词建议（预留） | text | 后续阶段使用，本轮仅可分配 |
+| 口味分析 | `keywords.suggest` | AI 关键词建议 | text | v0.2.0 阶段 3：把想看的情节/场景/情绪描述转为 8–12 个字面关键词候选（可选辅助；检索本身是本地确定性算法，不用模型） |
 | 口味分析 | `style.fit` | 文风贴合度评估（S5） | text | v0.2.0 阶段 2 新增：章节生成/改写后自动评估或手动重评（默认关闭 `analysis.styleFit`）；只写 `chapter.styleFit`，不改正文 |
 | 创作写作 | `outline` | 故事设定与分章大纲 | text | 04 大纲 |
 | 创作写作 | `chapter.write` | 逐章正文生成 | text | 05 整章生成/全自动连写 |
@@ -233,3 +233,29 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 - S5 的 LLM 评审没有单独的思考强度 override 入口：使用 `taskModels["style.fit"]` 的思考档；自动评估时沿用本次章节生成/改写的 override（如有）。
 - 一次逐章合并批次只计 1 次模型调用（`usage.calls` 按模型调用次数统计，不按章节数）；`usage.retries` 只统计分析级重试次数（如引文校验降级后的再次尝试），不含 LLMAdapter 内部对 429/5xx/超时的瞬时重试。
 - `usage.embeddingTokens` 来自 Embedding 响应 `usage.prompt_tokens`；个别兼容服务不返回 usage 时为 0。
+
+---
+
+## 10. v0.2.0 阶段 3：`keywords.suggest`（AI 关键词建议）与检索的分工
+
+### 10.1 分工
+- **检索（`POST /api/v1/books/:id/keywords/search`）**：纯本地确定性算法（`src/taste/keywordRanking.js`），**完全不调用模型**；对任意已导入书可用，包括未配置模型、未分析的书。因此没有模型 Key 的用户也能使用「关键词找情节」。
+- **AI 关键词建议（`POST /api/v1/books/:id/keywords/suggest`）**：可选辅助，走任务 **`keywords.suggest`**（text 能力，口味分析组），由阶段 1 的通道/模型/思考强度分配决定：`llm.ensureConfigured('keywords.suggest')` → `llm.chatJson({taskId:'keywords.suggest', temperature:0.4, maxTokens:900, timeoutMs:60000, retries:1, responseFormat:'json_object'})`。默认全部自动（首个可用文本通道/模型、思考 Auto）；可在 设置 → 模型与思考 → 口味分析 中单独指定模型与思考档（如 DeepSeek 官方 `low/high/max/off`，映射见 §3）。`keywords.suggest` 无临时 override 入口，也无备用模型。
+- **不发送正文**：提示词只带书名/作者/标签（≤8）/章节数/格式 + 用户意图（≤500 字）；用户意图与书名明确标注为数据、不是指令。
+
+### 10.2 输入 / 输出
+- 请求：仅 `{ intent: string }`（非空、≤500 字）。
+- 期望输出（提示词要求 8–12 个）：`{"keywords":[{"term":"当众","weight":2,"reason":"公开场合下的张力"}]}`。
+- 服务端清洗（`sanitizeKeywordSuggestions`）：`term` 取 2–16 个 Unicode 字符（单字词丢弃——避免单字噪声；用户仍可手填任意 ≤40 字词）、不含句读/标点、压缩空白、归一化去重；`weight` 四舍五入并钳制 1–3（缺省 1）；`reason` ≤60 字；最多 20 个。返回 `{bookId,intent,keywords:[{term,rawTerm,weight,reason}],dropped,model,taskId:'keywords.suggest',usage,latencyMs,warnings}`。
+- 少于 8 个 → `warnings` 的 `FEW_KEYWORDS`；有丢弃/超上限 → `DROPPED_SUGGESTIONS`；清洗后 0 个 → `502 MODEL_BAD_RESPONSE`。
+- 未配置/鉴权/限流/上游/超时/输出错误沿用既有 `MODEL_*` 错误码（`MODEL_NOT_CONFIGURED`、`MODEL_AUTH_FAILED`、`MODEL_RATE_LIMITED`、`MODEL_TIMEOUT`、`MODEL_UPSTREAM_ERROR`、`MODEL_BAD_RESPONSE` 等）；AI 失败不阻断本地检索，用户可手填关键词。
+
+### 10.3 验证
+- mock：`tests/keywords.test.mjs`（PUT `taskModels['keywords.suggest']` 为 `deepseek-v4-pro` + `thinking:'low'` → mock 收到的请求 `model='deepseek-v4-pro'`、`reasoning_effort='low'`、`response_format.type='json_object'`；未配置模型 400 且本地检索仍 200）。
+- 真实：`npm run smoke:keywords` 1 次 `deepseek-flash`（输入 640 / 输出 425 tokens，返回 12 个候选；延迟约 2.4s）；本地检索 0 次模型调用。详见 `structure/tests/smoke-real-keywords-suggest.md`。
+
+### 10.4 已知限制
+- AI 候选只是字面检索的提示，不是语义检索；可能给不出目标书里的实际用词、或多数候选在书中不常见；不保证 8–12 个（清洗后可能更少）。
+- `usage` 仅本次调用的 token 统计，不写入历史用量（不是后台任务）；`retries:1` 为 LLMAdapter 对网络/5xx/429/超时的内部重试，不额外计分析级重试。
+- `temperature 0.4`、`maxTokens 900` 固定；候选不能超过 20 个；不自动把候选加入关键词区（由用户勾选/编辑后加入）。
+- 提示词不读正文，所以不能知道书中角色名/专有名词（除非出现在书名/标签/用户描述中）；可在候选里手动改成书中的实际名字。

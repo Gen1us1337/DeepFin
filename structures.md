@@ -1,7 +1,8 @@
 # structures.md — structure 文档总索引与总说明
 
 > 知鱼 DeepFin 的逐文件结构文档索引。规范见 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。
-> 当前状态：**v0.2.0 阶段 2（单书分析 v2：逐章/整本/单章/立即总评/断点续跑/并发/用量 + 文笔增强 S1–S6 + 单书页三 tab/设置「分析与文笔」/创作台章节视图 S4·S5；未重新打包 exe）** · 共 **140** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 6、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 15、tests 27（含 ui 4）、update 1。
+> 当前状态：**v0.2.0（2027-01-01 最终版）：模型通道/按任务分配/思考强度、主题与圆角窗口、单书分析 v2、文笔增强 S1–S6、关键词找情节 + AI 关键词建议 + 选章分析；v0.2.0 exe 已重新打包** · 共 **144** 份 structure 文档：api 3、app 1、books 8、config 3、core 12、creation 17、electron 2、examples 2、models 6、plugins 4、public 24（根 4 + js 20）、retrieval 4、root 5、scripts 4、storage 2、taste 17、tests 29（含 ui 4）、update 1。
+> v0.2.0 阶段 3 新增（4 份）：`src/taste/keywordRanking.js`、`src/taste/keywordSuggest.js`（文档在 `taste/`）、`tests/keywords.test.mjs`、`tests/smoke/real-keywords-suggest.mjs`（文档 `tests/smoke-real-keywords-suggest.md`）；追加 11 份既有文档（routes/taskCatalog/book/icons/styles/helpers/real-ui/desktop-smoke/build-launcher/package.json/gitignore）及 `defaults/clicheWords` 99 词口径统一。详见文末「v0.2.0 阶段 3 增补索引」。
 > v0.2.0 阶段 2 新增（7 份）：`src/taste/clicheWords.js`、`src/taste/styleMetrics.js`、`src/taste/sceneTypes.js`、`src/taste/styleFit.js`（文档在 `taste/`）、`tests/chapter-analysis-v2.test.mjs`、`tests/style-enhance.test.mjs`、`tests/smoke/real-chapter-analysis.mjs`（文档 `tests/smoke-real-chapter-analysis.md`）。增补 34 份既有文档（追加“v0.2.0 阶段 2 增补”）：taste analyzer/prompts/validate/report/profileEditor/exampleExtract/examplesStore/exampleSearch，config defaults/settings，core errors/tasks，models taskCatalog/embedding，storage bookStore，api routes/routes.projects，creation context/chapterService/prompts，public pages book/settings/work 与 styles.app.css，tests helpers/pipeline/frontend-api/projects-api/studio/model-channels/ui-real-ui/smoke-real-api/smoke-real-release，root package.json。docs 更新 `docs/API.md §17`、`docs/ARCHITECTURE.md §22`、`docs/FRONTEND.md §12`、`docs/DEVELOPMENT.md §18`、`docs/MODELS.md §2/§9`、README/CHANGELOG（v0.2.0 进行中）。
 > v0.2.0 阶段 1 新增（4 份）：`src/models/taskCatalog.js`、`src/models/modelResolver.js`（文档在 `models/`）、`tests/model-channels.test.mjs`、`tests/ui/desktop-dev.mjs`。同步更新 35 份既有文档（追加“v0.2.0 阶段 1 增补”）：electron main/preload，public index/app/theme/pages（settings/work/art/book）/styles.app.css，config defaults/settings，core errors，api routes/routes.projects/routes.creation，creation 9 个服务，models llm/embedding/image，taste analyzer/globalTaste，tests api/projects-api/ui-real-ui，root package.json/gitignore。文档新增 `docs/MODELS.md`；更新 `docs/API.md §16`、`docs/ARCHITECTURE.md §21`、`docs/FRONTEND.md §11`、`docs/DEVELOPMENT.md §17`、`docs/DESKTOP.md §11`、README（v0.2.0 进行中）、CHANGELOG（0.2.0 进行中）。
 > 里程碑 6 新增：`tests/smoke/real-release.mjs`（文档 `tests/smoke-real-release.md`）共 1 份。同步更新（“里程碑 6 增补”）：`creation/projectImages.js.md`（`_backfillDimensions` 旧记录宽高懒回填）、`tests/art.test.mjs.md`（回填断言）、`tests/smoke-real-art.md`（修复后重跑记录）、`root/package.json.md`（`smoke:release`）、`root/gitignore.md`（`last-release-*`）；文档：README 终稿（v0.1.0、FAQ、致谢、Release 附件说明）、`CHANGELOG.md`、`docs/RELEASE_NOTES_v0.1.0.md`、`docs/DESKTOP.md §10`（最终打包/SHA256/NSIS 冒烟）、`docs/DEVELOPMENT.md §16`、`docs/API.md §15.9`（M6 备注）。
@@ -119,7 +120,7 @@
 - [vector.js](structure/retrieval/vector.js.md) — 余弦相似度、向量排序、分数归一化。
 - [hybrid.js](structure/retrieval/hybrid.js.md) — 向量 0.7 + BM25 0.3 混合打分。
 
-## 10. taste 口味分析与例句（10）
+## 10. taste 口味分析与例句（17）
 
 - [prompts.js](structure/taste/prompts.js.md) — 01/02/03 提示词、schema 提示、注入片段、消息构建器。
 - [chunker.js](structure/taste/chunker.js.md) — 6–10k 字分块、少量重叠、超长章切分。
@@ -131,6 +132,12 @@
 - [globalTaste.js](structure/taste/globalTaste.js.md) — 全局「我的口味」服务（03 聚合/注入/补充/示例）。
 - [analyzer.js](structure/taste/analyzer.js.md) — `BookAnalyzer` 单书分析管线与任务编排。
 - [demo.js](structure/taste/demo.js.md) — 示例书/档案/例句/全局画像（不调用模型、sample 标记）。
+- [clicheWords.js](structure/taste/clicheWords.js.md) — v0.2.0 阶段 2：S4 内置 AI 腔/套路词表（99 条）、规范化、长词优先非重叠扫描与上下文、提示词避免约束。
+- [styleMetrics.js](structure/taste/styleMetrics.js.md) — v0.2.0 阶段 2：S1 纯本地文笔硬指标（句长/对话/标点/人称/比喻/成语文言/高频意象/章末钩子）与汇总。
+- [sceneTypes.js](structure/taste/sceneTypes.js.md) — v0.2.0 阶段 2：S3 场景枚举（11 种）、归一化与文本场景推断。
+- [styleFit.js](structure/taste/styleFit.js.md) — v0.2.0 阶段 2：S5 文风贴合度本地 5 项对比 + 可选 LLM 评审、目标解析。
+- [keywordRanking.js](structure/taste/keywordRanking.js.md) — **v0.2.0 阶段 3**：确定性本地关键词检索与章节相关度排序（BM25 饱和 + Lucene IDF + 权重/覆盖/标题/邻近；相对分 0–100 非概率；`keywordStats`/片段高亮/排除词/阈值；`searchBookKeywords` 服务入口）。
+- [keywordSuggest.js](structure/taste/keywordSuggest.js.md) — **v0.2.0 阶段 3**：AI 关键词建议（任务 `keywords.suggest`）提示词、候选清洗（2–16 字/去重/权重 1–3/≤20）与 `suggestKeywords` 服务入口。
 
 ## 11. api 路由（1）
 
@@ -153,7 +160,7 @@
 - [js/router.js](structure/public/js/router.js.md) — hash 路由解析/hashchange/导航/待滚动目标。
 - [js/store.js](structure/public/js/store.js.md) — books/works/plugins/personas/health/globalTaste 内存缓存与失效、分组辅助。
 - [js/ui.js](structure/public/js/ui.js.md) — esc/格式化/toast/模态框/确认框/错误文案/阶段映射/emit·on/空态。
-- [js/icons.js](structure/public/js/icons.js.md) — 原型抽取的 42 个内联 SVG 图标。
+- [js/icons.js](structure/public/js/icons.js.md) — 内联 SVG 图标库（原型抽取 42 个 + 阶段 3 新增 `search`/`chevron-up`，共 44 个）。
 - [js/app.js](structure/public/js/app.js.md) — 入口与外壳：主题、路由驱动、侧栏、页面挂载/清理、事件总线、401 鉴权弹窗。
 - [js/importModal.js](structure/public/js/importModal.js.md) — 导入参考书弹窗（TXT/EPUB 上传、PDF/DOCX 提示需插件并跳市场、示例数据）。
 - [js/workModal.js](structure/public/js/workModal.js.md) — 新建作品弹窗（口味多选+权重、模式/节奏/字数/更多设置、校验、创建后跳作品页）。
@@ -182,8 +189,10 @@
 - [run-desktop.mjs](structure/scripts/run-desktop.mjs.md) — `npm run desktop` 包装：清除 `ELECTRON_RUN_AS_NODE` 后启动 Electron 开发窗口。
 - [build-launcher.mjs](structure/scripts/build-launcher.mjs.md) — 用系统 csc.exe 编译 `dist/知鱼 DeepFin.exe` 启动器（含 `scripts/launcher/DeepFinLauncher.cs` 的入口/参数/退出码/旧内核沙箱兼容说明）。
 
-## 15. tests 测试（24）
+## 15. tests 测试（29）
 
+- [keywords.test.mjs](structure/tests/keywords.test.mjs.md) — **v0.2.0 阶段 3**：关键词检索纯函数（归一化/边界/打分/权重/标题/覆盖/邻近/排除词/阈值/校验/272 章 111.5 万字约 0.4s）+ API 本地检索（0 模型调用）+ AI 建议 mock（任务模型/思考强度/清洗/错误）；共 10 用例，npm test 共 123。
+- [smoke-real-keywords-suggest.md](structure/tests/smoke-real-keywords-suggest.md) — **v0.2.0 阶段 3**：真实冒烟 `tests/smoke/real-keywords-suggest.mjs`（`npm run smoke:keywords`）：本地检索 0 模型调用 + `deepseek-flash` 1 次 `keywords.suggest`（12 候选；输入 640/输出 425 tokens）+ 候选词本地检索；4/4 步通过、硬上限 2 次文本调用；脱敏结果 gitignore。
 - [model-channels.test.mjs](structure/tests/model-channels.test.mjs.md) — v0.2.0：迁移、通道 CRUD/Key/主题、任务路由与思考映射、override 不落盘、能力校验、Image/Embedding 路由、通道测试/拉取/模型目录 API（5 用例；npm test 共 96）。
 - [art.test.mjs](structure/tests/art.test.mjs.md) — 里程碑 5：画风预设/默认画风、画面情节描述（人物/自由创作/未配置/校验）、出图（人物/自由创作/画风优先/默认画风/宽高/`asPortrait` 联动/错误路径）、图库编辑·插入章节·删除·宽高解析（4 用例；M6 追加旧图片宽高懒回填断言；npm test 共 91）。
 - [smoke-real-art.md](structure/tests/smoke-real-art.md) — 里程碑 5 真实冒烟脚本 `tests/smoke/real-art.mjs`（deepseek-flash 1 次画面情节描述 + 硅基流动 1 张真实生图；运行方式/结果/成本/脚本修复记录；M6 修复后重跑通过）。
@@ -191,8 +200,8 @@
 - [studio.test.mjs](structure/tests/studio.test.mjs.md) — 里程碑 4：插图标记纯函数、图片库+章节插图、导出四格式（TXT/MD/MD-ZIP/EPUB）、含图 EPUB 导入与文本隔离（4 用例）。
 - [frontend-api.test.mjs](structure/tests/frontend-api.test.mjs.md) — 里程碑 3：手动编辑档案 API、`applyManualProfileEdit`、取消分析/重建任务、TaskManager 取消语义（4 用例）。
 - [ui/cdp.mjs](structure/tests/ui/cdp.mjs.md) — 零依赖 CDP 驱动（无头 Edge 启动、表达式求值、文件输入、截图、错误/CSP 采集）。
-- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（里程碑 5：**33 步 + 33 张亮暗截图**；在 M4 全流程基础上新增画图工坊 4 步：人物出图/结果编辑·重画/自由创作·默认画风·筛选·上传/插入章节+人物图鉴联动；mock 上游 + 真实后端）。
-- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；里程碑 5：**8 步**；目录/导入/设置/进入创作台/进入画图工坊/退出释放端口；4 张截图含 `desktop-exe-art.png`）。
+- [ui/real-ui.mjs](structure/tests/ui/real-ui.mjs.md) — 正式前端真实浏览器 E2E（**v0.2.0：38 步 + 43 张浏览器截图/轮**；新增单书页「关键词找情节」全流程步骤与 `{light,dark}-book-keywords.png`、阶段 2 章节分析/S1–S6/设置「分析与文笔」/创作台 S4·S5；mock 上游 + 真实后端；JS/CSP/console.error 0）。
+- [ui/desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md) — 打包后 Windows 桌面 exe 启动自测（启动器→便携版→CDP；**v0.2.0：9 步**；圆角/自绘标题栏、导入、单书页关键词 tab 本地检索、设置页新布局（通道/16 任务/分析与文笔）、进入创作台/画图工坊、退出释放端口；截图 5 张含 `desktop-exe-book-keywords.png`）。
 - [ui/desktop-dev.mjs](structure/tests/ui/desktop-dev.mjs.md) — v0.2.0：开发模式 Electron 窗口实测（**7 步**；自绘标题栏/透明圆角/最大化还原/双击、亮暗 6 张窗口截图 `desktop-window-*`、自绘关闭释放端口、清空 localStorage+换端口重启从服务端恢复主题）。
 - [helpers.mjs](structure/tests/helpers.mjs.md) — 测试启动器、mock 上游、口味 mock 处理器、EPUB 夹具、SSE 读取（M3：`waitForTask` 终态加 `cancelled`）。
 - [core.test.mjs](structure/tests/core.test.mjs.md) — core 基础模块单测。
@@ -432,3 +441,18 @@
 - 增补（创作/前端）：[context.js](structure/creation/context.js.md)、[chapterService.js](structure/creation/chapterService.js.md)、[creation/prompts.js](structure/creation/prompts.js.md)、[book.js](structure/public/js/pages/book.js.md)、[settings.js](structure/public/js/pages/settings.js.md)、[work.js](structure/public/js/pages/work.js.md)、[styles.app.css](structure/public/styles.app.css.md)。
 - 增补（测试/根）：[helpers.mjs](structure/tests/helpers.mjs.md)、[pipeline.test.mjs](structure/tests/pipeline.test.mjs.md)、[frontend-api.test.mjs](structure/tests/frontend-api.test.mjs.md)、[projects-api.test.mjs](structure/tests/projects-api.test.mjs.md)、[studio.test.mjs](structure/tests/studio.test.mjs.md)、[model-channels.test.mjs](structure/tests/model-channels.test.mjs.md)、[real-ui.mjs](structure/tests/ui/real-ui.mjs.md)、[smoke-real-api.md](structure/tests/smoke-real-api.md)、[smoke-real-release.md](structure/tests/smoke-real-release.md)、[package.json](structure/root/package.json.md)。
 - 关键数据文件：`data/books/<id>/chapter-analyses.json`（逐章检查点）、`data/books/<id>/styleMetrics.json`（S1 指标）；`chapter.styleFit`（作品章节记录）；`settings.analysis.*`（分析选项/S1/S4/S5 开关与词表）；`meta.analysis.lastRun`（用量/耗时）。
+
+---
+
+## v0.2.0 阶段 3 增补索引（4 份新增 + 既有文档增补）
+
+- 新增（taste）：[keywordRanking.js](structure/taste/keywordRanking.js.md)（确定性关键词检索/排序/片段/统计/服务入口，纯本地不调用模型）、[keywordSuggest.js](structure/taste/keywordSuggest.js.md)（`keywords.suggest` 提示词/清洗/服务入口）。
+- 新增（tests）：[keywords.test.mjs](structure/tests/keywords.test.mjs.md)（10 用例：纯函数 + 性能 + API + AI 建议 mock）、[smoke-real-keywords-suggest.md](structure/tests/smoke-real-keywords-suggest.md)（真实 API 冒烟 `tests/smoke/real-keywords-suggest.mjs`，4/4 步、1 次 `deepseek-flash`）。
+- 增补（核心/路由/模型）：[routes.js](structure/api/routes.js.md)（`POST /books/:id/keywords/search` 与 `/keywords/suggest`）、[taskCatalog.js](structure/models/taskCatalog.js.md)（`keywords.suggest` 去掉预留、任务仍 16）、[book.js](structure/public/js/pages/book.js.md)（第三 tab 正式实现：状态/辅助/事件/数据流/限制）、[icons.js](structure/public/js/icons.js.md)（+2 图标共 44 个）、[styles.app.css](structure/public/styles.app.css.md)（`.kw-*` 样式段）。
+- 增补（测试）：[helpers.mjs](structure/tests/helpers.mjs.md)（mock `keywords.suggest` 分支/状态）、[real-ui.mjs](structure/tests/ui/real-ui.mjs.md)（关键词全流程步骤、`{light,dark}-book-keywords.png`、38/38 步、43 张截图）、[desktop-smoke.mjs](structure/tests/ui/desktop-smoke.mjs.md)（圆角标题栏/关键词 tab/新设置页、9 步、5 张桌面截图）。
+- 增补（脚本/根）：[build-launcher.mjs](structure/scripts/build-launcher.mjs.md)（启动器程序集版本 0.2.0.0）、[package.json](structure/root/package.json.md)（`smoke:keywords`）、[.gitignore](structure/root/gitignore.md)（`tests/smoke/last-keywords-result.json`）。
+- 文档：`docs/API.md §18`、`docs/ARCHITECTURE.md §23`、`docs/FRONTEND.md §13`、`docs/DEVELOPMENT.md §19`、`docs/MODELS.md §2/§10`、`docs/DESKTOP.md §12`、`docs/RELEASE_NOTES_v0.2.0.md`（新建）、README/CHANGELOG 终稿；`docs/RELEASE_NOTES_v0.1.0.md` 保持不动。
+- research 提交：`research/README.md`、`research/sources.md`、`research/notes/05-关键词检索与章节相关度排序.md`、`research/notes/keyword-ranking.demo.js`（文心研究资料；作为 `docs(research): …` 提交，不删不改内容）。
+- 关键验证：`npm test` **123/123**；`real-ui.mjs` **38/38**（172.9s，43 张浏览器截图，JS/CSP/console.error 0）；`smoke:keywords` **4/4**（1 次 deepseek-flash，输入 640/输出 425 tokens，本地检索 28.6ms）；桌面 exe `desktop-smoke` 结果见 `docs/DESKTOP.md §12` 与最终回报。
+- 构建记录：本轮 `electron-builder` 默认下载 Electron 在本机卡住（代理/直连均卡；中断残留 `%TEMP%\eb-dl-*.lock.lock` 需清理）；改用本地 `node_modules/electron/dist`（`--config.electronDist=node_modules/electron/dist`）完成 v0.2.0 打包（`DeepFin-Setup-0.2.0.exe`、`DeepFin-0.2.0-portable.exe`、启动器 0.2.0.0）；旧 0.1.0 产物清理。
+- 无新增持久化数据文件；关键词结果/勾选/AI 候选均为前端内存态；检索不读不写盘。

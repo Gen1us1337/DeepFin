@@ -70,3 +70,9 @@ npm run smoke:real
 
 ## v0.2.0 阶段 2 增补
 - 'scripts' 新增 '"smoke:chapter": "node tests/smoke/real-chapter-analysis.mjs"'；版本仍为 '0.2.0'（阶段 2 不升版本、不重新打包 exe）；'npm test' 脚本不变（113 用例）。
+
+---
+
+## v0.2.0 阶段 3 增补
+- `scripts` 新增 `"smoke:keywords": "node tests/smoke/real-keywords-suggest.mjs"`（关键词找情节真实冒烟：本地关键词检索 0 模型调用 + 1 次 deepseek-flash AI 关键词建议；不计入 `npm test`）。
+- `version` 仍为 `0.2.0`；本轮执行 `npm.cmd run build:win` 生成 v0.2.0 的便携版 `DeepFin-0.2.0-portable.exe`、安装包 `DeepFin-Setup-0.2.0.exe` 与启动器 `dist/知鱼 DeepFin.exe`（`dist/` 不入库）。`npm test` 脚本不变（现有 123 个用例）。`build`/devDependencies 未改。

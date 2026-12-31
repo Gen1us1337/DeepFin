@@ -288,3 +288,38 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 ### 12.5 截图（最新）
 
 - 新增 `docs/screenshots/{light,dark}-book-chapters.png`（章节分析 tab + 展开详情）与 `{light,dark}-book-report-style.png`（S1 文笔指纹 / S2 文风打分 / S6 视角口吻）。
+
+---
+
+## 13. v0.2.0 阶段 3：单书页「关键词找情节」tab
+
+### 13.1 布局与控件
+第三 tab 已由阶段 2 占位正式实现，挂载点仍为 `#keywordRankingMount[data-keyword-mount]`：
+- **查询卡 `.kw-query-card`**：标题 + 「纯本地 · 无需模型」标签 + 说明（字面匹配规则、相关度是相对分不是概率、不调用 AI/不上传内容）。
+  - 关键词 chips `.kw-chip`：词 + 权重下拉 `[data-kw-weight]`（1/2/3）+ 移除按钮；空态提示。
+  - 输入行：`[data-kw-input]`（回车或「添加」；多个词可用逗号/顿号分隔）、`[data-book-action="kw-add"]`、「AI 帮我生成关键词」`kw-toggle-ai`。
+  - AI 面板 `.kw-ai-panel`（可选）：`[data-kw-intent]`（≤500 字）+「生成候选词」`kw-suggest`；错误就地显示（`MODEL_NOT_CONFIGURED` 等还会提示可手填）；候选列表 `.kw-ai-cand` 每行：复选 `[data-kw-cand-check]`、可编辑词 `[data-kw-cand-term]`（≤40）、权重 `[data-kw-cand-weight]`、理由；「全选/取消全选」`kw-ai-toggle-all`、「加入关键词（N）」`kw-ai-add`；加入只追加合并，不覆盖已有词，成功后收起面板。
+  - 高级选项（`kw-toggle-adv` 折叠）：`[data-kw-exclude]` 排除词（逗号分隔，含排除词的章节不显示、不参与打分）、`[data-kw-min-distinct]` 至少命中 N 个不同关键词、`[data-kw-limit]` Top N（20/50/100/500/1000 全部）、`[data-kw-case]` 英文区分大小写。
+  - 操作：`kw-search` 开始检索（输入框中未添加文字会先按权重 1 自动加入）、`kw-clear-terms` 清空关键词、计数「已添加 x/30」、`.kw-search-error` 错误。
+- **批量进度/完成提示**：`.kw-batch-run`（进度条 `data-book-progress`、百分比、任务消息、取消按钮 `cancel-analysis`）；`.kw-done-callout`（成功/失败数、不会自动总评、「去章节分析」与「立即总评」`summarize`）；`.kw-batch-cancelled` / `.kw-batch-failed`；`.kw-notice` 提示（如未勾选/全部已选章节均已分析）。
+- **空状态**：无章节 → 引导导入；无关键词 → 引导输入或 AI 建议；有关键词未检索 → 开始检索按钮；无命中 → 引导换词/降阈值/去排除词。
+- **结果卡 `.kw-result-card`**：摘要（命中章数/显示数量/过滤统计/相对分非概率/本地扫描耗时）；`.kw-warnings`（单字、低区分度、无命中、全被排除、未达最少命中、截断）；分析栏（顶部与底部各一份）：`kw-select-all`（全选结果）、`kw-clear-selection`、已选 N 章、`[data-kw-skip-analyzed]`（默认勾选）、「将分析 M 章（跳过 K 章已分析/空章）」、`kw-analyze-selected`（运行中禁用）。
+  - 结果行 `.kw-row[data-kw-index]`：行首复选 `[data-kw-select]`；序号/标题/状态徽标 `[data-kw-status]`（已分析/已分析·降级/未分析/失败/空章）；相关度数字 + 条（`data-bar-pct`）；命中次数、密度（次/千字）、正文覆盖率、命中不同词数、每词命中次数 tag、标题命中 tag；最多 3 条高亮片段（`<mark>`，高亮位置由后端 `highlights` 提供）；行内 `kw-analyze-one`「单独分析/重新分析/重试」（不自动总评）与说明。
+  - 默认只显示前 50 章；`kw-expand-results` 展开全部/收起。
+- **E/F 主题**：全部使用既有 CSS 变量，新增样式 `.kw-*` 见 `structures/app.css` 文档；窄屏 ≤760px 适配；无内联 `style`，分数条宽度在 `paint()` 中由 `data-bar-pct` 设置；片段高亮经过转义后拼接，不注入原始 HTML。
+
+### 13.2 状态与数据流
+- 状态集中在 `state.keyword`（`terms/input/excludeInput/minDistinct/limit/caseSensitive/advancedOpen/searchBusy/searchError/result/visibleCount/selected/skipAnalyzed/statuses/batch/notice/ai*`）；刷新页面后不保留（未新增数据文件）。
+- 检索：`kwRunSearch()` → `POST /books/:id/keywords/search` → 保存结果（默认显示前 50）→ `refreshKeywordStatuses()` 分页读取 `GET /chapter-analyses?limit=500` 更新行状态/清理已选 → 重绘。
+- AI 建议：`kwRunSuggest()` → `POST /books/:id/keywords/suggest {intent}` → 候选列表（全部默认勾选）→ 用户编辑/勾选 → `kwAddAiCandidates()` 合并到 chips。
+- 勾选分析：`kwAnalyzeSelected()` 过滤默认跳过的 `done/skipped` 章节 → `POST /books/:id/chapters/analyze {indexes, override?:{map}}`（复用本次分析选项的 map 临时覆盖）→ `kw.batch` + `attachTask()`（SSE/轮询、取消）→ 完成不自动总评，`.kw-done-callout` 可「立即总评」`POST /summarize`（开始总评时清掉 callout）；完成后 `reloadData` + `refreshKeywordStatuses()`。
+- 单章行内分析：复用 `analyzeOne(index)`；若有关键词结果，任务完成后同样刷新状态。
+- 关键词/权重/高级选项变化会清空旧结果与勾选（避免显示过期结果）；`batch` 完成提示保留到下一次检索/开始其它分析或总评。
+
+### 13.3 可访问性与键盘
+- 输入/按钮/复选/下拉均有 `aria-label` 或关联标签；关键词输入与 AI 意图输入支持 Enter 提交，Esc 失焦；结果行复选有「选择第 N 章：标题」；进度条 `.kw-batch-run` 带 `aria-live="polite"`，完成提示 `role="status"`，错误 `role="alert"`。
+- 片段 `<mark>` 仅高亮后端给出的区间；所有标题/词/理由/提示均 `esc()`。
+
+### 13.4 截图
+- 新增 `docs/screenshots/{light,dark}-book-keywords.png`（关键词 tab：chips、检索按钮、提示、结果摘要、分析栏、第一条结果与高亮片段）；由 `tests/ui/real-ui.mjs` 截图循环自动生成。
+

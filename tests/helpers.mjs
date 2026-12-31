@@ -383,6 +383,9 @@ export function createTasteMockHandler({ state = {} } = {}) {
   state.styleFitCalls = 0;
   state.chapterInflight = 0;
   state.chapterMaxInflight = 0;
+  // v0.2.0 阶段 3：AI 关键词建议（keywords.suggest）
+  state.keywordSuggestCalls = 0;
+  state.lastKeywordSuggestPrompts = [];
   const handler = async (rec) => {
     if (rec.path === '/v1/embeddings') {
       if (state.failEmbedding) return { status: 500, body: { error: { message: 'mock embedding unavailable' } } };
@@ -404,6 +407,29 @@ export function createTasteMockHandler({ state = {} } = {}) {
     const model = rec.body?.model || 'mock-model';
 
     if (user.includes('请只回复两个字符：OK')) return { status: 200, body: chatBody('OK', { model }) };
+
+    // v0.2.0 阶段 3：AI 关键词建议（keywords.suggest）
+    if (sys.includes('检索策略助手')) {
+      state.keywordSuggestCalls = (state.keywordSuggestCalls || 0) + 1;
+      state.lastKeywordSuggestPrompts = state.lastKeywordSuggestPrompts || [];
+      state.lastKeywordSuggestPrompts.push({ sys, user });
+      if (state.keywordSuggestFail) return { status: 500, body: { error: { message: 'mock keywords.suggest unavailable' } } };
+      const defaults = [
+        { term: '当众', weight: 3, reason: '当众发生的难堪场面' },
+        { term: '对峙', weight: 3, reason: '双方僵持的对峙感' },
+        { term: '难堪', weight: 2, reason: '角色下不来台' },
+        { term: '醋意', weight: 2, reason: '关系里的醋意' },
+        { term: '冷笑', weight: 2, reason: '常见的情绪动作' },
+        { term: '沉默', weight: 2, reason: '尴尬时的沉默' },
+        { term: '修罗场', weight: 3, reason: '多角关系同场' },
+        { term: '打脸', weight: 2, reason: '当众翻盘的爽点' },
+        { term: '目光', weight: 1, reason: '旁观者视线细节' },
+        { term: '转身', weight: 1, reason: '拂袖离开的动作' },
+      ];
+      const keywords = Array.isArray(state.keywordSuggestKeywords) ? state.keywordSuggestKeywords : defaults;
+      if (state.keywordSuggestBadJson) return { status: 200, body: chatBody('这不是 JSON', { model }) };
+      return { status: 200, body: chatBody(JSON.stringify({ keywords }), { model }) };
+    }
 
     // v0.2.0 阶段 2：S5 文风贴合度 LLM 评审（style.fit）
     if (sys.includes('文风审校')) {

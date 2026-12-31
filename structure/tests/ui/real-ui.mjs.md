@@ -107,3 +107,19 @@ $ node tests/ui/real-ui.mjs
 - 新增「创作台章节视图：S4/S5」步骤：打开第 1 章 → '.cliche-box' 与 '/cliches' 统计一致（总数/词数）→ '.stylefit-panel' 手动评估 → 'chapter.styleFit {score, localScore, llmScore, reasons, subScores, at}' 写盘 → 重评 'styleFitCalls+1' → 返回设置页。
 - 截图循环：在 report 页额外截 '{theme}-book-report-style.png'（滚动到 '.fp-card'）与 '{theme}-book-chapters.png'（章节分析 tab 展开第 1 章详情）；总截图 41 张（每主题 20 + 1 首页）。
 - 运行期无 JS 异常/console.error/CSP 违规步骤覆盖全部新 UI（内联 style 已全部移除，进度/分数条用 DOM style 设置）。
+
+---
+
+## v0.2.0 阶段 3 增补（关键词找情节 E2E + 截图）
+- 单书页首步的三 tab 检查：`[data-book-tab="keywords"]` 后等待 `#keywordRankingMount[data-keyword-mount]`、`.kw-query-card`、`.kw-intro-card`，断言不再出现「下一阶段」占位文案。
+- 新增独立步骤 **「单书页 · 关键词找情节：AI 建议候选 → 关键词/权重 → 排除词与阈值 → 勾选并跳过已分析批量分析 → 立即总评」**（位于单章重分析/立即总评之后、原书试读之前）：
+  1. 空关键词点检索 → `.kw-search-error` 提示「请先添加至少一个关键词」。
+  2. 打开 AI 面板 → 填意图「想看当众对峙、空气都僵住的修罗场」→ 生成候选：mock `keywordSuggestCalls` +1；提示词含意图与真实书名（`sample-book`）；候选 8–12 个（默认 10）。
+  3. 取消全选 → 仅勾选第 1 个，改词为「林晚」、权重 3 → 加入：chip 1 个且 AI 面板收起（不覆盖已有）。
+  4. 手动回车添加「信」、按钮添加「旧钟」；把「信」权重调为 2；chips=3。
+  5. 高级选项：排除词「回信」、至少命中 2、Top 20 → 检索 → 结果 2 行（第 3 章含「回信」被过滤），摘要含「相对分非概率」「排除词过滤 1 章」、有 `<mark>` 高亮、分数降序且 0–100（过滤后可见最高分不一定 100）。
+  6. 直接移除 `chapter-analyses.json` 中第 2 章记录（模拟部分未分析）；清空排除词、阈值回 1 → 再检索 → 3 行，第 2 章状态 `data-kw-status="pending"`。
+  7. 点「全选结果」→ 已选 3 章；默认跳过已分析 → 分析栏「将分析 1 章（跳过 2 章已分析/空章）」；设 `slowAnalyze=true`（map 延迟 900ms）→ 点「分析所选章节」→ 出现 `.kw-batch-run`（进度条 + 取消按钮）→ 完成出现 `.kw-done-callout`（成功 1 章、不自动总评、含「立即总评」入口）；`chapterCalls +1`、`chapterReduceCalls` 不变、`profileStale=true`、`done=total`；第 2 章状态等待刷新为 done。
+  8. 点完成提示里的「立即总评」→ 等待进度卡/过期提示/完成 callout 消失；`profileStale=false`、`lastRun.autoSummarized=false/mode='chapter'`、`chapterReduceCalls +1`；章节分析 tab 显示「总评已是最新」。
+- 截图循环：在 report 页额外切到关键词 tab → 输入「林晚，旧钟」→ 添加 → 检索（3 行）→ 截 `{theme}-book-keywords.png`（现每主题 21 张 + 首次导入 1 张 = **43 张浏览器截图**）；截图后切回 report。
+- 最终一轮结果（2027-01-01）：**38/38 步通过**，172.9s，43 张浏览器截图；运行期 JS 异常 0 / console.error 0 / CSP 违规 0。`docs/screenshots/` 含 43 张浏览器截图 + 4 张旧桌面 exe（v0.1.0）+ 6 张开发 Electron 窗口；本轮 exe 重打包后另更新/新增桌面 exe 截图。

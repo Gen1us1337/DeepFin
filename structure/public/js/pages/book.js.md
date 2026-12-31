@@ -70,3 +70,42 @@ await copyWithToast(q.text, '原文例句已复制');
 - 渲染安全（CSP 'style-src 'self''）：不写内联 'style' 属性；进度条/指纹/打分条用 'data-book-progress'、'data-bar-pct'、'data-bar-op'，'paint()' 在设置 innerHTML 后通过 DOM 'style.width/opacity' 赋值；'data-chart' 等无内联脚本。
 - 兼容旧测试选择器（'.book-head'、'[data-book-action="analyze|cancel-analysis|edit-supplement|edit-profile|toggle-analysis-options|reset-analysis-override|toggle-chapter|write-from-book"]'、'.analysis-card/.outcome-card/.portrait-card/.dim-card/.ev/.chapter-toggle/.chapter-text/.chapter-more/#pfOverall/[data-pf-action]/.tone-note.manual/.book-tabs'）。
 - 测试：'tests/ui/real-ui.mjs'（单书页 6 个步骤与截图：逐章分析/章节 tab/单章重建/立即总评/编辑 S2/原书试读），'tests/smoke/real-chapter-analysis.mjs'（真实 API 不依赖前端）。
+
+---
+
+## v0.2.0 阶段 3 增补（关键词找情节 tab 正式实现）
+### 状态（`state.keyword`）
+- `terms: [{term,weight(1–3)}]`、`input`、`excludeInput`、`minDistinct:1`、`limit:100`、`caseSensitive:false`、`advancedOpen`；
+- `searchBusy/searchError/result/visibleCount:50/selected:Set<index>/skipAnalyzed:true/notice`；
+- `statuses:{index:{status,degraded}}`、`statusesLoaded/statusesError`（`refreshKeywordStatuses()` 分页读取 `GET /chapter-analyses?limit=500` 全量状态，供结果行“已分析/未分析”与跳过逻辑）；
+- `batch:{taskId,indexes,status:'running'|'done'|'cancelled'|'failed',analyzed,failed,incomplete,error,skipped}`；
+- AI：`aiOpen/intent/aiBusy/aiError/aiNotice/aiCandidates:[{term,weight,reason,checked}]`。
+
+### 内部辅助函数
+- `kw()` 取状态；`kwSplitTerms(text)` 按 `,，、\n` 拆词去空；`kwNorm`；`kwStatusOf(index)`（先 statuses，再回退第一章列表缓存，默认 pending）；`kwTargets()`（已选章节按升序，`skipAnalyzed` 时跳过 `done/skipped`）。
+- `refreshKeywordStatuses()`：循环 `GET /books/:id/chapter-analyses?limit=500&offset` 合并状态；若启用跳过则把已 `done/skipped` 从已选移除；失败只记 `statusesError` 不影响分析。
+- `addKeywordParts(text,{weight=1}) -> {added,duplicate,invalid,full}`：单条 ≤40 字、去重（小写比较）、≤30 个；返回计数。
+- `kwSnippetHtml(snippet)`：按 `highlights[{start,end}]` 安全转义切片并用 `<mark>` 包裹（不拼未转义 HTML）。
+- `kwAnalyzeBarHtml(res, running)`：全选结果/清空选择/已选 N 章/跳过已分析章节复选/将分析 M 章（跳过 K 章已分析/空章）/「分析所选章节（M）」主按钮/所选均已分析 tag；顶部和底部各渲染一份（同一状态）。
+- `keywordsTabHtml()`：查询卡（说明/权重 chips/输入+添加+AI 按钮/高级选项/AI 面板/检索/清空/错误）、批量进度与完成 callout、空状态引导或结果卡（摘要 tag、warnings、状态错误、分析栏、结果列表每页显示 50 章 + 展开全部/收起、底部证据提示）。空结果/无关键词/无章节分别空态；`#keywordRankingMount[data-keyword-mount]` 保留在包裹容器内。
+
+### 事件（`[data-book-action]` 新增）
+- `kw-add`、`kw-remove-term`、`kw-clear-terms`、`kw-toggle-ai`、`kw-suggest`、`kw-ai-toggle-all`、`kw-ai-add`、`kw-toggle-adv`、`kw-search`、`kw-select-all`、`kw-clear-selection`、`kw-expand-results`、`kw-analyze-selected`、`kw-analyze-one`。
+- `onBookInput`：`[data-kw-input]`/`[data-kw-intent]`/`[data-kw-exclude]`/`[data-kw-min-distinct]` 只更新状态不重绘（保持输入焦点）；`[data-kw-cand-term]` 编辑候选词。`onBookKeydown`：关键词输入回车 → 添加；AI 意图回车 → 生成；Esc 失焦。
+- `onBookChange`：`[data-kw-weight]` 改权重（并清空旧结果）；`[data-kw-cand-check]`/`[data-kw-cand-weight]`；`[data-kw-select]` 勾选结果；`[data-kw-skip-analyzed]` 切换（勾选时剔除已选 done/skipped）；`[data-kw-limit]`/`[data-kw-case]` 更新并清空旧结果。
+- 关键词/权重/排除/高级选项变化使旧结果失效（`kwInvalidateResult()` 清 result/selected/notice/error，保留 batch callout）；添加 AI 候选只追加合并、不覆盖已有关键词与权重，重复跳过；加入后面板收起并清空候选。
+
+### 关键数据流
+1. **检索**：`kwRunSearch()`（输入框未添加的文字自动按权重 1 先加入）→ 校验关键词/排除词 ≤20、单条 ≤40、minDistinct 夹取 1..词数 → `POST /books/:id/keywords/search {keywords,excludeTerms,minDistinct,limit,caseSensitive?}` → 保存 result、visibleCount=min(50,len)、清空 selected/batch → `refreshKeywordStatuses()` → 重绘；toast 命中章数。
+2. **AI 建议**：`kwRunSuggest()` → 校验 intent → `POST /book/:id/keywords/suggest {intent}`（`MODEL_NOT_CONFIGURED` 等错误就地显示并提示可手填）→ 候选全部默认勾选；可全选/取消/编辑词与权重 → `kwAddAiCandidates()` 合并入 chips。
+3. **批量分析**：`kwAnalyzeSelected()` 先按 `skipAnalyzed` 过滤；已选为空/全部已分析/空章时给出 `notice` + toast；否则 `POST /books/:id/chapters/analyze {indexes: targets, override?:{map}}`（沿用本次分析选项的 map override，开始后复位 override）→ 设置 `kw.batch` → 复用 `attachTask()` 的 SSE/轮询进度与取消；关键词 tab 内显示 `.kw-batch-run`（进度条/百分比/取消按钮）。
+4. **完成收尾**：`handleTaskDone()` 若 `kw.batch.taskId === taskId` 更新 batch 状态/成功失败数；toast 明确「未自动总评，可点立即总评」；`reloadData(false)` 刷新书/分析/章节列表与状态；若有关键词结果再 `refreshKeywordStatuses()`，已分析章节从已选中移除。`.kw-done-callout` 提供「去章节分析」与「立即总评」（`data-book-action="summarize"` 复用现有流程，开始总评时清空 `kw.batch`，不自动重做章节）。取消显示 `.kw-batch-cancelled`（保留检查点）；失败 `.kw-batch-failed`。
+5. **单章行内分析**：`kw-analyze-one` 清空 batch 后调用现有 `analyzeOne(index)`（不自动总评）；完成后同样刷新状态。
+6. 结果行展示：序号/标题/状态徽标/相关度分数与 `data-bar-pct` 条、命中次数/密度/正文覆盖/命中不同词/每词命中数与标题命中 tag、高亮片段（最多 3 条，含仅标题命中说明）、行内单独分析/重新分析链接。结果行按分降序；筛选/搜索无关（检索即全库排序）。
+
+### 限制 / 备注
+- 检索结果与关键词状态只在前端内存中（页面刷新后需重新检索）；勾选/跳过状态不持久化。
+- 关键词 tab 的结果状态刷新依赖额外 `GET /chapter-analyses`（每页 500，按需循环；272 章 1 次请求）；读取失败时行状态回退为已有第一章列表缓存/pending，不阻止勾选分析。
+- 结果最多显示后端 `limit`（默认 100、最大 1000）；前端默认先显示前 50，可展开全部；超过 1000 章不自动分页，由后端 `RESULTS_TRUNCATED` 提示。
+- 排除词语义为过滤含该词的章节（标题/正文）；`minDistinct` 按正文或标题命中的不同关键词数（`matchedDistinct`）；相对分以全书最大 raw 为基准，过滤后最高可见分可能 <100。
+- 不改动既有分析/报告/编辑流程；新增选择器见 `tests/ui/real-ui.mjs` 关键词步骤与 `tests/ui/desktop-smoke.mjs`。

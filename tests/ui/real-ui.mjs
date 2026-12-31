@@ -201,7 +201,8 @@ try {
     const tabs = await textOf('.book-tabs');
     for (const t of ['口味报告', '章节分析', '关键词找情节']) assert(tabs.includes(t), `缺少 tab：${t}`);
     await click('[data-book-tab="keywords"]');
-    await page.waitForExpression(`document.querySelector('#keywordRankingMount') && document.querySelector('.keyword-placeholder')?.innerText.includes('下一阶段开放')`, { timeoutMs: 3000, label: '关键词找情节占位' });
+    await page.waitForExpression(`document.querySelector('#keywordRankingMount[data-keyword-mount]') && document.querySelector('.kw-query-card') && document.querySelector('.kw-intro-card')`, { timeoutMs: 3000, label: '关键词找情节 tab' });
+    assert(!(await textOf('.kw-query-card')).includes('下一阶段'), '关键词 tab 不应再显示占位文案');
     await click('[data-book-tab="report"]');
     assert((await textOf('#view')).includes('这本书还没有口味报告'), '未分析空状态缺失');
     // 开始（逐章）→ 进度卡 → 取消（尚未完成任何章节）→ 保留检查点（0 章）、不落半成品
@@ -317,6 +318,103 @@ try {
     assert((state.tasteState.chapterReduceCalls || 0) === reduceBefore + 1, '立即总评应只增加 1 次 reduce 调用');
     assert(a2.chapterProgress.anyDone === true && (await textOf('.ch-summary-card')).includes('总评已是最新'), '总评状态未恢复最新');
     return { summary: `单章重建：抽取 +1、reduce +0、profileStale=true；立即总评：reduce +1、profileStale=false、lastRun.autoSummarized=false` };
+  });
+
+  await step('单书页 · 关键词找情节：AI 建议候选 → 关键词/权重 → 排除词与阈值 → 勾选并跳过已分析批量分析 → 立即总评', async () => {
+    await click('[data-book-tab="keywords"]');
+    await page.waitForExpression(`document.querySelector('.kw-query-card') && document.querySelector('.kw-intro-card')`, { timeoutMs: 5000, label: '关键词找情节 tab' });
+    const intro = await textOf('.kw-intro-card');
+    assert(intro.includes('输入关键词') && intro.includes('本地确定性'), '关键词空状态引导缺失');
+    // 空关键词检索：清晰提示
+    await click('[data-book-action="kw-search"]');
+    await page.waitForExpression(`document.querySelector('.kw-search-error')?.innerText.includes('请先添加至少一个关键词')`, { timeoutMs: 3000, label: '空关键词提示' });
+    // AI 建议（mock）
+    await click('[data-book-action="kw-toggle-ai"]');
+    await page.waitForExpression(`document.querySelector('.kw-ai-panel [data-kw-intent]')`, { timeoutMs: 3000, label: 'AI 关键词面板' });
+    await fill('[data-kw-intent]', '想看当众对峙、空气都僵住的修罗场');
+    const kwCallsBefore = state.tasteState.keywordSuggestCalls || 0;
+    await click('[data-book-action="kw-suggest"]');
+    await page.waitForExpression(`document.querySelectorAll('.kw-ai-cand').length >= 8`, { timeoutMs: 9000, label: 'AI 关键词候选列表' });
+    assert((state.tasteState.keywordSuggestCalls || 0) === kwCallsBefore + 1, 'AI 关键词建议应调用 1 次 keywords.suggest');
+    const kwPrompt = state.tasteState.lastKeywordSuggestPrompts.at(-1);
+    const kwBookTitle = (await api(`/api/v1/books/${bookId}`)).body.data.book.title;
+    assert(kwPrompt && kwPrompt.user.includes('修罗场') && kwPrompt.user.includes(kwBookTitle), `AI 建议提示词未带入用户意图/书名（${kwBookTitle}）`);
+    const aiCount = await ev(`document.querySelectorAll('.kw-ai-cand').length`);
+    assert(aiCount >= 8 && aiCount <= 12, `AI 候选应为 8–12 个（实际 ${aiCount}）`);
+    // 取消全选 → 只选第一个，改成「林晚」+ 权重 3 → 加入（不覆盖已有）
+    await click('[data-book-action="kw-ai-toggle-all"]');
+    await page.waitForExpression(`document.querySelectorAll('.kw-ai-cand input[type="checkbox"]:checked').length === 0`, { timeoutMs: 3000, label: '取消全选候选' });
+    await click('[data-kw-cand-check="0"]');
+    await fill('[data-kw-cand-term="0"]', '林晚');
+    await fill('[data-kw-cand-weight="0"]', '3');
+    await page.waitForExpression(`document.querySelector('[data-kw-cand-term="0"]')?.value === '林晚' && document.querySelector('[data-kw-cand-weight="0"]')?.value === '3'`, { timeoutMs: 3000, label: '编辑 AI 候选词' });
+    await click('[data-book-action="kw-ai-add"]');
+    await page.waitForExpression(`document.querySelectorAll('.kw-chip').length === 1 && document.querySelector('.kw-chip-term')?.innerText === '林晚' && !document.querySelector('.kw-ai-panel')`, { timeoutMs: 4000, label: 'AI 候选加入关键词' });
+    // 手动添加：回车添加「信」，按钮添加「旧钟」，并把「信」权重调到 2
+    await fill('[data-kw-input]', '信');
+    await ev(`(() => { const el = document.querySelector('[data-kw-input]'); el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+    await page.waitForExpression(`document.querySelectorAll('.kw-chip').length === 2`, { timeoutMs: 3000, label: '回车添加关键词' });
+    await fill('[data-kw-input]', '旧钟');
+    await click('[data-book-action="kw-add"]');
+    await page.waitForExpression(`document.querySelectorAll('.kw-chip').length === 3`, { timeoutMs: 3000, label: '按钮添加关键词' });
+    await fill('[data-kw-weight="1"]', '2');
+    await page.waitForExpression(`document.querySelector('[data-kw-weight="1"]')?.value === '2'`, { timeoutMs: 3000, label: '调整关键词权重' });
+    // 高级选项：排除「回信」→ 第 3 章被过滤；至少命中 2；Top 20
+    await click('[data-book-action="kw-toggle-adv"]');
+    await page.waitForExpression(`document.querySelector('[data-kw-exclude]') && document.querySelector('[data-kw-min-distinct]') && document.querySelector('[data-kw-limit]')`, { timeoutMs: 3000, label: '关键词高级选项' });
+    await fill('[data-kw-exclude]', '回信');
+    await fill('[data-kw-min-distinct]', '2');
+    await fill('[data-kw-limit]', '20');
+    await click('[data-book-action="kw-search"]');
+    await page.waitForExpression(`document.querySelectorAll('.kw-row').length === 2 && !document.querySelector('.kw-search-error')`, { timeoutMs: 9000, label: '排除词后的检索结果' });
+    const resText1 = await textOf('.kw-result-card');
+    assert(resText1.includes('相对分非概率') && resText1.includes('排除词过滤 1 章'), '结果摘要缺少相对分说明或排除词过滤计数');
+    const idx1 = await ev(`Array.from(document.querySelectorAll('.kw-row')).map(r => Number(r.dataset.kwIndex))`);
+    assert(!idx1.includes(2), '第 3 章（回信）应被排除词过滤');
+    assert(await ev(`document.querySelectorAll('.kw-row mark').length > 0`), '结果片段应高亮命中词');
+    const scoreNums = await ev(`Array.from(document.querySelectorAll('.kw-row .kw-score-num b')).map(e => Number(e.innerText))`);
+    assert(scoreNums.length === 2 && scoreNums.every((n) => n > 0 && n <= 100) && scoreNums[0] >= scoreNums[1], `结果应按相关度降序且在 0–100 内（实际 ${scoreNums.join(',')}）；排除词过滤后最高分不一定为 100`);
+    // 为验证「跳过已分析」：移除第 2 章分析记录（模拟部分未分析），清空排除词并把阈值调回 1
+    const anFile = path.join(ctx.dataDir, 'books', bookId, 'chapter-analyses.json');
+    const anJson = JSON.parse(await fsp.readFile(anFile, 'utf8'));
+    delete anJson.chapters['1'];
+    await fsp.writeFile(anFile, JSON.stringify(anJson, null, 2));
+    await fill('[data-kw-exclude]', '');
+    await fill('[data-kw-min-distinct]', '1');
+    await click('[data-book-action="kw-search"]');
+    await page.waitForExpression(`document.querySelectorAll('.kw-row').length === 3`, { timeoutMs: 9000, label: '清空排除词后的检索结果' });
+    await page.waitForExpression(`document.querySelector('.kw-row[data-kw-index="1"] [data-kw-status]')?.dataset.kwStatus === 'pending'`, { timeoutMs: 5000, label: '第 2 章未分析状态' });
+    // 全选 3 章：默认跳过已分析 → 只分析第 2 章
+    await click('.kw-result-card [data-book-action="kw-select-all"]');
+    await page.waitForExpression(`document.querySelector('.kw-analyze-bar')?.innerText.includes('已选 3 章')`, { timeoutMs: 3000, label: '全选结果' });
+    const barText = await textOf('.kw-analyze-bar');
+    assert(barText.includes('将分析 1 章') && barText.includes('跳过 2 章已分析'), `跳过已分析计数异常：${barText}`);
+    const chCallsBefore = state.tasteState.chapterCalls || 0;
+    const reduceCallsBefore = state.tasteState.chapterReduceCalls || 0;
+    slowAnalyze = true; timing.mapDelayMs = 900;
+    await click('.kw-result-card [data-book-action="kw-analyze-selected"]');
+    await page.waitForExpression(`document.querySelector('.kw-batch-run') && document.querySelector('.kw-batch-run .progress') && document.querySelector('.kw-batch-run [data-book-action="cancel-analysis"]')`, { timeoutMs: 6000, label: '关键词批量分析进度卡' });
+    assert((await textOf('.kw-batch-run')).includes('正在分析所选章节'), '批量分析进度卡缺少说明');
+    await page.waitForExpression(`document.querySelector('.kw-done-callout')`, { timeoutMs: 25000, label: '批量分析完成提示' });
+    slowAnalyze = false;
+    const doneText = await textOf('.kw-done-callout');
+    assert(doneText.includes('成功 1 章') && doneText.includes('不会自动总评'), `完成提示不符：${doneText}`);
+    assert(await exists('.kw-done-callout [data-book-action="summarize"]'), '完成提示应提供「立即总评」入口');
+    assert((state.tasteState.chapterCalls || 0) === chCallsBefore + 1, '跳过已分析时应只分析未分析的 1 章');
+    assert((state.tasteState.chapterReduceCalls || 0) === reduceCallsBefore, '批量章节分析不应自动总评');
+    const aKw = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(aKw.profileStale === true && aKw.chapterProgress.done === aKw.chapterProgress.total, '批量分析后应全部章节完成且总评过期（未自动总评）');
+    await page.waitForExpression(`document.querySelector('.kw-row[data-kw-index="1"] [data-kw-status]')?.dataset.kwStatus === 'done'`, { timeoutMs: 4000, label: '第 2 章状态刷新为已分析' });
+    // 点击完成提示里的「立即总评」→ stale 清除、reduce +1、不自动重做章节
+    await click('.kw-done-callout [data-book-action="summarize"]');
+    await page.waitForExpression(`!document.querySelector('.analysis-card') && !document.querySelector('.book-head')?.innerText.includes('总评过期') && !document.querySelector('.kw-done-callout')`, { timeoutMs: 25000, label: '关键词后立即总评完成' });
+    await sleep(250);
+    const aKw2 = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(aKw2.profileStale === false && aKw2.lastRun?.autoSummarized === false && aKw2.lastRun?.mode === 'chapter', '立即总评后应清除 stale 且记录 lastRun');
+    assert((state.tasteState.chapterReduceCalls || 0) === reduceCallsBefore + 1, '立即总评应只增加 1 次 reduce 调用');
+    await click('[data-book-tab="chapters"]');
+    await page.waitForExpression(`document.querySelectorAll('.ch-row').length >= 3 && document.querySelector('.ch-summary-card')?.innerText.includes('总评已是最新')`, { timeoutMs: 6000, label: '章节分析 tab 更新' });
+    return { summary: `AI 候选 ${aiCount} 个→编辑加入；关键词 3 个（权重 3/2/1）；排除词过滤 1 章、命中 3 章；跳过 2 章已分析→仅批量分析 1 章→不自动总评→立即总评 reduce +1` };
   });
 
   await step('单书页：原书章节试读（懒加载正文前段）', async () => {
@@ -1492,6 +1590,17 @@ try {
           await shot(`${theme}-book-chapters.png`, { keepScroll: true });
           const openBtn = await exists('.ch-row.open [data-book-action="toggle-detail"]');
           if (openBtn) { await ev(`(() => { const b = document.querySelector('.ch-row.open [data-book-action="toggle-detail"]'); if (b) b.click(); return true; })()`); await sleep(120); }
+          // 新增：关键词找情节 tab（本地检索结果 + 高亮片段 + 勾选分析栏）截图
+          await click('[data-book-tab="keywords"]');
+          await page.waitForExpression(`document.querySelector('.kw-query-card [data-kw-input]')`, { timeoutMs: 5000, label: '关键词 tab 截图就绪' });
+          await fill('[data-kw-input]', '林晚，旧钟');
+          await click('.kw-query-card [data-book-action="kw-add"]');
+          await page.waitForExpression(`document.querySelectorAll('.kw-chip').length === 2`, { timeoutMs: 4000, label: '关键词截图添加' });
+          await click('.kw-query-card [data-book-action="kw-search"]');
+          await page.waitForExpression(`document.querySelectorAll('.kw-row').length >= 2`, { timeoutMs: 9000, label: '关键词截图检索结果' });
+          await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 5000 }).catch(() => {});
+          await sleep(260);
+          await shot(`${theme}-book-keywords.png`);
           await click('[data-book-tab="report"]');
           await sleep(150);
         }
@@ -1579,7 +1688,7 @@ try {
       await sleep(120);
     }
     await setTheme('light');
-    return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+单书本次分析选项+创作台 6 视角+画图工坊 4 视角`).join(' / ')}）` };
+    return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+单书本次分析选项/关键词找情节+创作台 6 视角+画图工坊 4 视角`).join(' / ')}）` };
   });
 
   // ============================================================ 8. 路由直链 / 刷新 / ?theme= / 键盘 Esc / 无报错汇总

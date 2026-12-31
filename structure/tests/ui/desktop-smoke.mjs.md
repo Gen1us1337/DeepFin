@@ -59,3 +59,21 @@ $ node tests/ui/desktop-smoke.mjs
 ## 里程碑 5 增补
 - 新增第 8 步「桌面窗口进入画图工坊」（在进入创作台之后、关闭窗口之前）：`location.hash='/art'` → 等 `.art-page .art-setup`、15 个 `.style-chip` 与 `.art-char-empty`；断言页面文本含 画图工坊/人物画图/自由创作/画面情节描述/国风二次元/日系二次元/赛璐璐/水墨/赛博朋克/开始画图；断言无模型配置的桌面环境显示「画图模型未配置」「去设置配置画图模型」+ `a[href="#/settings"]`，且 `[data-art-action="generate"]` 为 disabled；切自由创作模式出现 `#artScene`、可输入描述且无画图键时生成按钮仍 disabled；切回人物模式显示 `.art-char-empty`；侧栏主导航数=6；JS/CSP 错误 0；截图 `docs/screenshots/desktop-exe-art.png`。
 - 步骤总数 7 → **8**；桌面截图 3 → **4**（`desktop-exe-{library,settings,studio,art}.png`）。运行结果见 `docs/DESKTOP.md §9`。
+
+---
+
+## v0.2.0 阶段 3 增补（最终 exe 适配：圆角标题栏 / 关键词 tab / 设置页新布局）
+- **步骤总数 8 → 9**（在导入与设置之间新增关键词步骤；设置步骤重写；首屏步骤增加桌面壳断言）：
+  1. 启动 exe + 发现窗口（同前）。
+  2. 页面加载：保留原断言，新增 `.app` 底部圆角 `borderBottomLeftRadius > 0`、`#titlebar` 顶部圆角 `borderTopLeftRadius > 0`（实际均为 12px）、`#titlebar` 显示且含品牌「知鱼 DeepFin」、`[data-win]` 3 个按钮、`body.desktop-shell` 类。
+  3. 运行信息（同前；临时数据目录清理逻辑不变）。
+  4. 导入 TXT（同前；`desktop-exe-library.png` 更新）。
+  5. **新增「桌面窗口内进入单书页」**：点 `.book-card` → 等 `#/book/` + `.book-head` + `.book-tabs` 三 tab（口味报告/章节分析/关键词找情节）→ 点 `[data-book-tab="keywords"]` → 等 `.kw-query-card` + `.kw-intro-card` + `#keywordRankingMount` → 输入「林晚」→ `kw-add` → `kw-search` → 等 `.kw-row` 与 `.kw-summary` 含「章命中」→ 断言结果含「相对分非概率/命中/密度」与 `mark` 高亮 → 勾选第一条 `[data-kw-select]` → 等 `.kw-analyze-bar` 含「已选 1 章」→ 截图 `docs/screenshots/desktop-exe-book-keywords.png`；**无模型 Key 也通过（本地检索不调用模型）**；JS/CSP 0。
+  6. **设置页步骤重写**：等待 `#tasksCard .task-row` 16、`#analysisCard`、`#connectBox .connect-grid`、`#aboutBox .about-list`、`#personasBox`、`#appearBox`、`#updateBox`；文本断言「模型与思考/分析与文笔/人设与口吻/外观/自动更新/应用间通信/关于」；`#apiBaseUrl` 等于动态后端地址；`#tasksCard .task-row` = 16、滑块 ≥14（实际 14）、任务文本含「AI 关键词建议」且不含「预留」；`#channelsCard .channel-card` 或 `.note-empty` 存在；`#analysisCard` 含 `#clicheWordsInput`/默认分析方式/短章合并/AI 腔词表；`#apiBox input[type=password]`（旧直连折叠区）与设置页密码输入值全为空（不回显明文）；截图 `desktop-exe-settings.png` 更新。
+  7. 创作台（同前；`desktop-exe-studio.png` 更新）。
+  8. 画图工坊（同前；`desktop-exe-art.png` 更新）。
+  9. 关闭窗口 → 退出 → 端口释放（同前）。
+- **最终运行（2027-01-01，`dist\知鱼 DeepFin.exe` → `DeepFin-0.2.0-portable.exe`）**：**9/9 步通过，47.1s**（启动/解压 30.5s；旧内核经启动器追加 `--no-sandbox`）；`pageErrors` JS 0 / console.error 0 / CSP 0；5 张桌面截图；首次失败为测试断言 `.app` 顶部圆角（实际圆角在标题栏顶部 + `.app` 底部），修正测试后通过；失败截图 `_desktop-fail.png` 删除，遗留测试数据清理。
+- **截图**：`docs/screenshots/` 桌面 exe 截图 4 → **5** 张（新增 `desktop-exe-book-keywords.png`）；全目录共 54 张（43 浏览器 + 5 桌面 exe + 6 开发 Electron 窗口）。
+- 结果文件：`tests/smoke/last-desktop-result.json`（gitignore）。运行记录与 SHA256 见 `docs/DESKTOP.md §12`。
+- 限制：NSIS 安装包未做自动化安装验证；`desktop-dev.mjs` 未重跑；本地构建用 `node_modules/electron/dist` 绕过 Electron 下载卡住（见 `docs/DESKTOP.md §12.2`）。

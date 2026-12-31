@@ -8,9 +8,11 @@
  * 做法：用可执行文件参数 --remote-debugging-port=<port> 启动真实 exe（不修改程序），通过 CDP 驱动其独立窗口：
  *  1) 默认用户数据目录：不设 DEEPFIN_DATA_DIR，读取 %APPDATA%\DeepFin\desktop-runtime.json 校验数据目录为可写的 %APPDATA%\DeepFin\data；
  *  2) 窗口加载 http://127.0.0.1:<port>/ → 页面正常渲染、标题为「知鱼 DeepFin」、无 JS 报错；
- *  3) 在桌面窗口里真实导入 TXT 书籍（文件从 tests/smoke/sample-book.txt）→ 书库出现书卡 → 数据文件写入约定数据目录；
- *  4) 打开设置页（读取真实后端设置）→ 六分区渲染；
- *  5) 截图 docs/screenshots/desktop-exe-library.png、desktop-exe-settings.png；
+ *  3) 圆角无边框桌面壳：自绘标题栏品牌 + 最小化/最大化/关闭、根容器圆角、桌面标志；
+ *  4) 在桌面窗口里真实导入 TXT 书籍（文件从 tests/smoke/sample-book.txt）→ 书库出现书卡 → 数据文件写入约定数据目录；
+ *  5) 进入单书页：三 tab →「关键词找情节」本地检索（不加模型 Key 也能用）→ 勾选结果，截图 desktop-exe-book-keywords.png；
+ *  6) 打开设置页（读取真实后端设置）→ 新布局分区（模型与思考通道/16 任务滑条 + 分析与文笔 + 人设 + 外观/更新 + 应用间通信 + 关于）；
+ *  7) 截图 docs/screenshots/desktop-exe-library.png、desktop-exe-book-keywords.png、desktop-exe-settings.png；
  *  6) 关闭窗口 → 应用进程退出 → 后端端口释放（连接被拒绝）；清理本次创建的测试数据目录（仅当运行前不存在）。
  * 结果写 tests/smoke/last-desktop-result.json（gitignore）。
  */
@@ -132,9 +134,15 @@ try {
     assert(isDesktop === true, 'preload 未注入 window.deepfinDesktop');
     assert(nodeLeak === 'undefined|undefined', `渲染进程不应暴露 Node：${nodeLeak}`);
     await page.waitForExpression(`!document.querySelector('#view > .page > .loading-block')`, { timeoutMs: 8000, label: '书库加载' });
+    // v0.2.0：无边框圆角窗口 + 自绘标题栏（品牌/窗口控制/根容器圆角）
+    const shell = await page.evaluate(`(() => { const app = document.querySelector('.app'); const bar = document.querySelector('#titlebar'); return { radiusBottom: app ? getComputedStyle(app).borderBottomLeftRadius : '', radiusTop: bar ? getComputedStyle(bar).borderTopLeftRadius : '', barDisplay: bar ? getComputedStyle(bar).display : '', brand: bar?.innerText || '', controls: document.querySelectorAll('#titlebar [data-win]').length, desktopClass: document.body.classList.contains('desktop-shell').toString(), bodyBg: getComputedStyle(document.body).backgroundColor }; })()`);
+    // 圆角由两段组成：标题栏顶部 12px + 根容器底部 12px（最大化时由 body.is-maximized 置 0）
+    assert(parseFloat(shell.radiusBottom) > 0 && parseFloat(shell.radiusTop) > 0, `圆角窗口样式不完整（标题栏顶部 ${shell.radiusTop} / 根容器底部 ${shell.radiusBottom}）`);
+    assert(shell.barDisplay !== 'none' && shell.brand.includes('知鱼 DeepFin') && shell.controls === 3, `自绘标题栏不完整：${JSON.stringify(shell)}`);
+    assert(shell.desktopClass === 'true', '桌面壳未添加 desktop-shell 类');
     assert(page.jsErrors.length === 0, `JS 异常：${page.jsErrors.join(' | ')}`);
     assert(page.cspViolations.length === 0, `CSP 违规：${page.cspViolations.join(' | ')}`);
-    return { summary: `document.title="${title}"；preload 只读标志存在；window.require/process 未暴露；JS/CSP 错误 0` };
+    return { summary: `document.title="${title}"；preload 只读标志存在；window.require/process 未暴露；圆角（顶 ${shell.radiusTop} / 底 ${shell.radiusBottom}）+ 自绘标题栏（3 个窗口按钮）；JS/CSP 错误 0` };
   });
 
   const runtime = await step('读取运行信息：打包模式、后端端口、默认数据目录', async () => {
@@ -189,20 +197,51 @@ try {
     return { summary: `导入《${meta.title}》${meta.chapterCount} 章；数据落盘 ${booksDir.replace(/\\/g, '/')}/<bookId>/meta.json` };
   });
 
-  await step('桌面窗口内打开设置页：读取真实后端设置、六分区渲染、无报错', async () => {
+  await step('桌面窗口内进入单书页：三 tab → 关键词找情节本地检索 → 勾选结果（无需模型 Key）', async () => {
+    await page.evaluate(`(() => { document.querySelector('.book-card')?.click(); return true; })()`);
+    await page.waitForExpression(`location.hash.startsWith('#/book/') && document.querySelector('.book-head') && document.querySelectorAll('.book-tab').length === 3`, { timeoutMs: 12000, label: '桌面窗口单书页' });
+    const tabs = await page.evaluate(`document.querySelector('.book-tabs')?.innerText || ''`);
+    for (const t of ['口味报告', '章节分析', '关键词找情节']) assert(tabs.includes(t), `单书页缺少 tab「${t}」`);
+    await page.evaluate(`(() => { document.querySelector('[data-book-tab="keywords"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('.kw-query-card') && document.querySelector('.kw-intro-card') && document.querySelector('#keywordRankingMount')`, { timeoutMs: 6000, label: '桌面窗口关键词 tab' });
+    // 填关键词「林晚」（示例书三章都出现），点添加 → 开始检索（纯本地，不调用模型）
+    await page.evaluate(`(() => { const el = document.querySelector('[data-kw-input]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, '林晚'); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await page.evaluate(`(() => { document.querySelector('.kw-query-card [data-book-action="kw-add"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelectorAll('.kw-chip').length === 1 && document.querySelector('.kw-chip-term')?.innerText === '林晚'`, { timeoutMs: 4000, label: '桌面窗口关键词添加' });
+    await page.evaluate(`(() => { document.querySelector('.kw-query-card [data-book-action="kw-search"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelectorAll('.kw-row').length >= 1 && document.querySelector('.kw-summary')?.innerText.includes('章命中')`, { timeoutMs: 10000, label: '桌面窗口关键词检索结果' });
+    const kwText = await page.evaluate(`document.querySelector('.kw-result-card')?.innerText || ''`);
+    assert(kwText.includes('相对分非概率') && kwText.includes('命中') && kwText.includes('密度'), '关键词结果应显示相对分说明/命中/密度');
+    assert(await page.evaluate(`document.querySelectorAll('.kw-row mark').length > 0`), '关键词结果应有高亮片段');
+    // 勾选第一条结果 → 分析栏显示已选与分析按钮（未配置模型时不实际发起分析）
+    await page.evaluate(`(() => { document.querySelector('.kw-row [data-kw-select]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('.kw-analyze-bar')?.innerText.includes('已选 1 章') && document.querySelector('.kw-analyze-bar [data-book-action="kw-analyze-selected"]')`, { timeoutMs: 4000, label: '桌面窗口关键词勾选' });
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 5000 }).catch(() => {});
+    await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
+    await sleep(240);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-book-keywords.png')); screenshots.push('docs/screenshots/desktop-exe-book-keywords.png');
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, `关键词 tab 出现 JS/CSP 报错：${page.jsErrors.concat(page.cspViolations).join(' | ')}`);
+    return { summary: `单书页三 tab；关键词「林晚」本地检索命中 ${await page.evaluate(`document.querySelectorAll('.kw-row').length`)} 章、高亮片段、勾选后已选 1 章；未调用模型；JS/CSP 错误 0` };
+  });
+
+  await step('桌面窗口内打开设置页：读取真实后端设置、新布局（通道/16 任务/分析与文笔等）渲染、无报错', async () => {
     await page.evaluate(`location.hash = '/settings'`);
-    await page.waitForExpression(`document.querySelectorAll('#apiBox .api-card').length >= 3 && document.querySelector('#connectBox .connect-grid') && document.querySelector('#aboutBox .about-list')`, { timeoutMs: 12000, label: '桌面窗口设置页' });
+    await page.waitForExpression(`document.querySelector('#tasksCard') && document.querySelectorAll('#tasksCard .task-row').length === 16 && document.querySelector('#analysisCard') && document.querySelector('#connectBox .connect-grid') && document.querySelector('#aboutBox .about-list') && document.querySelector('#personasBox') && document.querySelector('#appearBox') && document.querySelector('#updateBox')`, { timeoutMs: 15000, label: '桌面窗口设置页' });
     const text = await page.evaluate(`document.querySelector('.settings-page')?.innerText || ''`);
-    for (const s of ['模型 API', '人设与口吻', '外观', '自动更新', '应用间通信', '关于']) assert(text.includes(s), `设置页缺少「${s}」`);
+    for (const s of ['模型与思考', '分析与文笔', '人设与口吻', '外观', '自动更新', '应用间通信', '关于']) assert(text.includes(s), `设置页缺少「${s}」`);
     const baseUrl = await page.evaluate(`document.querySelector('#apiBaseUrl')?.innerText || ''`);
     assert(baseUrl === `http://127.0.0.1:${backendPort}/api/v1`, `设置页 API 基地址应与后端一致：${baseUrl}`);
-    const keyInputs = await page.evaluate(`Array.from(document.querySelectorAll('#apiBox input[type="password"]')).map(i => i.value)`);
-    assert(keyInputs.length === 3 && keyInputs.every((v) => v === ''), '密钥输入框不应回显任何明文');
+    const layout = await page.evaluate(`(() => ({ taskRows: document.querySelectorAll('#tasksCard .task-row').length, tasksText: document.querySelector('#tasksCard')?.innerText || '', channelCards: document.querySelectorAll('#channelsCard .channel-card').length, channelEmpty: Boolean(document.querySelector('#channelsCard .note-empty')), sliders: document.querySelectorAll('#tasksCard .think-ctl input[type="range"]').length, cliche: Boolean(document.querySelector('#analysisCard #clicheWordsInput')), analysisText: document.querySelector('#analysisCard')?.innerText || '', legacyKeys: Array.from(document.querySelectorAll('#apiBox input[type="password"]')).map(i => i.value), mainKeyInputs: Array.from(document.querySelectorAll('.settings-page > .settings-stack > * input[type="password"]')).map(i => i.value) }))()`);
+    assert(layout.taskRows === 16 && layout.sliders >= 14, `任务分配应渲染 16 个任务与文本思考滑条（实际 ${layout.taskRows} 行 / ${layout.sliders} 滑条）`);
+    assert(layout.tasksText.includes('AI 关键词建议') && !layout.tasksText.includes('预留'), '任务列表应显示「AI 关键词建议」（不再是预留）');
+    assert(layout.channelCards > 0 || layout.channelEmpty, '提供商通道卡片或空状态应渲染');
+    assert(layout.cliche && layout.analysisText.includes('默认分析方式') && layout.analysisText.includes('短章合并') && layout.analysisText.includes('AI 腔 / 套路词表'), '分析与文笔分区不完整');
+    assert(layout.legacyKeys.every((v) => v === '') && layout.mainKeyInputs.every((v) => v === ''), '页面不应回显任何明文密钥');
     await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
     await sleep(250);
     await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-settings.png')); screenshots.push('docs/screenshots/desktop-exe-settings.png');
-    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, '设置页出现 JS/CSP 报错');
-    return { summary: `六分区齐全；API 基地址 ${baseUrl} 与动态端口一致；密钥框为空不回显` };
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, `设置页出现 JS/CSP 报错：${page.jsErrors.concat(page.cspViolations).join(' | ')}`);
+    return { summary: `新布局齐全（${layout.channelCards} 个通道/空态、16 任务行、${layout.sliders} 个思考滑条、分析与文笔词表）；API 基地址 ${baseUrl} 与动态端口一致；密钥框为空不回显` };
   });
 
   await step('桌面窗口内进入创作台：示例数据 → 新建作品 → 对话式创作台渲染正常、作品写入数据目录', async () => {

@@ -1,6 +1,6 @@
 /**
  * 单书页（#/book/<id>）— v0.2.0 阶段 2
- * - 顶部三个 tab：「口味报告」「章节分析」「关键词找情节（下一阶段开放，保留挂载点 #keywordRankingMount）」；
+ * - 顶部三个 tab：「口味报告」「章节分析」「关键词找情节」（#keywordRankingMount：确定性关键词检索 + AI 关键词建议 + 勾选章节批量分析）；
  * - 头部操作区：主按钮（开始分析 / 继续分析 / 重新开始 按状态切换）+ 分析方式下拉（逐章分析（默认）/ 整本分析）
  *   + 分析选项小弹出（短章合并开关与阈值、并发数、本次分析模型覆盖 map/reduce、S1/S5 快捷开关）；
  *   进行中显示「取消分析」；≥1 章已完成逐章分析时显示「立即总评」（总评缺失或过期时高亮）；
@@ -186,6 +186,15 @@ export async function renderBook(container, ctx) {
     chapterList: { items: [], total: 0, allTotal: 0, counts: null, filter: 'all', q: '', limit: 100, hasMore: false, loading: false, error: '' },
     expanded: new Set(), details: {}, detailBusy: {},
     optionsBusy: false, lastProgressRefresh: 0,
+    // v0.2.0 阶段 3：关键词找情节
+    keyword: {
+      terms: [], input: '', excludeInput: '', minDistinct: 1, limit: 100, caseSensitive: false,
+      advancedOpen: false, searchBusy: false, searchError: '', result: null, visibleCount: 50,
+      selected: new Set(), skipAnalyzed: true,
+      statuses: {}, statusesLoaded: false, statusesError: '',
+      batch: null, notice: '',
+      aiOpen: false, intent: '', aiBusy: false, aiError: '', aiNotice: '', aiCandidates: [],
+    },
   };
   let taskSub = null;
   let paintScheduled = false;
@@ -411,11 +420,280 @@ export async function renderBook(container, ctx) {
     </section>`;
   };
 
-  const keywordsTabHtml = () => `<section class="card keyword-placeholder" aria-label="关键词找情节">
-      <div id="keywordRankingMount" data-keyword-mount></div>
-      ${emptyState('search', '关键词找情节 · 下一阶段开放', '这一阶段先保留入口与挂载点：后续会在这里用关键词检索全书章节、按相关度列出最相关的章节，并可一键把选中的章节加入逐章分析队列。')}
-      <div class="keyword-preview tiny muted">即将提供：关键词检索（标题命中加权、覆盖率与邻近度）、相关度 0–100 排序（相对最高章，并非概率）、命中片段、AI 关键词建议（任务 keywords.suggest 已预留）。</div>
-    </section>`;
+  // ------------------------------------------------------------------ 关键词找情节 tab（阶段 3）
+  const kw = () => state.keyword;
+  const kwSplitTerms = (text) => String(text || '').split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
+  const kwNorm = (s) => String(s || '').trim().toLowerCase();
+  const kwStatusOf = (index) => {
+    const hit = kw().statuses[index];
+    if (hit) return hit;
+    const inList = (state.chapterList.items || []).find((x) => x.index === index);
+    if (inList && state.chapterList.counts) return { status: inList.status, degraded: Boolean(inList.degraded) };
+    return { status: 'pending', degraded: false };
+  };
+  const kwTargets = () => {
+    const k = kw();
+    const out = [];
+    for (const index of [...k.selected].sort((a, b) => a - b)) {
+      const st = kwStatusOf(index).status;
+      if (k.skipAnalyzed && (st === 'done' || st === 'skipped')) continue;
+      out.push(index);
+    }
+    return out;
+  };
+  const refreshKeywordStatuses = async () => {
+    const k = kw();
+    const statuses = {};
+    try {
+      let offset = 0;
+      for (let guard = 0; guard < 30; guard++) {
+        const data = await api.get(`/books/${encodeURIComponent(id)}/chapter-analyses?limit=500&offset=${offset}`);
+        const items = data.items || [];
+        for (const it of items) statuses[it.index] = { status: it.status, degraded: Boolean(it.degraded) };
+        offset += items.length;
+        if (!data.hasMore || items.length === 0) break;
+      }
+      if (!ctx.isActive()) return;
+      k.statuses = statuses; k.statusesLoaded = true; k.statusesError = '';
+      if (k.skipAnalyzed) {
+        for (const idx of [...k.selected]) {
+          const st = statuses[idx]?.status;
+          if (st === 'done' || st === 'skipped') k.selected.delete(idx);
+        }
+      }
+    } catch (err) {
+      if (ctx.isActive()) { k.statusesLoaded = false; k.statusesError = errorText(err); }
+    }
+  };
+  const addKeywordParts = (text, { weight = 1 } = {}) => {
+    const k = kw();
+    let added = 0; let duplicate = 0; let invalid = 0; let full = 0;
+    for (const part of kwSplitTerms(text)) {
+      if (part.length > 40) { invalid++; continue; }
+      if (k.terms.some((t) => kwNorm(t.term) === kwNorm(part))) { duplicate++; continue; }
+      if (k.terms.length >= 30) { full++; continue; }
+      k.terms.push({ term: part, weight: Math.max(1, Math.min(3, Number(weight) || 1)) });
+      added++;
+    }
+    return { added, duplicate, invalid, full };
+  };
+  const kwScorePct = (score) => Math.max(0, Math.min(100, Number(score) || 0));
+  const kwSnippetHtml = (snippet) => {
+    const text = String(snippet?.text || '');
+    const hs = (Array.isArray(snippet?.highlights) ? snippet.highlights : []).slice().sort((a, b) => a.start - b.start || a.end - b.end);
+    let out = ''; let pos = 0;
+    for (const h of hs) {
+      const hs0 = Math.max(0, Math.min(text.length, Number(h.start) || 0));
+      const he0 = Math.max(hs0, Math.min(text.length, Number(h.end) || 0));
+      if (hs0 < pos || he0 <= hs0) continue;
+      out += esc(text.slice(pos, hs0)) + `<mark>${esc(text.slice(hs0, he0))}</mark>`;
+      pos = he0;
+    }
+    out += esc(text.slice(pos));
+    return out;
+  };
+  const kwAnalyzeBarHtml = (res, running) => {
+    const k = kw();
+    const sel = k.selected.size;
+    const targets = kwTargets();
+    const skipped = sel - targets.length;
+    return `<div class="kw-analyze-bar">
+      <button type="button" class="btn secondary sm" data-book-action="kw-select-all" ${res.results.length && !running ? '' : 'disabled'}>${icon('check')} 全选结果</button>
+      <button type="button" class="btn ghost sm" data-book-action="kw-clear-selection" ${sel && !running ? '' : 'disabled'}>清空选择</button>
+      <span class="tag ${sel ? 'accent' : ''}">已选 ${sel} 章</span>
+      <label class="kw-skip"><input type="checkbox" data-kw-skip-analyzed ${k.skipAnalyzed ? 'checked' : ''} ${running ? 'disabled' : ''}> 跳过已分析章节</label>
+      <span class="tiny muted">${sel ? (k.skipAnalyzed ? `将分析 ${targets.length} 章${skipped ? `（跳过 ${skipped} 章已分析/空章）` : ''}` : `将分析 ${targets.length} 章（含已分析章节，会重新分析）`) : '勾选结果行后可批量分析'}</span>
+      ${sel > 0 && targets.length === 0 ? '<span class="tag warn kw-all-done-hint">所选章节均已分析</span>' : ''}
+      <button type="button" class="btn primary sm" data-book-action="kw-analyze-selected" ${running ? 'disabled' : ''}>${running ? '<span class="spinner sm"></span> 分析进行中…' : `${icon('zap')} 分析所选章节${sel ? `（${targets.length}）` : ''}`}</button>
+    </div>`;
+  };
+  const keywordsTabHtml = () => {
+    const k = kw();
+    const running = isRunning();
+    const terms = k.terms;
+    const res = k.result;
+    const totalTerms = terms.length;
+    const minDistinct = Math.max(1, Math.min(totalTerms || 1, Number(k.minDistinct) || 1));
+    const advSet = Boolean(k.excludeInput.trim() || minDistinct !== 1 || Number(k.limit) !== 100 || k.caseSensitive);
+    const noChapters = Number(state.book?.chapterCount || 0) === 0;
+    const selCount = k.selected.size;
+    const targets = res ? kwTargets() : [];
+    const targetPct = res && res.totalChapters > 0 ? Math.round((Math.min(res.totalChapters, k.batch?.indexes?.length || 0) / res.totalChapters) * 100) : 0;
+
+    const chipsHtml = terms.length
+      ? terms.map((t, i) => `<span class="kw-chip" data-kw-chip="${i}">
+          <span class="kw-chip-term">${esc(t.term)}</span>
+          <select class="kw-weight" data-kw-weight="${i}" aria-label="「${esc(t.term)}」的权重（1–3）" title="关键词权重：越高越能左右排名"><option value="1" ${t.weight === 1 ? 'selected' : ''}>权重 1</option><option value="2" ${t.weight === 2 ? 'selected' : ''}>权重 2</option><option value="3" ${t.weight === 3 ? 'selected' : ''}>权重 3</option></select>
+          <button type="button" class="icon-btn sm kw-chip-x" data-book-action="kw-remove-term" data-idx="${i}" aria-label="移除关键词「${esc(t.term)}」" title="移除">${icon('x')}</button>
+        </span>`).join('')
+      : '<span class="kw-chips-empty tiny muted">还没有关键词。输入一个词（如「修罗场」「打脸」）按回车添加；每个词可设权重 1–3。</span>';
+
+    const aiCands = k.aiCandidates;
+    const aiPicked = aiCands.filter((c) => c.checked).length;
+    const aiAllChecked = aiCands.length > 0 && aiPicked === aiCands.length;
+    const aiPanelHtml = !k.aiOpen ? '' : `<div class="kw-ai-panel" aria-label="AI 关键词建议">
+      <div class="row between wrap gap-8"><b>${icon('sparkles')} AI 帮我生成关键词</b><span class="tiny muted">可选辅助 · 任务 keywords.suggest · 不会覆盖已有关键词</span></div>
+      <div class="kw-ai-input-row">
+        <input class="input" type="text" data-kw-intent maxlength="500" value="${esc(k.intent)}" placeholder="描述想看的情节 / 场景 / 情绪，例如：当众对峙、空气都僵住的修罗场" aria-label="想看的情节描述">
+        <button type="button" class="btn primary sm" data-book-action="kw-suggest" ${k.aiBusy ? 'disabled' : ''}>${k.aiBusy ? '<span class="spinner sm"></span> 生成中…' : `${icon('sparkles')} 生成候选词`}</button>
+      </div>
+      <div class="tiny muted">AI 只给候选词，检索仍是本地确定性匹配；单字词会被过滤，最多 20 个。未配置文本模型时可直接手填关键词，检索不受影响。</div>
+      ${k.aiError ? `<div class="import-error kw-ai-error" role="alert">${icon('info')}<div><b>AI 关键词建议失败</b><div>${esc(k.aiError)}</div></div></div>` : ''}
+      ${k.aiNotice ? `<div class="note-meta">${esc(k.aiNotice)}</div>` : ''}
+      ${aiCands.length ? `<div class="kw-ai-cands" aria-label="AI 候选词">${aiCands.map((c, i) => `<div class="kw-ai-cand ${c.checked ? 'on' : ''}" data-kw-cand-row="${i}">
+          <input type="checkbox" data-kw-cand-check="${i}" ${c.checked ? 'checked' : ''} aria-label="选择候选词「${esc(c.term)}」">
+          <input class="input sm kw-cand-term" type="text" data-kw-cand-term="${i}" maxlength="40" value="${esc(c.term)}" aria-label="候选词 ${i + 1}（可编辑）">
+          <select class="input sm kw-cand-weight" data-kw-cand-weight="${i}" aria-label="候选词「${esc(c.term)}」权重">${[1, 2, 3].map((n) => `<option value="${n}" ${Number(c.weight) === n ? 'selected' : ''}>权重 ${n}</option>`).join('')}</select>
+          <span class="kw-cand-reason tiny muted">${esc(c.reason || '')}</span>
+        </div>`).join('')}</div>
+        <div class="row wrap gap-8 kw-ai-actions">
+          <button type="button" class="btn ghost sm" data-book-action="kw-ai-toggle-all">${icon(aiAllChecked ? 'x' : 'check')} ${aiAllChecked ? '取消全选' : '全选候选'}</button>
+          <span class="tiny muted">已勾选 ${aiPicked} / ${aiCands.length}（可编辑候选词与权重）</span>
+          <button type="button" class="btn primary sm" data-book-action="kw-ai-add" ${aiPicked ? '' : 'disabled'}>${icon('plus')} 加入关键词（${aiPicked}）</button>
+        </div>` : ''}
+    </div>`;
+
+    const advPanelHtml = !k.advancedOpen ? '' : `<div class="kw-adv-panel" aria-label="关键词检索高级选项">
+      <label class="kw-adv-field"><span class="kw-adv-label">排除词</span><input class="input sm" type="text" data-kw-exclude maxlength="400" value="${esc(k.excludeInput)}" placeholder="用逗号分隔，如：回忆，梦境" aria-label="排除词（含这些词的章节不显示）"><span class="tiny muted">含排除词的章节不显示（不参与打分）</span></label>
+      <label class="kw-adv-field kw-adv-num"><span class="kw-adv-label">至少命中</span><input class="input sm" type="number" min="1" max="${Math.max(1, totalTerms)}" step="1" data-kw-min-distinct value="${minDistinct}" aria-label="至少命中几个不同关键词"><span class="tiny muted">个不同关键词（当前最多 ${Math.max(1, totalTerms)} 个）</span></label>
+      <label class="kw-adv-field"><span class="kw-adv-label">Top N / 全部</span><select class="input sm" data-kw-limit aria-label="返回章节数量">${[[20, '前 20 章'], [50, '前 50 章'], [100, '前 100 章（默认）'], [500, '前 500 章'], [1000, '全部（最多 1000 章）']].map(([n, label]) => `<option value="${n}" ${Number(k.limit) === n ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label class="kw-adv-field kw-adv-check"><input type="checkbox" data-kw-case ${k.caseSensitive ? 'checked' : ''}> 英文区分大小写 <span class="tiny muted">（默认不区分；中文不受影响）</span></label>
+    </div>`;
+
+    const batch = k.batch;
+    const taskActive = Boolean(state.task && !isTerminalStatus(state.task.status));
+    const batchRunning = Boolean(batch && taskActive && state.task.id === batch.taskId);
+    const batchPct = batch && batch.indexes?.length && state.task?.progress ? Math.max(0, Math.min(100, Number(state.task.progress) || 0)) : 0;
+    let batchHtml = '';
+    if (batchRunning) {
+      batchHtml = `<section class="kw-callout kw-batch-run" aria-live="polite">
+        <div class="row between wrap gap-8"><b><span class="spinner sm"></span> 正在分析所选章节：${esc(state.task.message || stageLabel(state.task.stage) || '分析中…')}</b><span class="tag accent">${batchPct}%</span></div>
+        <div class="progress u-mt8"><i data-book-progress="${batchPct}"></i></div>
+        <div class="row between wrap gap-8 u-mt8"><span class="tiny muted">共 ${batch.indexes.length} 章 · 按你的设置不会自动总评；取消会保留已完成章节的检查点。</span><button type="button" class="btn danger-outline sm" data-book-action="cancel-analysis" ${state.cancelling ? 'disabled' : ''}>${icon('x')} ${state.cancelling ? '正在取消…' : '取消分析'}</button></div>
+      </section>`;
+    } else if (batch && batch.status === 'done') {
+      const anyDone = progress().anyDone && !batchRunning;
+      batchHtml = `<section class="kw-callout kw-done-callout" role="status">
+        <div class="row between wrap gap-10"><div class="grow"><b>${icon('check')} 所选章节分析完成${batch.analyzed != null ? `：成功 ${batch.analyzed} 章` : ''}${batch.failed ? `，失败 ${batch.failed} 章` : ''}</b>
+          <div class="tiny muted">已刷新章节分析状态；按你的设置<strong>不会自动总评</strong>。可以在「章节分析」查看详情，或立即把已完成章节汇总成口味报告。</div></div>
+          <div class="row wrap gap-6">
+            <button type="button" class="btn ghost sm" data-book-action="tab" data-tab="chapters">${icon('list')} 去章节分析</button>
+            ${anyDone ? `<button type="button" class="btn primary sm" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} 立即总评</button>` : ''}
+          </div>
+        </div>
+      </section>`;
+    } else if (batch && batch.status === 'cancelled') {
+      batchHtml = `<section class="kw-callout kw-batch-cancelled" role="status"><b>${icon('info')} 已取消批量分析</b><div class="tiny muted">已完成的章节检查点已保留；可重新勾选未完成章节，或到「章节分析」点「继续分析」。</div></section>`;
+    } else if (batch && batch.status === 'failed') {
+      batchHtml = `<section class="kw-callout kw-batch-failed" role="alert"><b>${icon('info')} 批量分析失败</b><div class="tiny muted">${esc(batch.error?.message || errorText({ code: batch.error?.code, message: batch.error?.message }))}</div></section>`;
+    }
+
+    const queryCard = `<section class="card kw-query-card" aria-label="关键词找情节">
+      <div class="row between wrap gap-8 kw-query-head">
+        <div class="grow"><h2 class="section-title">${icon('search')} 关键词找情节</h2><div class="tiny muted">在全书正文里做本地确定性字面匹配（中文不分词子串、英文词边界、重叠不重复、标题命中加权、权重 1–3）。<b>不调用 AI、不上传任何内容</b>；相关度 0–100 是相对最高章的分数，<b>不是概率</b>。</div></div>
+        <span class="tag ok">${icon('check')} 纯本地 · 无需模型</span>
+      </div>
+      <div class="kw-chips" aria-label="已有关键词">${chipsHtml}</div>
+      <div class="kw-input-row">
+        <input class="input kw-input" type="text" data-kw-input maxlength="120" value="${esc(k.input)}" placeholder="输入关键词（如：修罗场、打脸；多个词用逗号分隔）按回车添加" aria-label="添加关键词">
+        <button type="button" class="btn secondary" data-book-action="kw-add">${icon('plus')} 添加</button>
+        <button type="button" class="btn ghost ${k.aiOpen ? 'is-on' : ''}" data-book-action="kw-toggle-ai" aria-expanded="${k.aiOpen}">${icon('sparkles')} AI 帮我生成关键词</button>
+      </div>
+      <div class="tiny muted kw-input-hint">权重 1–3：数值越高，该词在打分里越重要；同一个词自动去重并取最大权重。关键词匹配只看字面，不会自动找同义词。</div>
+      ${aiPanelHtml}${advPanelHtml}
+      <div class="kw-query-actions">
+        <button type="button" class="btn primary" data-book-action="kw-search" ${k.searchBusy ? 'disabled' : ''}>${k.searchBusy ? '<span class="spinner sm"></span> 正在扫描全书…' : `${icon('search')} 开始检索`}</button>
+        <button type="button" class="btn ghost sm" data-book-action="kw-toggle-adv" aria-expanded="${k.advancedOpen}">${icon('sliders')} 高级选项${advSet ? ' · 已设置' : ''}${k.advancedOpen ? '（收起）' : '（排除词 / 至少命中 / Top N）'}</button>
+        ${terms.length ? `<button type="button" class="btn ghost sm" data-book-action="kw-clear-terms" ${k.searchBusy ? 'disabled' : ''}>${icon('trash')} 清空关键词</button>` : ''}
+        <span class="tiny muted kw-count-note">已添加 ${totalTerms} / 30 个关键词</span>
+      </div>
+      ${k.searchError ? `<div class="import-error kw-search-error" role="alert">${icon('info')}<div><b>检索失败</b><div>${esc(k.searchError)}</div></div></div>` : ''}
+    </section>
+    ${batchHtml}
+    ${k.notice ? `<div class="callout kw-notice u-mb12"><span>${icon('info')}</span><div>${esc(k.notice)}</div></div>` : ''}`;
+
+    const introCard = !res ? `<section class="card kw-intro-card">
+      ${noChapters ? emptyState('book-open', '这本书还没有可检索的章节', '导入包含正文的 TXT / EPUB 后，再来用关键词找情节。')
+        : terms.length === 0 ? emptyState('search', '输入关键词，找出最相关的情节章节', '例如输入「修罗场」「打脸」「退信」，或点「AI 帮我生成关键词」描述你想看的情节。检索是本地确定性匹配，不消耗模型额度。')
+          : emptyState('search', '关键词已就绪', `已添加 ${totalTerms} 个关键词。点上方「开始检索」，全书按相关度排序后会列出命中次数、密度、覆盖度与原文高亮片段，勾选章节即可加入分析。`, `<button type="button" class="btn primary sm" data-book-action="kw-search" ${k.searchBusy ? 'disabled' : ''}>${icon('search')} 开始检索</button>`)}
+    </section>` : '';
+
+    if (!res) return `<div class="kw-wrap"><div id="keywordRankingMount" data-keyword-mount></div>${queryCard}${introCard}</div>`;
+
+    const results = res.results || [];
+    const shown = Math.min(results.length, Math.max(0, Number(k.visibleCount) || 50));
+    const visible = results.slice(0, shown);
+    const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+    const listRows = visible.map((r) => {
+      const statusInfo = kwStatusOf(r.chapterIndex);
+      const st = statusInfo.status;
+      const meta = STATUS_META[st] || ['未分析', ''];
+      const stText = st === 'done' && statusInfo.degraded ? '已分析 · 降级' : meta[0];
+      const stClass = st === 'done' && statusInfo.degraded ? 'warn' : meta[1];
+      const checked = k.selected.has(r.chapterIndex);
+      const hitTags = Object.entries(r.hitsByKeyword || {}).filter(([, n]) => Number(n) > 0).map(([term, n]) => `<span class="tag">${esc(term)} <b>×${Number(n)}</b></span>`).join('');
+      const titleTags = (r.titleHits || []).map((term) => `<span class="tag accent" title="标题命中">标题 · ${esc(term)}</span>`).join('');
+      const snippets = Array.isArray(r.snippets) ? r.snippets : [];
+      const singleAnalyze = st === 'done' ? '重新分析' : (st === 'failed' ? '重试' : '单独分析');
+      return `<article class="kw-row ${checked ? 'checked' : ''}" data-kw-row="${r.chapterIndex}" data-kw-index="${r.chapterIndex}" aria-label="第 ${r.chapterIndex + 1} 章检索结果">
+        <div class="kw-row-check">
+          <input type="checkbox" data-kw-select="${r.chapterIndex}" ${checked ? 'checked' : ''} aria-label="选择第 ${r.chapterIndex + 1} 章：${esc(r.chapterTitle || '')}">
+        </div>
+        <div class="kw-row-main">
+          <div class="kw-row-top">
+            <span class="kw-row-no">${String(r.chapterIndex + 1).padStart(2, '0')}</span>
+            <span class="kw-row-title" title="${esc(r.chapterTitle || '')}">${esc(r.chapterTitle || `第 ${r.chapterIndex + 1} 章`)}</span>
+            <span class="tag ${stClass} kw-row-status" data-kw-status="${esc(st)}">${esc(stText)}</span>
+            <span class="kw-score-wrap" aria-label="相关度 ${r.score} 分（满分 100，相对最高章）"><span class="kw-score-num"><b>${Number(r.score) || 0}</b><span class="tiny muted"> /100</span></span><span class="kw-score-track" aria-hidden="true"><i data-bar-pct="${kwScorePct(r.score)}"></i></span></span>
+          </div>
+          <div class="kw-row-metrics">
+            <span class="tag">命中 ${Number(r.hitTotal) || 0} 次</span>
+            <span class="tiny muted">密度 ${Number(r.densityPerK) || 0} 次/千字</span>
+            <span class="tiny muted">正文覆盖 ${Math.round((Number(r.coverage) || 0) * 100)}%</span>
+            <span class="tiny muted">命中不同词 ${Number(r.matchedDistinct) || 0}/${res.keywords?.length || 0}</span>
+            ${hitTags}${titleTags}
+          </div>
+          ${snippets.length ? `<ul class="kw-snippets">${snippets.map((s) => `<li class="kw-snippet">${kwSnippetHtml(s)}</li>`).join('')}</ul>` : `<div class="tiny muted kw-no-snippet">${Number(r.hitTotal) === 0 && (r.titleHits || []).length ? '仅标题命中，正文没有出现该关键词。' : '没有可展示的命中片段。'}</div>`}
+          <div class="kw-row-foot">
+            <button type="button" class="btn ghost sm" data-book-action="kw-analyze-one" data-index="${r.chapterIndex}" ${running || st === 'skipped' ? 'disabled' : ''}>${icon(st === 'done' ? 'refresh' : 'zap')} ${singleAnalyze}${st === 'done' ? '（不自动总评）' : ''}</button>
+            <span class="tiny muted">${st === 'skipped' ? '空章不能分析' : '单章分析不会自动重算总评'}</span>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+
+    const warningsHtml = warnings.length ? `<div class="kw-warnings" aria-label="检索提示">${warnings.map((w) => `<div class="kw-warn kw-warn-${esc(w.code || 'info')}">${icon('info')}<span>${esc(w.message || '')}</span></div>`).join('')}</div>` : '';
+    const statusErrHtml = k.statusesError ? `<div class="callout warn u-mb8"><span>${icon('info')}</span><div class="tiny">章节分析状态读取失败：${esc(k.statusesError)}（不影响勾选与分析）</div></div>` : '';
+    const shownNote = res.matchedChapters > results.length
+      ? `共命中 ${res.matchedChapters} 章；按 Top N 只返回前 ${results.length} 章（可到「高级选项」调大 Top N）`
+      : `共命中 ${res.matchedChapters} / ${res.totalChapters} 章 · 当前显示 ${shown} 章`;
+    const moreBtn = results.length > 50
+      ? (shown < results.length
+        ? `<button type="button" class="btn secondary sm kw-expand" data-book-action="kw-expand-results">${icon('chevron-down')} 展开全部（还有 ${results.length - shown} 章）</button>`
+        : `<button type="button" class="btn ghost sm kw-expand" data-book-action="kw-expand-results">${icon('chevron-up')} 收起，只看前 50 章</button>`)
+      : '';
+    const listHtml = results.length === 0
+      ? emptyState('search', '没有章节命中', '关键词是字面匹配，不会自动找同义词。可以换更具体的词、降低「至少命中 N 个关键词」阈值，或去掉排除词后再试。')
+      : `<div class="kw-list" aria-label="关键词检索结果列表">${listRows}</div>${moreBtn ? `<div class="kw-more">${moreBtn}</div>` : ''}`;
+
+    return `<div class="kw-wrap"><div id="keywordRankingMount" data-keyword-mount></div>
+      ${queryCard}
+      <section class="card kw-result-card" aria-label="关键词检索结果">
+        <div class="section-head kw-result-head"><h2 class="section-title">${icon('list')} 检索结果</h2><span class="section-sub">${icon('clock')} 本地扫描 ${Number(res.elapsedMs) || 0} ms · 未调用任何模型 · 相关度为相对分，不是概率</span></div>
+        <div class="kw-summary">
+          <span class="tag accent">${Number(res.matchedChapters) || 0} 章命中</span>
+          <span class="tag">${esc(shownNote)}</span>
+          <span class="tag warn">相对分非概率</span>
+          ${res.excludedByTerms ? `<span class="tag">排除词过滤 ${res.excludedByTerms} 章</span>` : ''}
+          ${res.belowMinDistinct ? `<span class="tag">未达最少命中 ${res.belowMinDistinct} 章</span>` : ''}
+        </div>
+        ${warningsHtml}${statusErrHtml}
+        ${res.results.length ? kwAnalyzeBarHtml(res, running) : ''}
+        ${listHtml}
+        ${res.results.length ? `<div class="kw-foot-bar">${kwAnalyzeBarHtml(res, running)}<div class="tiny muted kw-evidence-note">证据优先：每条结果都列出命中次数、密度、命中词分布与原文片段；分数只用于相对排序。</div></div>` : ''}
+      </section>
+    </div>`;
+  };
 
   // ------------------------------------------------------------------ 头部 / 运行面板 / 侧栏
   const mainButtonInfo = () => {
@@ -562,7 +840,7 @@ export async function renderBook(container, ctx) {
       <nav class="book-tabs" role="tablist" aria-label="单书页面">
         <button type="button" role="tab" class="book-tab ${tab === 'report' ? 'active' : ''}" aria-selected="${tab === 'report'}" data-book-action="tab" data-book-tab="report" data-tab="report">${icon('sparkles')} 口味报告${p ? `<span class="tab-count">${p.stats?.mode === 'chapter' || p.mode === 'chapter' ? `${p.stats?.basedOnChapters ?? 0}/${p.stats?.totalChapters ?? prog.total}` : (p.stats?.blocks ?? '')}` : ''}${p && stale ? '<span class="tab-dot" title="总评有更新"></span>' : ''}</button>
         <button type="button" role="tab" class="book-tab ${tab === 'chapters' ? 'active' : ''}" aria-selected="${tab === 'chapters'}" data-book-action="tab" data-book-tab="chapters" data-tab="chapters">${icon('list')} 章节分析<span class="tab-count">${prog.done}/${prog.need || prog.total}</span></button>
-        <button type="button" role="tab" class="book-tab ${tab === 'keywords' ? 'active' : ''}" aria-selected="${tab === 'keywords'}" data-book-action="tab" data-book-tab="keywords" data-tab="keywords">${icon('search')} 关键词找情节<span class="tab-badge-soon">下一阶段</span></button>
+        <button type="button" role="tab" class="book-tab ${tab === 'keywords' ? 'active' : ''}" aria-selected="${tab === 'keywords'}" data-book-action="tab" data-book-tab="keywords" data-tab="keywords">${icon('search')} 关键词找情节<span class="tab-count">${state.keyword.result ? `${state.keyword.result.matchedChapters}` : '新'}</span></button>
       </nav>
       ${tab === 'chapters' ? `<div class="book-tab-panel" role="tabpanel" aria-label="章节分析">${chaptersTabHtml()}</div>`
         : tab === 'keywords' ? `<div class="book-tab-panel" role="tabpanel" aria-label="关键词找情节">${keywordsTabHtml()}</div>`
@@ -670,14 +948,176 @@ export async function renderBook(container, ctx) {
     } catch { /* 忽略轮询错误；任务结束后会完整刷新 */ }
   };
 
+  // ------------------------------------------------------------------ 关键词找情节：操作
+  const kwAddFromInput = () => {
+    const k = kw();
+    const r = addKeywordParts(k.input, { weight: 1 });
+    k.input = '';
+    if (r.added > 0) {
+      kwInvalidateResult();
+      toast(`已添加 ${r.added} 个关键词${r.duplicate ? `（${r.duplicate} 个重复已忽略）` : ''}`, 'success');
+    } else if (r.duplicate > 0) {
+      toast('关键词已在列表中（同一个词会去重，权重取最大）', 'info');
+    } else if (r.full > 0) {
+      toast('最多添加 30 个关键词，请先移除一些', 'warn');
+    } else if (r.invalid > 0) {
+      toast('单个关键词不能超过 40 字', 'warn');
+    } else {
+      toast('请输入至少一个关键词', 'info');
+    }
+    paint();
+  };
+
+  const kwRunSuggest = async () => {
+    const k = kw();
+    if (k.aiBusy) return;
+    const intent = k.intent.trim();
+    if (!intent) { k.aiError = '请先填写想看的情节 / 场景 / 情绪（例如：当众对峙、空气都僵住的修罗场）。'; paint(); return; }
+    k.aiBusy = true; k.aiError = ''; k.aiNotice = '';
+    paint();
+    try {
+      const data = await api.post(`/books/${encodeURIComponent(id)}/keywords/suggest`, { intent });
+      if (!ctx.isActive()) return;
+      k.aiCandidates = (data.keywords || []).map((x) => ({ term: x.term || '', weight: Math.max(1, Math.min(3, Number(x.weight) || 1)), reason: x.reason || '', checked: true }));
+      k.aiNotice = (data.warnings || []).map((w) => w.message).join(' ');
+      if (k.aiCandidates.length === 0) k.aiError = '模型没有返回可用候选词；可以直接手填关键词，或重试。';
+    } catch (err) {
+      if (ctx.isActive()) {
+        let msg = errorText(err);
+        if (isModelConfigError({ code: err?.code }) || err?.code === 'MODEL_AUTH_FAILED') msg += '（可到「设置 → 模型与思考」配置；也可以直接手动添加关键词——本地检索不依赖模型）';
+        k.aiError = msg;
+      }
+    }
+    k.aiBusy = false;
+    if (ctx.isActive()) paint();
+  };
+
+  const kwAddAiCandidates = () => {
+    const k = kw();
+    const picked = k.aiCandidates.filter((c) => c.checked);
+    if (picked.length === 0) { toast('请先勾选至少一个候选词', 'warn'); return; }
+    let added = 0; let duplicate = 0; let invalid = 0; let full = 0;
+    for (const c of picked) {
+      const term = String(c.term || '').trim();
+      if (!term || term.length > 40) { invalid++; continue; }
+      if (k.terms.some((t) => kwNorm(t.term) === kwNorm(term))) { duplicate++; continue; }
+      if (k.terms.length >= 30) { full++; continue; }
+      k.terms.push({ term, weight: Math.max(1, Math.min(3, Number(c.weight) || 1)) });
+      added++;
+    }
+    if (added > 0) {
+      // 不覆盖用户已有关键词：只做合并追加；加入后清空候选并收起 AI 面板
+      kwInvalidateResult();
+      k.aiCandidates = []; k.aiOpen = false; k.aiNotice = ''; k.aiError = '';
+      toast(`已加入 ${added} 个关键词${duplicate ? `（${duplicate} 个已存在，未覆盖）` : ''}${invalid ? `（${invalid} 个无效已跳过）` : ''}${full ? `（超过 30 个上限的 ${full} 个未加入）` : ''}`, 'success');
+    } else {
+      k.aiError = `${full ? '关键词已达 30 个上限；' : ''}${invalid ? '候选词为空或超过 40 字；' : ''}${duplicate ? '选中的候选词都已在关键词中（未重复添加，也没有覆盖你原来的权重）。' : ''}`.replace(/；$/, '');
+      toast('候选词没有加入：请检查重复、空词或上限', 'info');
+    }
+    paint();
+  };
+
+  const kwRunSearch = async () => {
+    const k = kw();
+    if (k.searchBusy) return;
+    if (k.input.trim()) {
+      const r = addKeywordParts(k.input, { weight: 1 });
+      k.input = '';
+      if (r.invalid > 0 || r.full > 0) k.searchError = `${r.invalid ? `${r.invalid} 个关键词超过 40 字未添加；` : ''}${r.full ? '关键词已达 30 个上限；' : ''}`;
+    }
+    if (k.terms.length === 0) {
+      k.searchError = '请先添加至少一个关键词（输入后按回车或点「添加」）。';
+      paint(); toast('请先添加至少一个关键词', 'warn'); return;
+    }
+    const excludeTerms = kwSplitTerms(k.excludeInput);
+    if (excludeTerms.length > 20) { k.searchError = '排除词最多 20 个，请精简后再检索。'; paint(); toast(k.searchError, 'warn'); return; }
+    const invalidEx = excludeTerms.find((x) => x.length > 40);
+    if (invalidEx) { k.searchError = '单个排除词不能超过 40 字。'; paint(); toast(k.searchError, 'warn'); return; }
+    const totalTerms = k.terms.length;
+    let minDistinct = Math.floor(Number(k.minDistinct) || 1);
+    if (!Number.isFinite(minDistinct) || minDistinct < 1) minDistinct = 1;
+    if (minDistinct > totalTerms) minDistinct = totalTerms;
+    k.minDistinct = minDistinct;
+    k.searchBusy = true; k.searchError = ''; k.notice = '';
+    paint();
+    try {
+      const body = {
+        keywords: k.terms.map((t) => ({ term: t.term, weight: t.weight })),
+        excludeTerms, minDistinct, limit: Math.max(1, Math.min(1000, Number(k.limit) || 100)),
+      };
+      if (k.caseSensitive) body.caseSensitive = true;
+      const data = await api.post(`/books/${encodeURIComponent(id)}/keywords/search`, body);
+      if (!ctx.isActive()) return;
+      k.result = data;
+      k.visibleCount = Math.min(50, (data.results || []).length);
+      k.selected = new Set(); k.batch = null; k.notice = '';
+      k.searchBusy = false;
+      paint();
+      await refreshKeywordStatuses();
+      if (ctx.isActive()) paint();
+      toast(`检索完成：共 ${Number(data.matchedChapters) || 0} 章命中（本地确定性计算，未调用 AI）`, Number(data.matchedChapters) ? 'success' : 'info');
+    } catch (err) {
+      if (ctx.isActive()) { k.searchError = errorText(err); paint(); toast(k.searchError, 'error'); }
+    } finally {
+      k.searchBusy = false;
+    }
+  };
+
+  const kwAnalyzeSelected = async () => {
+    const k = kw();
+    if (isRunning()) { toast('当前有分析任务进行中，请等待完成或先取消', 'info'); return; }
+    if (!k.result) return;
+    const selected = [...k.selected].sort((a, b) => a - b);
+    if (selected.length === 0) { k.notice = '请先勾选要分析的章节（行首复选框，或点「全选结果」）。'; paint(); toast('请先勾选要分析的章节', 'warn'); return; }
+    const targets = kwTargets();
+    const skipped = selected.length - targets.length;
+    if (targets.length === 0) {
+      k.notice = k.skipAnalyzed
+        ? '所选章节都已分析（或为空章），没有需要分析的章节。如果要重新分析，请取消勾选「跳过已分析章节」。'
+        : '所选章节没有可分析的正文内容。';
+      paint(); toast(k.notice, 'info'); return;
+    }
+    k.notice = ''; k.searchError = '';
+    const override = buildAnalysisOverride();
+    const payload = { indexes: targets, ...(override?.map ? { override: { map: override.map } } : {}) };
+    try {
+      const data = await api.post(`/books/${encodeURIComponent(id)}/chapters/analyze`, payload);
+      const taskId = data.taskId || data.task?.id;
+      k.batch = { taskId, indexes: targets, status: 'running', analyzed: null, failed: null, incomplete: false, error: null, skipped };
+      if (override?.map) state.analysisOverride.map = { channelId: null, model: null, thinking: 'auto' };
+      state.startError = ''; state.lastOutcome = null;
+      attachTask(data.task || { id: taskId, status: data.status || 'queued', progress: 1, stage: 'queued', message: '任务已创建' });
+      toast(`已开始分析所选 ${targets.length} 章${skipped ? `（已跳过 ${skipped} 章已分析/空章）` : ''}；不会自动总评`, 'info');
+    } catch (err) {
+      if (err?.code === 'ANALYSIS_IN_PROGRESS') { toast('这本书已经在分析中，正在接管进度…', 'info'); await reloadData(false); return; }
+      k.notice = `批量分析未能开始：${errorText(err)}`;
+      paint(); toast(k.notice, 'error');
+    }
+  };
+
   // ------------------------------------------------------------------ 任务
   const handleTaskDone = async (t) => {
     if (!ctx.isActive()) return;
+    const kwState = kw();
+    const doneTaskId = t.id || t.taskId || state.task?.id || null;
+    const kwBatch = kwState.batch && doneTaskId && kwState.batch.taskId === doneTaskId ? kwState.batch : null;
     state.cancelling = false;
     state.lastOutcome = { status: t.status, error: t.error || null };
     const res = t.result || null;
+    if (kwBatch) {
+      kwBatch.status = t.status === 'completed' ? 'done' : (t.status === 'cancelled' ? 'cancelled' : 'failed');
+      kwBatch.analyzed = res?.analyzed ?? null;
+      kwBatch.failed = res?.failedThisRun ?? null;
+      kwBatch.incomplete = Boolean(res?.incomplete);
+      kwBatch.error = t.error || null;
+      kwState.batch = kwBatch;
+      kwState.notice = '';
+    }
     if (t.status === 'completed') {
-      if (res?.profile) toast(res.mode === 'chapter' ? `总评完成（基于 ${res.basedOnChapters ?? '—'} 章），口味报告已更新` : '分析完成，口味报告已更新', 'success');
+      if (kwBatch) {
+        const okN = res?.analyzed ?? 0; const failN = res?.failedThisRun ?? 0;
+        toast(`所选章节分析完成：成功 ${okN} 章${failN ? `，失败 ${failN} 章` : ''}；未自动总评，可点「立即总评」`, okN > 0 ? 'success' : 'info');
+      } else if (res?.profile) toast(res.mode === 'chapter' ? `总评完成（基于 ${res.basedOnChapters ?? '—'} 章），口味报告已更新` : '分析完成，口味报告已更新', 'success');
       else if (res && res.mode === 'chapter') toast(res.incomplete ? `本次完成 ${res.analyzed ?? 0} 章；还有未完成章节，可继续分析或先「立即总评」` : `逐章分析完成`, res.incomplete ? 'info' : 'success');
       else toast('任务已完成', 'success');
     } else if (t.status === 'cancelled') toast('已取消分析（已完成的章节检查点会保留）', 'info');
@@ -686,6 +1126,7 @@ export async function renderBook(container, ctx) {
     state.details = {};
     await reloadData(false);
     state.task = { ...t, id: t.id || t.taskId || state.task?.id };
+    if (kwState.result) await refreshKeywordStatuses();
     paint();
   };
 
@@ -731,6 +1172,7 @@ export async function renderBook(container, ctx) {
     }
     const override = buildAnalysisOverride();
     if (override) payload.override = override;
+    kw().batch = null;
     try {
       const data = await api.post(`/books/${encodeURIComponent(id)}/analyze`, payload);
       state.analysisOverride = { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } };
@@ -750,6 +1192,7 @@ export async function renderBook(container, ctx) {
     if (isRunning()) return;
     state.startError = ''; state.lastOutcome = null;
     const override = buildAnalysisOverride();
+    kw().batch = null;
     try {
       const data = await api.post(`/books/${encodeURIComponent(id)}/summarize`, override?.reduce ? { override: { reduce: override.reduce } } : {});
       attachTask(data.task || { id: data.taskId, status: data.status, progress: 1, stage: 'queued', message: '任务已创建' });
@@ -1050,12 +1493,30 @@ export async function renderBook(container, ctx) {
   };
 
   // ------------------------------------------------------------------ 事件
+  const kwInvalidateResult = () => {
+    const k = kw();
+    k.result = null; k.selected = new Set(); k.visibleCount = 50; k.notice = ''; k.searchError = '';
+  };
   const onClick = async (ev) => {
     const copyBtn = ev.target.closest('[data-copy]');
     if (copyBtn) { copyWithToast(copyBtn.dataset.copy, '例句已复制'); return; }
     const btn = ev.target.closest('[data-book-action]');
     if (!btn || btn.disabled) return;
     const action = btn.dataset.bookAction;
+    if (action === 'kw-add') { kwAddFromInput(); return; }
+    if (action === 'kw-remove-term') { const k = kw(); const idx = Number(btn.dataset.idx); if (Number.isInteger(idx) && idx >= 0 && idx < k.terms.length) { k.terms.splice(idx, 1); kwInvalidateResult(); paint(); } return; }
+    if (action === 'kw-clear-terms') { const k = kw(); k.terms = []; k.input = ''; k.aiCandidates = []; k.aiError = ''; kwInvalidateResult(); paint(); toast('已清空关键词', 'info'); return; }
+    if (action === 'kw-toggle-ai') { const k = kw(); k.aiOpen = !k.aiOpen; k.aiError = ''; paint(); return; }
+    if (action === 'kw-suggest') { await kwRunSuggest(); return; }
+    if (action === 'kw-ai-toggle-all') { const k = kw(); const all = k.aiCandidates.length > 0 && k.aiCandidates.every((c) => c.checked); for (const c of k.aiCandidates) c.checked = !all; paint(); return; }
+    if (action === 'kw-ai-add') { kwAddAiCandidates(); return; }
+    if (action === 'kw-toggle-adv') { state.keyword.advancedOpen = !state.keyword.advancedOpen; paint(); return; }
+    if (action === 'kw-search') { await kwRunSearch(); return; }
+    if (action === 'kw-select-all') { const k = kw(); if (!k.result) return; k.selected = new Set((k.result.results || []).map((r) => r.chapterIndex)); k.notice = ''; paint(); return; }
+    if (action === 'kw-clear-selection') { state.keyword.selected = new Set(); state.keyword.notice = ''; paint(); return; }
+    if (action === 'kw-expand-results') { const k = kw(); const n = (k.result?.results || []).length; k.visibleCount = (Number(k.visibleCount) || 50) < n ? n : 50; paint(); return; }
+    if (action === 'kw-analyze-selected') { await kwAnalyzeSelected(); return; }
+    if (action === 'kw-analyze-one') { const idx = Number(btn.dataset.index); const k = kw(); k.batch = null; k.notice = ''; await analyzeOne(idx); return; }
     if (action === 'retry') await reloadData(true);
     else if (action === 'analyze') await startAnalysis();
     else if (action === 'summarize') await startSummarize();
@@ -1088,6 +1549,17 @@ export async function renderBook(container, ctx) {
       searchTimer = setTimeout(async () => { if (!ctx.isActive()) return; state.expanded = new Set(); state.details = {}; await loadChapterList(); const inp = container.querySelector('[data-chapter-search]'); if (inp) { inp.focus(); const v = inp.value; inp.value = ''; inp.value = v; } }, 280);
       return;
     }
+    if (ev.target.closest('[data-kw-input]')) { state.keyword.input = ev.target.value || ''; return; }
+    if (ev.target.closest('[data-kw-intent]')) { state.keyword.intent = ev.target.value || ''; return; }
+    if (ev.target.closest('[data-kw-exclude]')) { state.keyword.excludeInput = ev.target.value || ''; return; }
+    if (ev.target.closest('[data-kw-min-distinct]')) { state.keyword.minDistinct = Math.max(1, Number(ev.target.value) || 1); return; }
+    const candTerm = ev.target.closest('[data-kw-cand-term]');
+    if (candTerm) {
+      const i = Number(candTerm.dataset.kwCandTerm);
+      const c = state.keyword.aiCandidates[i];
+      if (c) c.term = candTerm.value || '';
+      return;
+    }
     const r = ev.target.closest('[data-an-think]');
     if (!r) return;
     const part = r.dataset.anThink === 'reduce' ? 'reduce' : 'map';
@@ -1101,6 +1573,29 @@ export async function renderBook(container, ctx) {
     }
   };
   const onBookChange = (ev) => {
+    const k = kw();
+    const kwWeight = ev.target.closest('[data-kw-weight]');
+    if (kwWeight) {
+      const idx = Number(kwWeight.dataset.kwWeight); const w = Math.max(1, Math.min(3, Number(kwWeight.value) || 1));
+      if (k.terms[idx]) { k.terms[idx].weight = w; kwInvalidateResult(); paint(); }
+      return;
+    }
+    const candCheck = ev.target.closest('[data-kw-cand-check]');
+    if (candCheck) { const c = k.aiCandidates[Number(candCheck.dataset.kwCandCheck)]; if (c) { c.checked = Boolean(candCheck.checked); paint(); } return; }
+    const candWeight = ev.target.closest('[data-kw-cand-weight]');
+    if (candWeight) { const c = k.aiCandidates[Number(candWeight.dataset.kwCandWeight)]; if (c) { c.weight = Math.max(1, Math.min(3, Number(candWeight.value) || 1)); paint(); } return; }
+    const kwSel = ev.target.closest('[data-kw-select]');
+    if (kwSel) {
+      const idx = Number(kwSel.dataset.kwSelect);
+      if (kwSel.checked) k.selected.add(idx); else k.selected.delete(idx);
+      k.notice = ''; paint(); return;
+    }
+    const kwSkip = ev.target.closest('[data-kw-skip-analyzed]');
+    if (kwSkip) { k.skipAnalyzed = Boolean(kwSkip.checked); if (k.skipAnalyzed) { for (const idx of [...k.selected]) { const st = kwStatusOf(idx).status; if (st === 'done' || st === 'skipped') k.selected.delete(idx); } } k.notice = ''; paint(); return; }
+    const kwLimit = ev.target.closest('[data-kw-limit]');
+    if (kwLimit) { k.limit = Math.max(1, Math.min(1000, Number(kwLimit.value) || 100)); kwInvalidateResult(); paint(); return; }
+    const kwCase = ev.target.closest('[data-kw-case]');
+    if (kwCase) { k.caseSensitive = Boolean(kwCase.checked); kwInvalidateResult(); paint(); return; }
     if (ev.target.closest('[data-book-mode]')) {
       state.mode = ev.target.value === 'whole' ? 'whole' : 'chapter'; state.modeTouched = true; paint(); return;
     }
@@ -1113,7 +1608,10 @@ export async function renderBook(container, ctx) {
     paint();
   };
   const onBookKeydown = (ev) => {
-    if (ev.key === 'Enter' && ev.target.closest('[data-chapter-search]')) { ev.preventDefault(); clearTimeout(searchTimer); state.chapterList.q = ev.target.value || ''; state.expanded = new Set(); state.details = {}; loadChapterList(); }
+    if (ev.key === 'Enter' && ev.target.closest('[data-chapter-search]')) { ev.preventDefault(); clearTimeout(searchTimer); state.chapterList.q = ev.target.value || ''; state.expanded = new Set(); state.details = {}; loadChapterList(); return; }
+    if (ev.key === 'Enter' && ev.target.closest('[data-kw-input]')) { ev.preventDefault(); state.keyword.input = ev.target.value || ''; kwAddFromInput(); return; }
+    if (ev.key === 'Enter' && ev.target.closest('[data-kw-intent]')) { ev.preventDefault(); state.keyword.intent = ev.target.value || ''; kwRunSuggest(); return; }
+    if (ev.key === 'Escape' && (ev.target.closest('[data-kw-input]') || ev.target.closest('[data-kw-intent]'))) { ev.target.blur(); }
   };
   container.addEventListener('click', onClick);
   container.addEventListener('input', onBookInput);

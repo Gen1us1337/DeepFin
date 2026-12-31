@@ -5,6 +5,8 @@ import { PLUGIN_REQUIRED_FORMATS } from '../books/formatRegistry.js';
 import { summarizeProfile, chapterProgress } from '../taste/analyzer.js';
 import { saveManualBookProfile } from '../taste/profileEditor.js';
 import { scanClicheWords, DEFAULT_CLICHE_WORDS } from '../taste/clicheWords.js';
+import { searchBookKeywords } from '../taste/keywordRanking.js';
+import { suggestKeywords } from '../taste/keywordSuggest.js';
 import { extractPlainText } from '../creation/contentMarkdown.js';
 import { registerProjectRoutes } from './routes.projects.js';
 import { registerCreationRoutes } from './routes.creation.js';
@@ -401,6 +403,20 @@ function registerBookRoutes(router, services) {
       updateGlobal: body.updateGlobal, override: reduceOverrideFromBody(body.override), supplement: body.supplement,
     });
     sendOk(res, { taskId: task.id, status: task.status, task }, 202);
+  });
+
+  // 关键词找情节：确定性本地检索（不调用任何模型/网络）
+  router.post('/api/v1/books/:id/keywords/search', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const data = await searchBookKeywords({ bookStore: services.bookStore, bookId: params.id, body });
+    sendOk(res, data);
+  });
+
+  // AI 关键词建议（可选辅助；任务 keywords.suggest；不落盘、不改书）
+  router.post('/api/v1/books/:id/keywords/suggest', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    const data = await suggestKeywords({ llm: services.llm, bookStore: services.bookStore, bookId: params.id, body });
+    sendOk(res, data);
   });
 
   // 单章套路词扫描（按当前 settings.analysis.clicheWords；确定性）

@@ -1488,7 +1488,7 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 | `analysis.concurrency` | `3` | 整数 1–4 | 逐章分析并发 worker 数（同时进行的批次/章节调用数） |
 | `analysis.styleMetrics` | `true` | 布尔 | S1 文笔硬指标（纯本地；关闭时不计算、不写 `styleMetrics.json`、报告不展示「文笔指纹」） |
 | `analysis.styleFit` | `false` | 布尔 | S5 文风贴合度自评：开启后每次章节生成/改写自动评估（`style.fit` 任务） |
-| `analysis.clicheWords` | 内置 96 词 | 字符串数组（≤300 条、每条 ≤30 字、去空白去重；空数组合法但建议用默认词表） | S4 AI 腔/套路词表 |
+| `analysis.clicheWords` | 内置 99 词 | 字符串数组（≤300 条、每条 ≤30 字、去空白去重；空数组合法但建议用默认词表） | S4 AI 腔/套路词表 |
 
 - 嵌套的 `shortMerge` 支持部分更新：`PUT {analysis:{shortMerge:{enabled:false}}}` 只改 enabled，保留已保存的 threshold / maxBatchChars。
 - 另有 `GET /api/v1/taste/cliche-words/default` → `{clicheWords:[…], count}`（内置默认词表，用于「恢复默认词表」）。
@@ -1566,3 +1566,123 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 
 - 每次任务运行（逐章全量 / 单章批量 / 立即总评 / 整本）都会在任务 `result.usage` 与 `meta.analysis.lastRun.usage` 记录：`{calls, promptTokens, completionTokens, retries, embeddingCalls, embeddingTokens}`，以及 `durationMs`；`retries` 为分析级重试次数（不含 LLMAdapter 内部瞬时重试）。`embeddingCalls` 为 Embedding 批次数；`embeddingTokens` 来自 Embedding 响应 usage（可能为 0）。
 - 书页头部显示「上次运行：… · N 次调用 · 输入 X / 输出 Y tokens · 用时 Z 秒」。
+
+---
+
+## 18. v0.2.0 阶段 3：关键词找情节（确定性本地检索）+ AI 关键词建议
+
+关键词找情节由两部分组成：**检索本身 100% 本地确定性算法，不调用任何模型/网络**；**AI 关键词建议**是可选辅助（任务 `keywords.suggest`，走阶段 1 的通道/模型/思考强度分配）。检索对任意已导入书可用（包括尚未分析、未配置模型的书）。算法来源与依据见 `research/notes/05-关键词检索与章节相关度排序.md`；实现见 `src/taste/keywordRanking.js`。
+
+### 18.1 `POST /api/v1/books/:id/keywords/search` — 本地关键词检索
+
+请求体（`application/json`，≤64KB；只允许以下字段，未知字段 400）：
+
+| 字段 | 类型 | 默认 | 说明 / 校验 |
+|---|---|---|---|
+| `keywords` | `Array<{term:string, weight?:1\|2\|3} \| string>` | 与 `terms` 二选一 | 关键词数组；1–30 项；`term` 去首尾空白、非空、≤40 字；`weight` 必须是 1–3 的**整数**，缺省 1；归一化后同词去重取最大权重 |
+| `terms` | `string[]` | 与 `keywords` 二选一 | 简写（等价 `keywords: terms.map(t => ({term:t, weight:1}))`）；不能与 `keywords` 同时提供 |
+| `excludeTerms` | `Array<string \| {term:string}>` | `[]` | 排除词；≤20 个、单个 ≤40 字；归一化去重。**语义：只作过滤——正文或标题命中任一排除词的章节不进入结果，不参与打分、不改变其它章分数** |
+| `minDistinct` | 整数 | `1` | 至少命中 N 个不同关键词（按 `matchedDistinct`：正文或标题命中的不同关键词数；0–去重后关键词数） |
+| `caseSensitive` | 布尔 | `false` | `false`：全角→半角并转小写；`true`：全角→半角但保留大小写（英文关键词需大小写一致） |
+| `limit` | 整数 | `100` | 返回结果上限，1–1000；`hasMore=true` 表示匹配章数多于返回 |
+
+匹配与打分（与笔记一致，不可配置项内部常量）：
+- 归一化：全角→半角（UTF-16 长度 1:1）→ 默认小写。中文**不分词子串精确匹配**；英文/数字要求词边界（关键词首/尾为 ASCII 字母数字时，前后邻字符不能是 ASCII 字母数字）；同一关键词**非重叠**计数（重叠命中不重复计数）；同一关键词去重取最大权重。
+- `k1=1.2`、`b=0.3`、`α=0.3`、`β=1.0`、`γ=0.25`。
+- `idf(t) = ln(1 + (N − df(t) + 0.5)/(df(t)+0.5))`，`df(t)` 为**正文**包含 t 的章节数（标题独有词取到 IDF 上限，属有意设计）；`N` 为总章数。
+- `termScore(d) = Σ w_t · idf(t) · f·(k1+1)/(f + k1·(1−b + b·len/avgLen))`（`f` 为正文非重叠命中次数，`len` 为归一化正文 UTF-16 长度，`avgLen` 为平均章长）。
+- `coverage = 正文命中的不同关键词数 / 关键词总数`（0–1，结果保留 2 位）；`coverageFactor = 1 + α·coverage`。
+- `titleBonus = β · Σ_{t 命中标题} w_t·idf(t)`。
+- `proximityGain`：仅当正文命中 ≥2 个不同关键词时，`1 − minSpan/len`（`minSpan` 为覆盖所有**正文已命中的不同关键词**各至少一次的最短字符窗跨度，双指针）。
+- `raw = termScore × coverageFactor + titleBonus + γ·proximityGain`。
+- **`score = round(100 × raw / maxRaw)`，`maxRaw` 为全书章最大 raw（包含被排除词/阈值过滤掉的章）；`score` 是 0–100 相对分，不是概率**；因此过滤后可见最高分可能小于 100（例如排除词过滤掉原本 raw 最高的章）。请同时看 `hitTotal/densityPerK/coverage/命中词分布/片段`。
+
+响应 `data`：
+
+```json
+{
+  "bookId": "b_…", "bookTitle": "雾港来信", "searchedAt": "2027-01-01T00:30:00.000Z", "elapsedMs": 28.6,
+  "totalChapters": 3, "matchedChapters": 2, "returned": 2, "hasMore": false,
+  "excludedByTerms": 1, "belowMinDistinct": 0,
+  "keywords": [{ "term": "林晚", "rawTerm": "林晚", "weight": 3 }],
+  "excludeTerms": [{ "term": "回信", "rawTerm": "回信" }],
+  "keywordStats": [{ "term": "林晚", "rawTerm": "林晚", "weight": 3, "df": 3, "chaptersWithHit": 3, "dfRatio": 1, "titleDf": 0, "idf": 0.1335, "singleChar": false, "lowDiscrimination": true }],
+  "results": [{
+    "chapterIndex": 0, "chapterTitle": "第一章 雾港的旧钟", "score": 93, "raw": 2.31,
+    "hitTotal": 10, "hitsByKeyword": { "林晚": 4, "信": 6 }, "titleHits": ["旧钟"],
+    "coverage": 0.67, "matchedDistinct": 2, "densityPerK": 24, "charLength": 410,
+    "snippets": [{ "term": "林晚", "start": 0, "end": 91, "text": "…原文片段…", "highlights": [{ "start": 17, "end": 19, "term": "林晚" }] }]
+  }],
+  "warnings": [{ "code": "LOW_DISCRIMINATION", "terms": ["林晚"], "message": "关键词（林晚）在至少 80% 的章节中出现，区分度低；相关度分仍会相对到 100。" }],
+  "params": { "k1": 1.2, "b": 0.3, "alpha": 0.3, "beta": 1, "gamma": 0.25, "minDistinct": 1, "caseSensitive": false, "limit": 100, "lowDiscriminationRatio": 0.8 },
+  "scoreNote": "相关度分为 0–100 相对分（以本书最高 raw 章为 100），不是概率；请结合命中次数、密度与片段证据判断。"
+}
+```
+
+- 结果按 `score` 降序、`hitTotal` 降序、`chapterIndex` 升序；只包含 `raw>0` 且 `matchedDistinct ≥ minDistinct` 且未被排除词过滤的章。`matchedChapters` 为过滤后总数，`returned = results.length`。
+- 只有标题命中、正文 0 次命中的章也会进入结果（`hitTotal=0`、`titleHits` 非空、`coverage=0`、`matchedDistinct=1`、`snippets=[]`）。
+- `snippets`：每个命中取原文前后各 30 字，空白 1:1 压成单空格，前置/后置 `…` 表示截断；同一窗口内命中的多个关键词都列入 `highlights`，最多 3 条片段（重叠命中合并，不重复）。`highlights[].start/end` 相对 `snippet.text`（UTF-16 下标），可直接用于高亮；`snippet.start/end` 为原文偏移。`term` 为触发该片段的关键词（归一化形式）；`hitsByKeyword` 的键为归一化关键词（默认小写）。
+- `keywordStats`：每个关键词的 `df`（正文命中章数）、`chaptersWithHit`、`dfRatio`、`titleDf`、`idf`、`singleChar`（Unicode 字符数 ≤1）、`lowDiscrimination`（`df/N ≥ 0.8`）。
+- `warnings[].code`：`SINGLE_CHAR_TERM`、`LOW_DISCRIMINATION`、`NO_MATCH`、`ALL_EXCLUDED_BY_TERMS`、`BELOW_MIN_DISTINCT`、`RESULTS_TRUNCATED`。
+- 纯文本取章节正文（`extractPlainText`，不含插图/图注标记）；**不读不写持久化文件、不调用任何模型**。书不存在 → 404 `BOOK_NOT_FOUND`；body 非法 → 400 `VALIDATION_ERROR`（`details.field` 指出 `keywords[0].weight` / `minDistinct` / `limit` 等）。
+
+```js
+// Node 示例：本地检索（无需模型）
+const r = await fetch('http://127.0.0.1:8787/api/v1/books/b_xxx/keywords/search', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ keywords: [{ term: '修罗场', weight: 3 }, { term: '打脸', weight: 1 }], excludeTerms: ['回忆'], minDistinct: 1, limit: 50 }),
+});
+const { data } = await r.json(); // data.results[0].score 为 0–100 相对分
+```
+
+### 18.2 `POST /api/v1/books/:id/keywords/suggest` — AI 关键词建议（可选）
+
+请求体只允许 `{ "intent": string }`：描述想看的情节/场景/情绪；去首尾空白后非空、≤500 字，否则 400 `VALIDATION_ERROR`（`field='intent'`）。未知字段 400；书不存在 404 `BOOK_NOT_FOUND`。
+
+处理：`bookStore.getMeta(bookId)` → `llm.ensureConfigured('keywords.suggest')` → `llm.chatJson({ taskId:'keywords.suggest', temperature:0.4, maxTokens:900, timeoutMs:60000, retries:1, responseFormat:'json_object' })`。任务分配沿用阶段 1（`taskModels['keywords.suggest']` 的通道/模型/思考强度）；未配置/通道不存在/能力不符分别返回既有 `MODEL_NOT_CONFIGURED` / `MODEL_CHANNEL_NOT_FOUND` / `MODEL_CAPABILITY_MISMATCH` 等错误。**不发送书本正文**，只发送书名/作者/标签（最多 8 个）/章节数/格式 + 用户意图；不落盘、不修改书。
+
+响应 `data`：
+
+```json
+{
+  "bookId": "b_…",
+  "intent": "想看两个人在邮局当众重逢、气氛僵住的修罗场",
+  "keywords": [
+    { "term": "邮局", "rawTerm": "邮局", "weight": 3, "reason": "重逢发生的地点，检索场景核心" },
+    { "term": "当众", "rawTerm": "当众", "weight": 2, "reason": "公开场合下的张力" }
+  ],
+  "dropped": 0,
+  "model": "deepseek-flash",
+  "taskId": "keywords.suggest",
+  "usage": { "promptTokens": 640, "completionTokens": 425, "totalTokens": 1065 },
+  "latencyMs": 2376,
+  "warnings": []
+}
+```
+
+- 模型被要求返回 8–12 个候选（JSON `{keywords:[{term,weight,reason}]}`）；服务端清洗：`term` 为字面词，**2–16 个字符**（单字词被丢弃）、不含句读/标点、去空白、归一化去重；`weight` 四舍五入并钳制到 1–3（缺省 1）；`reason` ≤60 字；最多 20 个。返回 `term` 为归一化（默认小写/全角→半角），`rawTerm` 为清洗后的原文。
+- 全无可用候选 → 502 `MODEL_BAD_RESPONSE`；少于 8 个 → `warnings` 含 `FEW_KEYWORDS`；有候选被过滤/超出 20 → warning `DROPPED_SUGGESTIONS`。`usage` 字段可能为 null（个别兼容服务不返回）；`latencyMs` 为本次调用耗时。
+- 用户仍可手填关键词；AI 失败不影响本地检索（`/keywords/search` 不使用该接口的返回）。
+- 限流/5xx/超时由 LLMAdapter 重试（`retries:1`，最多 2 次上游请求）；失败时返回既有模型错误码。该调用不是后台任务，不写入 `data/tasks/`。
+
+### 18.3 与章节分析的衔接（前端/调用方流程）
+
+1. 检索结果 → 前端读取 `GET /books/:id/chapter-analyses?limit=500&offset=` 获取各章 `status`（`done/failed/pending/skipped`），在结果行显示「已分析 / 已分析 · 降级 / 未分析 / 空章」。
+2. 勾选章节（默认勾选「跳过已分析章节」）→ 调 `POST /books/:id/chapters/analyze { indexes, override? }`（阶段 2 批量 `chapter_analysis` 任务，可取消）；只分析未完成/选中的章节，**不会自动总评**；完成后既有档案标 `profileStale=true`。
+3. 前端展示 SSE/轮询进度，完成后提示「已分析 N 章 → 去立即总评」；用户点「立即总评」再调 `POST /books/:id/summarize`（阶段 2，≥1 章已完成即可）。若全部已分析导致无可分析章节，返回明确提示（不创建任务）。
+4. 所有章节状态/检索结果/勾选均为临时 UI 状态，不新增数据文件；检索结果不持久化。
+
+### 18.4 错误码（阶段 3 复用/行为）
+
+本阶段**不新增错误码**；关键复用：
+- `400 VALIDATION_ERROR`：关键词为空/超 30 个/单个超 40 字、权重非 1–3 整数、`excludeTerms` 非数组或超 20 个、`minDistinct` 超过去重后关键词数、`limit` 不在 1–1000、未知字段、`intent` 缺失/空白/超 500 字等（`details.field` 指明）。
+- `404 BOOK_NOT_FOUND`：书不存在。
+- `400 MODEL_NOT_CONFIGURED` / `MODEL_CAPABILITY_MISMATCH` / `MODEL_CHANNEL_NOT_FOUND` / `MODEL_NOT_FOUND`、`401 MODEL_AUTH_FAILED`、`429 MODEL_RATE_LIMITED`、`502 MODEL_UPSTREAM_ERROR` / `MODEL_BAD_RESPONSE`：`/keywords/suggest` 的模型配置/上游/输出错误（`/keywords/search` 永不触发模型错误）。
+- `/keywords/search` 对空书（0 章）返回 200：`totalChapters:0, matchedChapters:0, results:[], warnings`（不视为错误）。
+
+### 18.5 验证摘要（阶段 3）
+
+- 自动化：`tests/keywords.test.mjs` 10 个用例（纯函数 + API + mock 建议）；272 章 / 1,115,364 字 / 4 关键词性能用例 < 4000ms（实测约 0.4s）。
+- 真实冒烟 `npm run smoke:keywords`：4/4 步；本地检索 2 次 0 模型调用；`deepseek-flash` 1 次真实调用返回 12 个候选；输入 640 / 输出 425 tokens（详见 `structure/tests/smoke-real-keywords-suggest.md`）。
+- 浏览器 E2E：关键词 tab 全流程（AI 建议→编辑候选→权重→排除词/阈值→勾选跳过已分析→批量进度→完成→立即总评）通过；桌面 exe 在未配置模型时本地检索可用。
+

@@ -31,3 +31,9 @@ $ dist\知鱼 DeepFin.exe --remote-debugging-port=9222
 - 仅在旧内核上关闭 Chromium 沙箱（取舍说明见 `docs/DESKTOP.md`）；现代 Windows 不受影响。
 - 需要 .NET Framework 4.x（Windows 10/11 自带）；无 csc 的构建机只生成 portable/nsis，不生成启动器（脚本跳过且不失败）。若双击 `dist\知鱼 DeepFin.exe` 提示找不到目标，请确认 portable exe 与它同目录（先完成 `npm run build:win`）。
 - `dist/` 不入库，启动器随构建生成；源码 `scripts/launcher/DeepFinLauncher.cs` 入库。
+
+---
+
+## v0.2.0 阶段 3 增补
+- 启动器源码 `scripts/launcher/DeepFinLauncher.cs` 的程序集/文件版本由 `0.1.0.0` 更新为 `0.2.0.0`，与 `package.json` 的 0.2.0 构建对应；编译逻辑、旧内核 `--no-sandbox` 兼容与查找目标规则不变（`DeepFin-*-portable.exe` 按名称排序取最后一个，因此 0.2.0 打包后优先于旧 0.1.0；构建完成后已清理旧 0.1.0 产物避免混淆）。
+- 启动器大小随图标/版本信息略变；产物仍为 `dist/知鱼 DeepFin.exe`，SHA256 以最终构建为准（见 `docs/RELEASE_NOTES_v0.2.0.md`）。

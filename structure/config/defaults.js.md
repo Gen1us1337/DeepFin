@@ -59,7 +59,7 @@ cloneSettings(DEFAULT_SETTINGS).theme // 'light'
 ---
 
 ## v0.2.0 阶段 2 增补（analysis 默认值 + ENUMS）
-- 导入 'DEFAULT_CLICHE_WORDS'（'taste/clicheWords.js'，96 词）。
+- 导入 'DEFAULT_CLICHE_WORDS'（'taste/clicheWords.js'，实际 99 词；早期文档写 96 词为口径差异，以源码为准）。
 - 'analysis' 新增：'defaultMode:'chapter''、'shortMerge:{enabled:true, threshold:1500, maxBatchChars:6000}'、'concurrency:3'、'styleMetrics:true'、'styleFit:false'、'clicheWords:[...DEFAULT_CLICHE_WORDS]'；保留 'temperature:0.2'、'maxMapRetries:1'、'updateGlobalByDefault:true'。
 - 'ENUMS' 新增 ''analysis.defaultMode': ['chapter','whole']'。
 - 'taskModels' 默认由 'buildDefaultTaskModels()' 生成（现 16 个任务，含 'style.fit'）。

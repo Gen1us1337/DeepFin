@@ -63,3 +63,14 @@
 ## v0.2.0 阶段 2 增补（样式）
 - 追加约 150 行，全部使用主题 CSS 变量（亮/暗自动适配）：单书页 '.book-tabs/.book-tab/.tab-count/.tab-dot/.tab-badge-soon/.book-tab-panel/.bh-primary-row/.bh-mode/.bh-run/.btn.is-stale/.stale-callout'（.is-stale 用 color-mix 描边）；分析选项 '.an-opt-grid/.an-opt-check/.an-opt-num/.an-quick-row/.chip-toggle(.on)/.an-threshold-input'；S1 '.fp-card/.fp-grid/.fp-bars/.fp-row/.fp-label/.fp-track/.fp-val/.fp-side/.fp-fact'；S2 '.ss-card/.ss-list/.ss-row/.ss-top/.ss-dim/.ss-score/.ss-bar/.ss-ev'；S6 '.pov-card/.pov-list/.pov-item/.pov-head/.pov-desc/.pov-quote'；章节分析 '.ch-summary-card/.ch-sum-actions/.ch-list-card/.ch-toolbar/.ch-search/.ch-list-meta/.ch-list/.ch-row(.open/.failed)/.ch-row-main/.ch-no/.ch-title/.ch-summary/.ch-actions/.ch-detail/.ch-detail-loading/.ch-dgrid/.ch-dsec/.ch-dtitle/.ch-points/.ch-obs/.ch-quotes/.ch-anchor/.ch-dmeta/.ch-more/.cliche-box/.cliche-list/.cliche-ctx(mark)'；关键词占位 '.keyword-placeholder/.keyword-preview'；编辑弹窗 '.pf-row-score/.pf-row-pov/.pf-num/.pf-quote-n'；创作台 '.chapter-insights/.stylefit-panel/.stylefit-body/.stylefit-reasons/.stylefit-subs/.stylefit-sub'；'@media (max-width:860px)' 单列适配。
 - 无内联 style 依赖（进度/分数条宽度由 JS 设置），CSP 'style-src 'self'' 保持零违规。
+
+---
+
+## v0.2.0 阶段 3 增补（关键词找情节样式）
+- 追加约 75 行，全部主题变量（亮/暗自动适配）：
+  - 查询区：`.kw-wrap/.kw-query-card/.kw-query-head/.kw-chips/.kw-chip/.kw-chip-term/.kw-weight/.kw-chip-x/.kw-chips-empty/.kw-input-row/.kw-input/.kw-input-hint/.kw-query-actions/.kw-count-note/.kw-search-error`。
+  - AI 面板：`.kw-ai-panel/.kw-ai-input-row/.kw-ai-error/.kw-ai-cands/.kw-ai-cand(.on)/.kw-cand-term/.kw-cand-weight/.kw-cand-reason/.kw-ai-actions`。
+  - 高级选项：`.kw-adv-panel/.kw-adv-field/.kw-adv-label/.kw-adv-num/.kw-adv-check`。
+  - 批量分析/结果：`.kw-callout(.kw-done-callout/.kw-batch-failed)/.kw-intro-card/.kw-result-head/.kw-summary/.kw-warnings/.kw-warn(-CODE)/.kw-analyze-bar/.kw-skip/.kw-all-done-hint/.kw-list/.kw-row(.checked)/.kw-row-check/.kw-row-main/.kw-row-top/.kw-row-no/.kw-row-title/.kw-score-wrap/.kw-score-num/.kw-score-track>i/.kw-row-metrics/.kw-snippets/.kw-snippet(mark)/.kw-no-snippet/.kw-row-foot/.kw-more/.kw-foot-bar/.kw-evidence-note/.kw-notice`。
+  - 分数条 `.kw-score-track i` 宽度由 `data-bar-pct` 在 `paint()` 中通过 DOM `style.width` 设置；无内联 style、无新脚本，CSP `style-src 'self'` 保持 0 违规。
+  - `@media (max-width:760px)`：分数条/分析栏/计数左对齐与换行适配。

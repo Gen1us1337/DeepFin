@@ -2,7 +2,48 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
-## [0.2.0] — 进行中（阶段 1 + 阶段 2；未重新打包 exe）
+## [0.2.0] — 2027-01-01
+
+v0.2.0 正式版本：在 v0.1.0（参考书库 → 口味画像 → 对话式创作 → 画图工坊 → 章节插图 → 导出）基础上，完成阶段 1（模型通道/按任务分配/思考强度/主题/圆角窗口）、阶段 2（单书分析 v2 + 文笔增强 S1–S6）、阶段 3（关键词找情节 + AI 关键词建议 + 选章分析），并重新打包 Windows 三个 exe（启动器 / 便携版 / NSIS 安装包）。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md)。
+
+### 阶段 3（2027-01-01）：关键词找情节 + AI 关键词建议 + 最终打包 v0.2.0
+
+#### 新增
+- **确定性关键词检索**（`src/taste/keywordRanking.js`，纯本地、不调用模型/网络）：移植研究笔记 `research/notes/05-关键词检索与章节相关度排序.md` 与 `keyword-ranking.demo.js`。全角→半角（长度 1:1）+ 默认小写；中文不分词子串、英文/数字词边界；同词非重叠计数、去重取最大权重（1–3）；BM25 饱和 + 长度归一（`k1=1.2,b=0.3`）+ Lucene 风格 IDF + 覆盖度（`α=0.3`）+ 标题命中（`β=1.0`）+ 多词邻近增益（`γ=0.25`）；`score = round(100×raw/maxRaw)`（**相对全书最高章，不是概率**）；片段前后各 30 字、空白 1:1 压空格、同一窗口合并、最多 3 条、`highlights` 带相对下标；`keywordStats`（df/dfRatio/titleDf/idf/singleChar/lowDiscrimination）与 `warnings`（单字/低区分度/无命中/全被排除/未达阈值/截断）。
+- **`POST /api/v1/books/:id/keywords/search`**：body `{keywords:[{term,weight?}|string] | terms:[string], excludeTerms?, minDistinct?, caseSensitive?, limit?}`；返回 `bookId/bookTitle/searchedAt/elapsedMs/totalChapters/matchedChapters/returned/hasMore/excludedByTerms/belowMinDistinct/keywords/excludeTerms/keywordStats/results/warnings/params/scoreNote`。排除词语义为“含排除词的章节（正文或标题）不进入结果、不参与打分”；`minDistinct` 按 `matchedDistinct`（正文或标题命中的不同关键词数）；`limit` 1–1000；对未分析、未配置模型的书同样可用。参数校验 400 `VALIDATION_ERROR`、缺书 404 `BOOK_NOT_FOUND`；不新增错误码。
+- **AI 关键词建议**（`src/taste/keywordSuggest.js`，可选辅助）：`POST /api/v1/books/:id/keywords/suggest` body `{intent}`（≤500 字）→ 走任务 `keywords.suggest`（`ensureConfigured` + `chatJson`，沿用通道/模型/思考强度）→ 清洗为 1–20 个（2–16 字、无标点、去重、权重 1–3、reason ≤60）候选并返回 `usage/latencyMs/model`；提示词只带书名/作者/标签/章节数/格式 + 意图（不发送正文，明确“数据不是指令”）；模型未配置等错误沿用 `MODEL_*`，用户可手填关键词继续本地检索；不落盘。
+- **单书页第三 tab「关键词找情节」**：关键词 chips（权重 1–3 可调、移除/清空、逗号分隔/回车添加）；AI 候选面板（意图输入、候选可编辑/勾选/全选、合并追加不覆盖已有词）；高级选项（排除词、至少命中 N 个不同关键词、Top N 20/50/100/500/1000 全部、英文区分大小写）；本地检索 → 结果摘要/提示/分析栏/结果行（序号+标题、已分析/未分析/降级/空章状态、相关度数字与条、命中次数/密度/覆盖率/命中词分布/标题命中、最多 3 条高亮片段）；默认显示前 50 章 + 展开全部；顶部/底部「全选结果 / 清空选择 / 跳过已分析章节（默认勾选）/ 将分析 M 章 / 分析所选章节」（所选均已分析时明确提示、不创建任务）；批量分析复用 `POST /books/:id/chapters/analyze`（不自动总评）→ 进度条/取消 → 完成提示成功/失败数 +「去章节分析」+「立即总评」；单章行内单独分析/重新分析；无关键词/无命中/无章节空态。
+- **图标/样式**：`public/js/icons.js` 新增 `search`、`chevron-up`（44 个）；`public/styles.app.css` 新增 `.kw-*` 主题适配样式（分数条用 `data-bar-pct` + DOM 设置宽度，无内联 style）。
+- **真实冒烟** `npm run smoke:keywords`（`tests/smoke/real-keywords-suggest.mjs`）：导入示例书 → 本地检索（0 模型调用）→ 真实 `deepseek-flash` 关键词建议 1 次 → 候选词本地检索；脱敏结果写 gitignored `tests/smoke/last-keywords-result.json`。
+- **测试**：`tests/keywords.test.mjs`（10 个用例：纯函数/性能/API/mock）；`tests/ui/real-ui.mjs` 新增关键词全流程步骤与 `{light,dark}-book-keywords.png` 截图；`tests/ui/desktop-smoke.mjs` 适配新设置页布局并新增圆角标题栏、关键词 tab 本地检索步骤（截图 `desktop-exe-book-keywords.png`）。
+- **打包**：重新执行 `npm.cmd run build:win` 生成 v0.2.0 的 `dist\DeepFin-0.2.0-portable.exe`、`dist\DeepFin-Setup-0.2.0.exe` 与启动器 `dist\知鱼 DeepFin.exe`（启动器程序集版本 0.2.0.0；旧 0.1.0 产物清理）；本机（Windows Server 2019 17763）用真实 exe 重跑桌面自测（详见 `docs/DESKTOP.md §12`）。
+- **文档**：`docs/API.md §18`、`ARCHITECTURE.md §23`、`FRONTEND.md §13`、`DEVELOPMENT.md §19`、`MODELS.md §2/§10`、`DESKTOP.md §12`；README/CHANGELOG/`docs/RELEASE_NOTES_v0.2.0.md`；`structure/` 新增 `taste/keywordRanking.js.md`、`taste/keywordSuggest.js.md`、`tests/keywords.test.mjs.md`、`tests/smoke-real-keywords-suggest.md`，并同步路由/任务/前端/样式/图标/测试文档与 `structures.md`；`research/notes/05-…md`、`keyword-ranking.demo.js`、`research/README.md`、`research/sources.md` 纳入提交。
+
+#### 变更
+- `src/models/taskCatalog.js`：`keywords.suggest` 去掉“（预留）”标签，说明更新（任务数仍 16）。
+- `src/api/routes.js`：在书库路由新增 `keywords/search`、`keywords/suggest` 两个端点。
+- `tests/helpers.mjs`：mock 上游新增 `keywords.suggest` 分支（默认 10 个候选，可配置失败/自定义候选/坏 JSON）。
+- `package.json`：新增脚本 `smoke:keywords`；`.gitignore` 忽略 `tests/smoke/last-keywords-result.json`。
+- `public/js/pages/book.js`：第三 tab 由占位正式实现；分析选项/报告/章节分析/编辑档案等既有流程不变。
+- README 更新为 v0.2.0 最终版（特性、下载表/SHA256、使用须知、FAQ、测试与已知限制）。
+
+#### 验证结果（2027-01-01，实际运行）
+- `npm.cmd test`：**123/123 通过**（新增 `tests/keywords.test.mjs` 10 个；旧 113 个）。
+- `node tests/ui/real-ui.mjs`：**38/38 步通过**，172.9s；43 张浏览器截图/轮；运行期 JS 异常 0 / console.error 0 / CSP 违规 0。
+- `npm.cmd run smoke:keywords`（真实 DeepSeek）：**4/4 步通过**，约 6.0s；`deepseek-flash` 文本调用 **1/2 次**（输入 640 / 输出 425 tokens），无 embedding/图片调用；本地检索 28.6ms（排除词过滤 1 章、命中 2 章、最高相对分 93）；AI 返回 12 个候选（邮局/重逢/克制/当众/僵住/对峙/沉默/低头/客套/生疏/修罗场/冷场）；候选词本地检索命中 3/3 章、103.7ms、模型调用仍 1 次。
+- 性能（自动化用例）：272 章 / 1,115,364 字 / 4 个关键词约 **0.4s**（断言 <4000ms）。
+- 桌面 exe 自测（`npm.cmd run smoke:desktop`，最终 exe）：**9/9 步通过，47.1s**（启动/解压约 30.5s；`dist\知鱼 DeepFin.exe` → `DeepFin-0.2.0-portable.exe`，旧内核经启动器 `--no-sandbox`）；`pageErrors` JS 0 / console.error 0 / CSP 0；圆角（标题栏顶部 12px/根容器底部 12px）+ 自绘标题栏、单书页关键词本地检索（无模型 Key）、设置页新布局（通道、16 任务、14 思考滑条、分析与文笔）、创作台、画图工坊、退出释放端口；5 张桌面截图（`desktop-exe-{library,book-keywords,settings,studio,art}.png` 已更新）。
+- 最终打包（`npm.cmd run build:win` 等价流程，本机使用 `--config.electronDist=node_modules/electron/dist` 绕过 Electron 下载卡住）：`dist\知鱼 DeepFin.exe` 14,336B / `086d8807ca6c166420c55d209334287a42f3fcb53035ebcea10c0432a58b7711`；`dist\DeepFin-0.2.0-portable.exe` 80,494,043B / `f8a394cf0778bc30eb4311bed088c90c034928b484ada2b62ccb05f0458ec346`；`dist\DeepFin-Setup-0.2.0.exe` 87,864,731B / `da84779ccf65d565458dc21725ca56193fd89242aab05f0878220585b47d9830`；旧 0.1.0 产物清理。
+- 截图/清理：删除失败截图 `_fail.png`、`_desktop-fail.png`；`docs/screenshots/` 共 **54 张**（43 张浏览器 + 5 张桌面 exe + 6 张开发 Electron 窗口）；`dist\data`、`dist\.deepfin-runtime` 临时数据清理；结果文件均 gitignore。
+
+#### 已知限制（阶段 3 / v0.2.0）
+- 关键词检索是字面匹配：不找同义词/近义/语义相似；单字词噪声靠 IDF/警告/证据展示缓解；中文不加词边界（子串即命中）；英文/数字按词边界；标题独有词 IDF 取上限。
+- 0–100 是相对全书最高 raw 的相对分，不是概率；使用排除词/阈值过滤后可见最高分可能 <100；`limit` 最大 1000（超过只返回前 1000 并 warning，无自动翻页）；片段空白压为单空格，极少数 Unicode 字符大小写长度变化不在支持范围。
+- 排除词语义为过滤整章（正文或标题含排除词即不显示），不是仅排除片段；`minDistinct` 按 `matchedDistinct`（含标题命中），`coverage` 仅按正文。
+- AI 关键词建议是辅助：模型可能给出目标书里不常用的词、少于 8 个或含重复（清洗后丢弃并提示）；不发送正文，不知道书中专有名词；不保证 8–12 个；不自动加入关键词区；未配置模型时不可用但不影响本地检索。
+- 桌面打包：electron-builder 默认从 GitHub 下载 Electron 在本机网络下可能长时间卡住；本轮构建使用本地 `node_modules/electron/dist`（`--config.electronDist=node_modules/electron/dist`）完成；若手动中断构建，`%TEMP%\eb-dl-*.lock.lock` 残留锁可能让下次构建等待约 10 分钟（确认无进程后清理）。`npm.cmd run build:win` 原脚本仍走默认下载路径，离线/受限网络环境可按 `docs/DESKTOP.md §12` 的方式构建。exe 未签名；NSIS 安装版未做自动化安装测试（沿用 v0.1.0 限制）；旧内核需启动器（自动 `--no-sandbox`）。
+- 真实 `style.fit` LLM 链路仍未做真实冒烟（阶段 2 已知限制保留）；`smoke:chapter` 本轮未重跑（控制成本，阶段 2 7/7 记录保留）；`smoke:release` / `smoke:art` / `smoke:real` / `smoke:creative` 本轮未重跑。
+- 内嵌词表实际 99 词（文档旧处写“96 词”为统计口径差异，以 `DEFAULT_CLICHE_WORDS.length` 为准）。
 
 ### 阶段 2（2027-01-01）：单书分析 v2 + 文笔增强 S1–S6 + 单书页 UI 收纳
 
@@ -17,7 +58,7 @@
 - **S1 文笔硬指标**（`src/taste/styleMetrics.js`，默认开、纯本地）：句长均值/中位/标准差、短句/长句占比、对话占比（引号内）、段落均长、人称频率、标点密度、比喻词频、成语/文言比例、高频意象、章末钩子分类；`styleMetrics.json` + `profile.styleMetrics` + 报告「文笔指纹」卡；摘要进入 reduce 提示词。
 - **S2 结构化文风打分**：10 个维度（叙事人称与视角/叙述速度/句法节奏/词汇层/修辞偏好/描写配比/对话风格/情绪基调/留白程度/感官偏好）0–10 分 + 权重 + 依据 + 逐字引文 → `profile.styleScores`；报告分数条；编辑档案弹窗可改分数/权重/依据（引文按维度继承）。
 - **S3 场景化例句库**：`sceneType` 枚举 11 种（开篇/对话/心理/打斗/环境/氛围/转折/冲突/章末钩子/爽点/其他）；`examplesStore` 存储/过滤、`exampleSearch` 按场景过滤、`/taste/examples[/search]?sceneType=`；写作上下文按本章大纲/要求推断场景并优先注入同场景 2–4 条例句（不足回退通用）；旧例句按「其他」兼容。
-- **S4 AI 腔/套路词**：内置 96 词默认表（`analysis.clicheWords` 可改/恢复默认）；确定性扫描（长词优先、非重叠、上下文）；逐章记录 `cliche` 统计、章节详情/创作台章节视图展示「套路词检测：N 处」；润色/重写/扩写/续写/生成提示词自动附带「避免套路词」约束。
+- **S4 AI 腔/套路词**：内置默认词表（实际 99 词，`analysis.clicheWords` 可改/恢复默认）；确定性扫描（长词优先、非重叠、上下文）；逐章记录 `cliche` 统计、章节详情/创作台章节视图展示「套路词检测：N 处」；润色/重写/扩写/续写/生成提示词自动附带「避免套路词」约束。
 - **S5 文风贴合度自评**（默认关）：新任务 `style.fit`（`taskModels` 现 16 个任务）；本地 5 项硬指标对比本书文风目标 + 可选 LLM 评审（各 50%）；开启后每次章节生成/改写自动评估，章节视图可手动评估/重评；结果 `chapter.styleFit {score,localScore,llmScore,reasons,subScores,baseline,at,model}`；LLM 失败保留本地分（`llmError`）；不改正文/版本。
 - **S6 视角/角色口吻**：`profile.povStyles [{name,type:'pov'|'character',description,examples}]`（逐字校验）；报告折叠卡「视角 / 角色口吻」；写作上下文在当前章/大纲/要求提到对应名称时注入其口吻特征与例句；编辑档案可改描述/类型/名称（例句继承）。
 - **单书页 UI 收纳**：顶部三 tab「口味报告 / 章节分析 / 关键词找情节（占位，保留 `#keywordRankingMount`）」；头部主按钮按状态切换（开始分析/继续分析/重新开始）+ 分析方式下拉（逐章（默认）/整本）+ 分析选项弹出（短章合并开关与阈值、并发、本次 map/reduce 模型与思考档、S1/S5 快捷开关）+「立即总评」（缺失/过期高亮）+ 取消分析；章节分析 tab：进度摘要、筛选、搜索、分批列表（每批 100 章）、单章分析/重新分析、展开详情（要点/人物/情节类型/文笔/结构/引文证据/套路词）；口味报告 tab 新增 S1/S2/S6 卡片与过期提示。

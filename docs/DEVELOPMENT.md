@@ -369,3 +369,33 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 - 逐章批次/取消/重启相关测试使用 `state.chapterDelayMs` 控制速度；`reset` 后等待任务进度进入 `extracting` 且 `progress >= 6` 再取消（避免读到 reset 前旧列表）。
 - 服务重启续跑测试用 `startTestApp({ dataDir })` 共享临时目录，关闭前先等 `lastRun.status === 'cancelled'`。
 - 进度节流用 fake hub（`{publish}`）记录事件，不需要真实 SSE。
+
+---
+
+## 19. v0.2.0 阶段 3：关键词找情节测试与验证
+
+### 19.1 自动化（`tests/keywords.test.mjs`，10 个用例）
+- 纯函数：归一化/英文词边界/中文子串/非重叠；多关键词权重、标题命中、覆盖度、邻近度、去重；全角/大小写、单字低区分度 warning；排除词/`minDistinct`/`limit`/`hasMore`/全部被排除 warning；`parseKeywordSearchBody` 各类非法输入；272 章 / 111.5 万字 / 4 词性能（实测约 0.4s，断言 <4000ms）；`sanitizeKeywordSuggestions` 清洗与上限。
+- API（真实 `startTestApp` + 本地 mock 上游）：**本地检索**在未配置模型/未分析的书上 200、确定性、排除词/简写、404/400、0 次 mock 请求；**AI 关键词建议**在 mock 下验证任务 `keywords.suggest` 的模型/思考强度（PUT `taskModels` 为 `deepseek-v4-pro` + `thinking:'low'` → 请求体 `model`/`reasoning_effort:'low'`/`response_format`）、提示词带书名/意图、usage、候选清洗/警告、全脏 502、未配置模型 400 且本地检索仍可用。
+- mock 状态：`state.tasteState.keywordSuggestCalls / lastKeywordSuggestPrompts / keywordSuggestFail / keywordSuggestKeywords / keywordSuggestBadJson`。
+- 全量 `npm.cmd test`：**123/123 通过**（新增 10 个）。
+
+### 19.2 浏览器 E2E（`tests/ui/real-ui.mjs`）
+- 新增「关键词找情节」步骤（位于单章重建/立即总评之后、原书试读之前）：空关键词提示 → AI 面板（mock 10 个候选、提示词/书名断言）→ 取消全选/只选 1 个并编辑为「林晚」权重 3 → 加入（不覆盖已有）→ 手动回车/按钮添加「信」「旧钟」并改权重 → 高级选项（排除「回信」、至少命中 2）→ 检索 2 行（第 3 章被过滤、高亮、相对分降序）→ 直接删除第 2 章记录模拟部分未分析 → 清空排除词/阈值 1 再检索 3 行且第 2 章 pending → 全选 3 章、默认跳过已分析 → 将分析 1 章 → `slowAnalyze`（900ms）下看到 `.kw-batch-run` 进度/取消 → `.kw-done-callout` 成功 1 章且不自动总评 → `chapterCalls +1`/`chapterReduceCalls` 不变/`profileStale=true` → 点「立即总评」→ `profileStale=false`/reduce +1/`autoSummarized=false` → 章节 tab 总评最新。
+- 截图循环新增 `{theme}-book-keywords.png`（关键词「林晚，旧钟」检索后首屏）；每轮 21 张 + 首次导入 1 张 = **43 张浏览器截图**。
+- 最终一轮：**38/38 步**、172.9s、截图 43 张、JS 异常 0 / console.error 0 / CSP 违规 0。
+- 调试注意：结果列表默认只显示前 50；测试/手工要看到第 2 页需点 `kw-expand-results`；有排除词时可见最高分可能不是 100（`maxRaw` 按全书章），不要断言 100；跳过后目标数量变化需等 `kwStatuses` 刷新（检索完成/任务完成后）。
+
+### 19.3 真实 API 冒烟（`npm run smoke:keywords`）
+- 脚本 `tests/smoke/real-keywords-suggest.mjs`：临时目录真实 `createApp`，只读 `.env.local` 不打印密钥；导入示例书（不分析）→ 本地检索（排除词/minDistinct/权重）→ 真实 1 次 `deepseek-flash` `keywords.suggest` → 用候选词本地检索；硬上限 2 次文本调用；结果脱敏写 `tests/smoke/last-keywords-result.json`（gitignore）。
+- 结果：**4/4 步**，约 6.0s；文本调用 **1/2 次**（输入 640 / 输出 425 tokens）；本地检索 28.6ms、排除词过滤 1 章、命中 2 章（最高相对分 93）；AI 建议 12 个候选（邮局/重逢/克制/当众/僵住/对峙/沉默/低头/客套/生疏/修罗场/冷场），2.4s；候选本地检索命中 3/3 章、103.7ms、模型调用仍 1 次。
+- 命令：`npm.cmd run smoke:keywords`。
+
+### 19.4 性能与安全
+- 性能：本地检索 O(全文 × 关键词数)，`indexOf` 原生扫描；大书 272 章 111.5 万字 / 4 词约 0.4s；API 层 `extractPlainText` 逐章提取后再扫描；`limit` 上限 1000 防超大响应。
+- 安全：所有关键词/意图输入作为数据，不拼接到文件路径/命令；AI 提示词明确把意图/书名当数据；评测中不发送全书正文；不打印/不落盘任何 Key；结果文件已 gitignore；本地检索不发出任何外网请求。
+
+### 19.5 桌面与打包（最终阶段）
+- 重新打包 v0.2.0 后运行 `npm.cmd run smoke:desktop`（详见 `docs/DESKTOP.md §12` 与 `structure/tests/ui/desktop-smoke.mjs.md`）：在真实 exe 中校验圆角自绘标题栏、单书页关键词 tab 本地检索（无模型 Key 也可用）、设置页新布局（通道/16 任务/分析与文笔）、退出释放端口。
+- 构建注意：若环境通过本机代理访问外网，electron-builder 下载/解包可能受代理影响；本机验证时清除 `HTTP(S)_PROXY` 后直连构建正常。若构建被手动中断，`%TEMP%\eb-dl-*.lock.lock` 残留锁会让下一次构建等待约 10 分钟；确认无构建进程后删除该锁再重跑（或等待 stale）。`ELECTRON_RUN_AS_NODE=1` 需清除，避免 Electron 退化为 Node。
+

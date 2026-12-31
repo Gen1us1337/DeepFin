@@ -1,10 +1,10 @@
 # src/taste/clicheWords.js
 
 ## 职责
-S4「AI 腔 / 套路词检测」：内置一份常见中文网文 / AI 陈词滥调默认词表（96 条，可由设置 `analysis.clicheWords` 增删改、一键恢复默认）；提供确定性全文扫描（长词优先、非重叠计数、上下文片段）与「避免使用这些套路词」提示词约束文本。纯本地，不调用任何模型。
+S4「AI 腔 / 套路词检测」：内置一份常见中文网文 / AI 陈词滥调默认词表（实际 99 条，可由设置 `analysis.clicheWords` 增删改、一键恢复默认）；提供确定性全文扫描（长词优先、非重叠计数、上下文片段）与「避免使用这些套路词」提示词约束文本。纯本地，不调用任何模型。
 
 ## 导出与签名
-- `export const DEFAULT_CLICHE_WORDS` — 冻结数组，96 个词（≤100，无重复，每条 ≤30 字）；也是 `config/defaults.js` 的 `analysis.clicheWords` 默认值来源。
+- `export const DEFAULT_CLICHE_WORDS` — 冻结数组，实际 99 个词（≤100，无重复，每条 ≤30 字；早期文档写 96 词，以源码为准）；也是 `config/defaults.js` 的 `analysis.clicheWords` 默认值来源。
 - `export function normalizeClicheWords(words) -> string[]` — 去空白、去重、丢弃非字符串 / 空串 / 超过 30 字的词，最多 300 条；非数组时回退默认词表。
 - `export function scanClicheWords(text, words = DEFAULT_CLICHE_WORDS, { maxContextsPerWord = 3 } = {}) -> { total, distinct, hits }`
   - `total`：命中总次数（非重叠）；`distinct`：命中词数；`hits` 按次数降序、词长降序、字典序：`[{ word, count, contexts:[{before,text,after}] }]`（上下文 before 12 字 / after 16 字，最多 3 条）。

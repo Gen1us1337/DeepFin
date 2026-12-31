@@ -127,3 +127,13 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
   - 'GET /api/v1/taste/cliche-words/default' → '{clicheWords, count}'（内置默认词表）。
 - 既有路由扩展：'GET /taste/examples/search' 与 'GET /taste/examples' 透传 'sceneType'。
 - 测试：'tests/chapter-analysis-v2.test.mjs'、'tests/style-enhance.test.mjs'、'tests/ui/real-ui.mjs'、真实冒烟。
+
+---
+
+## v0.2.0 阶段 3 增补（关键词找情节 + AI 关键词建议）
+- 新增导入：`searchBookKeywords`（`../taste/keywordRanking.js`）、`suggestKeywords`（`../taste/keywordSuggest.js`）。
+- 新路由（注册在 `registerBookRoutes`，位于 `POST /books/:id/summarize` 之后、`GET /books/:id/chapters/:index/cliches` 之前；均需同源校验/可选 API Token，除 `:id` 外无路径参数）：
+  - **`POST /api/v1/books/:id/keywords/search`**：`readJsonBody(≤64KB)` → `searchBookKeywords({bookStore, bookId, body})` → 200 `{ok:true,data}`。请求体：`{keywords:[{term,weight?}|string] | terms:[string], excludeTerms?:[{term}|string], minDistinct?:0..去重词数, caseSensitive?:boolean, limit?:1..1000}`（`keywords` 与 `terms` 二选一，≤30 词，权重 1–3 整数；默认 `minDistinct=1`、`caseSensitive=false`、`limit=100`）。响应字段：`bookId, bookTitle, searchedAt, elapsedMs, totalChapters, matchedChapters, returned, hasMore, excludedByTerms, belowMinDistinct, keywords, excludeTerms, keywordStats[], results[]（chapterIndex, chapterTitle, score, raw, hitTotal, titleHits, hitsByKeyword, coverage, matchedDistinct, densityPerK, charLength, snippets[{term,start,end,text,highlights}]）, warnings[], params, scoreNote`。**纯本地确定性，不调用任何模型**；任意已导入书（未分析、未配置模型亦可）可用；缺书 404 `BOOK_NOT_FOUND`；参数错误 400 `VALIDATION_ERROR`（`details.field`）。
+  - **`POST /api/v1/books/:id/keywords/suggest`**：`readJsonBody(≤64KB)` → `suggestKeywords({llm, bookStore, bookId, body})` → 200。请求体仅 `{intent:string}`（去空白非空、≤500 字）；走任务 `keywords.suggest`（`ensureConfigured` + `chatJson({taskId:'keywords.suggest', temperature:0.4, maxTokens:900, timeoutMs:60000, retries:1})`）。响应：`{bookId, intent, keywords:[{term,rawTerm,weight,reason}], dropped, model, taskId:'keywords.suggest', usage:{promptTokens,completionTokens,totalTokens}, latencyMs, warnings[]}`（候选 1–20 个；单字/带标点/超 16 字/重复被清洗；少于 8 个 warning `FEW_KEYWORDS`）；全无可清洗词 → 502 `MODEL_BAD_RESPONSE`；未配置/能力不匹配 → 与阶段 1 相同的 `MODEL_*` 错误（如 400 `MODEL_NOT_CONFIGURED`）；缺书 404；参数错误 400。不落盘、不改书。
+- 既有路由未变：关键词结果列表的“已分析/未分析”状态由前端调用 `GET /books/:id/chapter-analyses` 获取；批量分析复用 `POST /books/:id/chapters/analyze {indexes, override?}`（阶段 2），立即总评复用 `POST /books/:id/summarize`。
+- 测试：`tests/keywords.test.mjs`（API 2 个用例 + 校验）；`tests/smoke/real-keywords-suggest.mjs`（真实 1 次 DeepSeek）；浏览器 E2E 关键词全流程；文档 `docs/API.md §18`。

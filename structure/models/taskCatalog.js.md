@@ -52,3 +52,10 @@ validateTaskAssignment({ channels: [{ id: 'c1', models: [{ id: 'img-1', capabili
 - 'TASKS' 在 'keywords.suggest' 之后新增 '{ id:'style.fit', label:'文风贴合度评估（S5）', capability:'text', group:'taste', description:'S5：逐章生成/改写后自动评估或手动重评，对比本书文风目标给出 0–100 分与理由（默认关闭）。' }'。
 - 'buildDefaultTaskModels()' 现生成 16 个任务默认项；'/api/v1/model-catalog' 的 'tasks' 为 16 项；'validateAllTaskAssignments' 自动覆盖 'style.fit'（文本任务，能力 text，思考档位 auto/off/low/high/max）。
 - 文档同步 'docs/MODELS.md §2、§9'；测试 'tests/model-channels.test.mjs'（tasks.length=16 且含 style.fit）；'tests/chapter-analysis-v2.test.mjs'（settings.taskModels['style.fit'] 默认 auto）。
+
+---
+
+## v0.2.0 阶段 3 增补（AI 关键词建议正式启用）
+- `TASKS` 中 `keywords.suggest` 的 `label` 由「AI 关键词建议（预留）」改为「**AI 关键词建议**」，`description` 改为：把想看的情节/场景/情绪描述转为 8–12 个字面关键词候选（可选辅助；检索本身为本地确定性算法）；仍为 `capability:'text'`、`group:'taste'`。
+- 任务总数仍为 **16**（`/api/v1/model-catalog` 的 `tasks` 16 项、设置页 16 行/4 组）；业务调用点在 `src/taste/keywordSuggest.js` 的 `suggestKeywords()`，通过 `llm.ensureConfigured('keywords.suggest')` 与 `llm.chatJson({taskId:'keywords.suggest', …})` 使用该任务的通道/模型/思考强度。
+- 测试：`tests/keywords.test.mjs`「API keywords/suggest」验证 PUT `taskModels['keywords.suggest']` 后 mock 收到的模型/`reasoning_effort`/提示词；`tests/model-channels.test.mjs` 等旧 16 任务断言不变。`docs/MODELS.md §2/§9` 同步。

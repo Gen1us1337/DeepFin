@@ -47,3 +47,8 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 
 ## v0.2.0 阶段 2 增补
 - 新增忽略 `tests/smoke/last-chapter-analysis-result.json`（真实逐章分析冒烟的脱敏结果，含用量与档案摘要，不入库）。
+
+---
+
+## v0.2.0 阶段 3 增补
+- 新增忽略 `tests/smoke/last-keywords-result.json`（真实关键词建议冒烟的脱敏结果：用量、候选词、检索摘要，不入库）。其余规则不变；`research/notes/05-关键词检索与章节相关度排序.md` 与 `research/notes/keyword-ranking.demo.js` 属于研究资料，**要入库**（不是忽略项）。

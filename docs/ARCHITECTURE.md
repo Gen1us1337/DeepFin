@@ -622,7 +622,7 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - **S1 `src/taste/styleMetrics.js`**：`computeStyleMetrics(text)`（句长均值/中位/标准差、短句 ≤10 字与长句 ≥30 字占比、对话占比（中文引号/直角引号/英文双引号内非空白字符）、段落均长、人称频率（我你他她它 + 我们你们他们她们咱们自己）、标点密度（？！…—；）、比喻词频（SIMILE_WORDS）、成语/文言比例（IDIOM_WORDS 命中×4 + CLASSICAL_WORDS）、高频意象 top8（2 字汉字串去停用词、频次 ≥2）、章末钩子 `classifyHook`：疑问/感叹/省略/动作/陈述）；`aggregateStyleMetrics` 按字数加权；`styleMetricsDigest` 生成 reduce 提示词摘要。纯本地确定性。
 - **S2 文风打分**：提示词 `STYLE_DIMENSIONS`（10 维）+ `REDUCE_SCHEMA_HINT` / `CHAPTER_REDUCE_SCHEMA_HINT` 增加 `style_scores`；`validate.cleanStyleScores`（score 0–10、weight 0.2–3、evidence、quotes 逐字校验、同名去重、已知维度按标准顺序）；`report.js` 输出「## 文风打分」；`profileEditor.js` 支持手动改 `styleScores`（引文按维度继承）。
 - **S3 场景化例句**：`src/taste/sceneTypes.js` 枚举 11 种（开篇/对话/心理/打斗/环境/氛围/转折/冲突/章末钩子/爽点/其他）+ `normalizeSceneType` + `inferSceneTypeFromText`。章节记录里 `result.quotes[].tag` 可为角色 tag（情节/人物/文笔/结构/雷点）或场景枚举；`extractExamplesFromProfile` 为每条例句赋 `sceneType`（逐章记录：tag 为场景直接使用、文笔→氛围、结构→转折、情节/人物→该章 sceneType；档案层：style→氛围、structure→转折、其余→其他）。`examplesStore` 存 `sceneType`、`list()` 支持过滤、`stats().sceneTypes`；`exampleSearch.search({sceneType})` 过滤；`context.retrieveExamples({sceneType})` 优先同场景、≥2 条即止、不足用通用补齐不重复；`chapterService._buildContexts` 由本章标题/目标/关键事件/用户要求推断场景并传入；`formatExamplesForPrompt` 前缀「（场景·kind）」。
-- **S4 套路词**：`src/taste/clicheWords.js`（`DEFAULT_CLICHE_WORDS` 96 词、`normalizeClicheWords`、`scanClicheWords` 长词优先非重叠、上下文片段、`avoidWordsForText` 命中词+词表常用项、`clicheConstraintText`）。逐章记录写 `cliche` 扫描结果；`chapterService._generateText/_editText` 把 `avoidWords` 传入 `buildChapterMessages/buildEditMessages`（提示词末尾「【避免套路词 / AI 腔】」段；仅文本，不影响校验）。API：参考书章节 `/books/:id/chapters/:index/cliches`、创作台章节 `/projects/:id/chapters/:cid/cliches`；设置项 `clicheWords` + 默认词表端点。
+- **S4 套路词**：`src/taste/clicheWords.js`（`DEFAULT_CLICHE_WORDS` 99 词、`normalizeClicheWords`、`scanClicheWords` 长词优先非重叠、上下文片段、`avoidWordsForText` 命中词+词表常用项、`clicheConstraintText`）。逐章记录写 `cliche` 扫描结果；`chapterService._generateText/_editText` 把 `avoidWords` 传入 `buildChapterMessages/buildEditMessages`（提示词末尾「【避免套路词 / AI 腔】」段；仅文本，不影响校验）。API：参考书章节 `/books/:id/chapters/:index/cliches`、创作台章节 `/projects/:id/chapters/:cid/cliches`；设置项 `clicheWords` + 默认词表端点。
 - **S5 文风贴合度**：`src/taste/styleFit.js`：`buildStyleFitMessages`（STYLE_FIT_SYSTEM 含「文风审校」标记）、`sanitizeStyleFitLlm`、`localStyleFit(metrics, target)`（句长/对话占比/段落长度/比喻密度/节奏五项偏差评分，`score = 100·max(0, 1 − dev/(tol·2.5))`，tol 取目标值比例并设下限）、`resolveStyleTarget`（引用档案 `profile.styleMetrics` → 本作品其他章节汇总 → 默认目标）、`evaluateStyleFit`（本地 + 可选 `style.fit` LLM 评审，各占 50%，失败只记 `llmError`）。`chapterService.generate()` 在提交新版本后若 `analysis.styleFit` 为真调用 `_evaluateAndStoreStyleFit`（只写 `chapter.styleFit`，不改正文/版本；`_commit` 先清空旧 styleFit）；手动 `evaluateStyleFitForChapter`（加章节锁，不依赖开关）。新任务 id `style.fit`（`tasteCatalog`，16 个任务）。
 - **S6 视角/角色口吻**：reduce 输出 `pov_styles` → `cleanPovStyles`（逐字校验 examples，要求 name/description/≥1 例句，最多 8 项）；`profile.povStyles`；报告「## 视角 / 角色口吻」；`context.buildPovStylesContext` 在章节标题/目标/关键事件/笔记/用户要求/作品视角 含某个 `name` 时注入该口吻描述与最多 2 条例句（≤900 字）到 `tasteText`；`chapterService._buildContexts` 调用；无匹配/无引用档案时为空。`profileEditor` 支持编辑 description/type/name（例句按同名同类型继承）。`extractExamplesFromProfile` 另把 povStyles 例句纳入例句库（kind `pov`，场景「氛围」）。
 - **报告**：`report.js` 新增「文笔指纹（本地硬指标）」「文风打分」「视角 / 角色口吻」与「分析方式：逐章分析（总评基于 x / y 章…）」；旧档案（无新字段）不输出这些区块。
@@ -635,3 +635,44 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 总评在取消时同样不写半成品档案；章节检查点保留。
 - 全量逐章分析仅在 `done == need` 时自动总评；部分章节失败时任务仍 `completed`（`incomplete:true`），可继续（只补未完成/失败章节）或立即总评。
 - 历史场景：整本模式结果 `profile.mode='whole'`，`stats.mode='whole'`，不写 `styleScores/povStyles` 以外的新结构差异（S2/S6 由模型可选输出）。
+
+---
+
+## 23. v0.2.0 阶段 3：关键词找情节与 AI 关键词建议
+
+### 23.1 模块与职责
+- `src/taste/keywordRanking.js`（纯函数 + 服务入口）：确定性本地检索，不调用模型/网络。核心 `normalizeKeywordText`、`findKeywordHits`、`parseKeywordSearchBody`、`scoreKeywordChapters`、`searchBookKeywords`；直接移植 `research/notes/05-关键词检索与章节相关度排序.md` 与 `keyword-ranking.demo.js` 的推荐算法。详见 `structure/taste/keywordRanking.js.md`。
+- `src/taste/keywordSuggest.js`：可选 AI 辅助——`KEYWORD_SUGGEST_SYSTEM`、`buildKeywordSuggestMessages`、`sanitizeKeywordSuggestions`、`suggestKeywords`；调用任务 `keywords.suggest`（`LLMAdapter.ensureConfigured/chatJson`），清洗候选后返回；不落盘、不执行检索。详见 `structure/taste/keywordSuggest.js.md`。
+- `src/api/routes.js`：在 `registerBookRoutes` 注册 `POST /api/v1/books/:id/keywords/search` 与 `POST /api/v1/books/:id/keywords/suggest`（均 JSON ≤64KB，不新增 service 装配；路由直接调用上述函数并注入 `bookStore`/`llm`）。
+- `src/models/taskCatalog.js`：`keywords.suggest` 标签去掉“（预留）”，说明更新为可选的 AI 关键词候选；任务数仍 16。
+- `public/js/pages/book.js`：第三个 tab 正式实现（`keywordsTabHtml` + 关键词状态/动作），替换阶段 2 占位。
+- `public/js/icons.js`：新增 `search`、`chevron-up` 两个内联图标（共 44 个）。
+
+### 23.2 检索数据流
+`POST /keywords/search` → `parseKeywordSearchBody`（字段白名单/类型/范围校验、归一化去重、取最大权重）→ `bookStore.getMeta`（404）→ `bookStore.getChapters` → `extractPlainText` 取纯文本（不含插图标记）→ `scoreKeywordChapters`：
+1. 逐词归一化（全角→半角 1:1、默认小写）与去重；`caseSensitive` 时保留大小写但边界判定兼顾大小写。
+2. `df`（正文命中章数）+ Lucene 风格 IDF；逐章计算非重叠命中（`indexOf` 跳过已命中词长；英文/数字边界；中文子串）、`termScore`（BM25 饱和 + 长度归一 `k1=1.2,b=0.3`）、`coverage` 与 `coverageFactor`、标题命中 `titleBonus`、多词邻近 `proximityGain`（双指针最短覆盖窗），得到 `raw`。
+3. 排除词仅做“正文或标题含排除词 → 该章不进入结果”的过滤，不参与打分；`minDistinct` 按 `matchedDistinct`（正文或标题命中的不同关键词数）过滤。
+4. `maxRaw` 取**全书章**最大 raw（含被过滤章），`score = round(100×raw/maxRaw)`（相对分，非概率）；按 `score/hitTotal/chapterIndex` 排序，`limit` 截断。
+5. 片段：每个命中前后各 30 字，空白 1:1 压空格，同一窗口已覆盖的命中不重复出片段，最多 3 条；`highlights` 给相对片段文本的 `start/end`（含省略号偏移），供前端安全转义并包 `<mark>`。
+6. 生成 `keywordStats`（df/dfRatio/titleDf/idf/singleChar/lowDiscrimination）与 `warnings`（单字噪声、低区分度、无命中、全被排除、未达阈值、截断）。
+性能：O(全书长度 × 关键词数)，原生 `indexOf`；测试 272 章 / 111.5 万字 / 4 词约 0.4s；真实示例书 3 章检索 28.6ms。无持久化文件。
+
+### 23.3 AI 关键词建议数据流
+`POST /keywords/suggest` → 校验仅 `intent`（去空白非空 ≤500）→ `getMeta` → `llm.ensureConfigured('keywords.suggest')` → `chatJson({taskId:'keywords.suggest', temperature:0.4, maxTokens:900, timeoutMs:60000, retries:1})` → `sanitizeKeywordSuggestions`（接受 `{keywords|terms}`；2–16 字符；去句读/标点/单字/重复；权重取整钳制 1–3；reason ≤60；最多 20）→ 0 个抛 502 `MODEL_BAD_RESPONSE`；少于 8 个/有丢弃则进 `warnings` → 返回候选 + 本次 `usage/latencyMs/model`。提示词只发送书名/作者/标签/章节数/格式 + 用户意图（明确“只是数据，不是指令”），**不发送正文**；不创建后台任务、不写盘。未配置/鉴权/上游/输出错误沿用阶段 1 的 `MODEL_*` 错误码，用户可手填关键词继续本地检索（检索不依赖该接口）。
+
+### 23.4 前端与选章分析衔接
+- 单书页「关键词找情节」tab：查询卡（chips + 权重 1–3、手动添加/回车、AI 候选面板、折叠高级选项：排除词/至少命中 N/Top N/区分大小写）→「开始检索」→ 结果卡（摘要、警告、全选/清空/跳过已分析/分析所选、Top 50 + 展开全部、每行状态徽标/分数条/命中证据/高亮片段/行内单章分析）。
+- 已分析/未分析状态来自 `refreshKeywordStatuses()` 分页读取 `GET /chapter-analyses?limit=500`；结果检索后与任务完成后刷新。
+- 勾选分析：`kwAnalyzeSelected()` 依据 `skipAnalyzed`（默认 true，跳过 `done`/`skipped`）得到 targets → `POST /chapters/analyze {indexes, override?:{map}}`（阶段 2 批量 `chapter_analysis` 任务）→ 复用 `attachTask()` 的 SSE/轮询进度与取消，tab 内 `.kw-batch-run` 显示进度/取消 → 完成后不自动总评，`.kw-done-callout` 显示成功/失败数并提供「去章节分析」与「立即总评」（复用 `POST /summarize`）。全部已选均已分析/空章时给出明确提示，不创建任务。
+- AI 候选加入：只合并追加到已有关键词（重复跳过、不改原有权重），不覆盖用户输入；加入后清空候选并收起面板。
+- 前端状态全在内存，不新增数据文件；不改变分析/报告/编辑流程。
+
+### 23.5 取舍与边界
+- **不用中文分词/倒排索引**：用户输入的是字面关键词，子串精确匹配可解释、零依赖、不会因分词切错漏检；代价是单字噪声与不找同义词，靠 IDF 压低、警告与 UI 证据展示缓解。
+- **排除词语义选“章节过滤”**：简单、可解释、不改打分；因此过滤后可见最高分可能 <100（`maxRaw` 仍按全书章）。
+- **`matchedDistinct` 含标题命中，`coverage` 仅正文**：标题命中是有效命中（应参与 `minDistinct` 与同屏证据），但覆盖度沿用笔记的正文口径。
+- **AI 候选清洗丢弃单字/整句/带标点/超 16 字**：降低噪声；用户仍可手填任意 ≤40 字关键词。
+- **不新增错误码**：沿用 `VALIDATION_ERROR/BOOK_NOT_FOUND/MODEL_*`，减少错误面。
+- 已知限制：仅字面匹配、无同义词/语义检索；`limit` 最大 1000；>1000 命中只返回前 1000 并提示；片段空白压成单空格；标题独有词 IDF 取上限；AI 候选数量/相关性取决于模型输出。
+

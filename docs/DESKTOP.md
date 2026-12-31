@@ -255,3 +255,51 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 - 打包版 exe 在本机同样需要 CLI `--no-sandbox --disable-gpu` 才能启动（旧内核/无 GPU 会话），启动器 `dist/知鱼 DeepFin.exe` 目前只处理沙箱兼容参数，最终阶段需检查并补充 `--disable-gpu` 等开关（如需要）。
 - 更新 `tests/ui/desktop-smoke.mjs`（旧断言 `#apiBox input[type=password].length===3` 已不适用于新设置页；新 UI 密钥输入仅在通道弹窗中）并在新 exe 上重跑；对便携版/安装包做 `desktop-smoke` 复测。
 - 验证新 exe 中设置页「模型与思考」通道/任务分配、主题持久化、圆角标题栏与最大化/还原。
+
+---
+
+## 12. v0.2.0 最终打包（2027-01-01）与桌面 exe 实测
+
+### 12.1 最终构建产物（`dist/`，gitignore）
+| 文件 | 字节 | 显示大小 | SHA256（小写） | 说明 |
+|---|---:|---:|---|---|
+| `dist\知鱼 DeepFin.exe` | 14,336 | 14 KB | `086d8807ca6c166420c55d209334287a42f3fcb53035ebcea10c0432a58b7711` | 启动器（.NET WinExe，程序集/文件版本 0.2.0.0）；旧内核自动追加 `--no-sandbox` |
+| `dist\DeepFin-0.2.0-portable.exe` | 80,494,043 | 76.77 MB | `f8a394cf0778bc30eb4311bed088c90c034928b484ada2b62ccb05f0458ec346` | 便携版（NSIS portable）；数据在 `<exe目录>\data` |
+| `dist\DeepFin-Setup-0.2.0.exe` | 87,864,731 | 83.79 MB | `da84779ccf65d565458dc21725ca56193fd89242aab05f0878220585b47d9830` | NSIS 安装包；数据 `%APPDATA%\DeepFin\data`（未签名） |
+
+- 同目录还有 `DeepFin-Setup-0.2.0.exe.blockmap`、`latest.yml`、`win-unpacked\`（electron-builder 生成的更新元数据/解包目录；均不入库）。
+- 旧 v0.1.0 产物（`DeepFin-0.1.0-portable.exe`、`DeepFin-Setup-0.1.0.exe`、旧 blockmap）已删除，避免混淆；`dist\data`、`dist\.deepfin-runtime` 测试运行目录已清理。源码旧历史与 v0.1.0 Release Notes 保留不动。
+- 构建时间：安装包 00:43:58、便携版 00:52:47、启动器 00:52:54（2027-01-01）。
+- 代码签名：未配置证书，electron-builder 记录 `no code signing certificate configured, signing is skipped`（三个 exe 均未签名，SmartScreen 提示属预期）。
+
+### 12.2 本机构建网络问题与处理（实际记录）
+- 本机（Windows Server 2019 17763）环境中 HTTP(S)_PROXY 指向本机代理且 `ELECTRON_RUN_AS_NODE=1` 在宿主环境里设置；electron-builder 默认会从 GitHub 下载/解包 Electron 33.4.11。首次运行 `npm.cmd run build:win` 在 `downloaded label=electron progress=100%` 后长时间无进展；检查发现它在 `downloadArtifactToFile` 的 lock 后卡在网络获取。
+- 手动中断构建后，`%TEMP%\eb-dl-df287302cf5b7f3828c4.lock.lock`（proper-lockfile 锁目录）残留，下一次构建会等待该锁（stale 10 分钟）；确认无构建进程后删除该锁目录再重试。
+- 清除代理变量并直连 GitHub 仍卡在 Electron 下载；改用本机已安装的 Electron 33.4.11 分发，跳过网络下载：
+  ```powershell
+  $env:ELECTRON_RUN_AS_NODE=$null
+  $env:HTTP_PROXY=$null; $env:HTTPS_PROXY=$null; $env:http_proxy=$null; $env:https_proxy=$null; $env:ALL_PROXY=$null
+  node scripts/make-icon.mjs
+  node node_modules/electron-builder/cli.js --win nsis portable --x64 --config.electronDist=node_modules/electron/dist
+  node scripts/build-launcher.mjs
+  ```
+  其中 `--config.electronDist=node_modules/electron/dist` 让 electron-builder 使用“已解包的 Electron 分发”并直接复制到 `dist\win-unpacked`；随后 `build-launcher.mjs` 重新编译启动器（0.2.0.0）。`--config.electronDist=...` 必须用 `--config.` 前缀（`-c.electronDist=...` 会被当作配置文件路径而报 ENOENT）。
+- 打包耗时长主要在 NSIS/portable 的 7z 最高压缩（本机每个约数分钟）；不是卡死。构建成功后临时 `deepfin-0.2.0-x64*.nsis.7z` 已自动清理。
+- `npm.cmd run build:win` 脚本本身仍按默认路径下载 Electron；如果未来网络正常可直接使用；受限网络按上面的分步方式。发布说明/README 已如实标注。
+
+### 12.3 最终 exe 桌面自测 `npm.cmd run smoke:desktop`（9/9 步通过）
+- 运行：`node tests/ui/desktop-smoke.mjs`（未传参数，自动选择 `dist\知鱼 DeepFin.exe` → 启动器 → `DeepFin-0.2.0-portable.exe` → Electron 窗口；启动器/主进程按旧内核策略加 `--no-sandbox`）。**总耗时 47.1s**（首次解压/窗口出现约 30.5s）。
+- 结果文件：`tests/smoke/last-desktop-result.json`（gitignore）；`ok=true`、9 步全通过、`pageErrors {jsErrors:[], consoleErrors:[], cspViolations:[]}`。
+- 步骤与结果：
+  1. 启动 .exe 并发现独立桌面窗口（CDP，30.5s；目标 `http://127.0.0.1:8787/`）✔
+  2. 页面加载：标题「知鱼 DeepFin」、preload 只读标志存在、`window.require/process` 未暴露；**圆角（标题栏顶部 12px / 根容器底部 12px）+ 自绘标题栏 3 个窗口按钮**；JS/CSP 0 ✔
+  3. 运行信息：`packaged=true`、`portableMode=true`、后端仅 `127.0.0.1:8787`、数据目录 `dist\data`、userData `dist\.deepfin-runtime`；健康检查正常 ✔
+  4. 真实导入 `sample-book.txt`（3 章）→ 书库书卡 + `dist\data\books\<id>\meta.json`/`chapters.json` 落盘；截图 `desktop-exe-library.png` ✔
+  5. **单书页三 tab →「关键词找情节」本地检索**：输入「林晚」→ 添加 → 开始检索（无模型 Key）→ 命中 3 章、高亮片段、勾选第 1 条 → 分析栏「已选 1 章」；未调用模型；截图 `desktop-exe-book-keywords.png`（新增）✔
+  6. 设置页新布局：通道卡片（未配置 Key 的 DeepSeek 官方/硅基流动）、**16 个任务行/14 个文本思考滑条**（含「AI 关键词建议」不再预留、`style.fit`）、分析与文笔（默认分析方式/短章合并/词表）、人设/外观/更新/应用间通信/关于；`#apiBaseUrl` 与动态端口一致；密码框均为空；截图 `desktop-exe-settings.png`（更新）✔
+  7. 示例数据 → 新建作品 → 创作台渲染（标题/对话/大纲/章节目录/人物/圣经/导出）且 `projects/` 落盘；截图 `desktop-exe-studio.png`（更新）✔
+  8. 画图工坊：侧栏 6 项、15 预设、人物空态/自由创作可输入、无画图模型引导且按钮禁用；截图 `desktop-exe-art.png`（更新）✔
+  9. `window.close()` → 启动器/便携版/Electron 退出（exit 0）→ 端口释放（连接失败）；测试数据清理 ✔
+- 首次运行时桌面自测在“页面加载”步骤失败：断言 `.app` 的 `borderTopLeftRadius` 应 >0，但实际 CSS 是标题栏顶部 12px + `.app` 底部 12px（`.app` 顶部为 0）；属测试断言错误，已改为分别检查标题栏顶部与根容器底部圆角并复跑 9/9。失败截图 `_desktop-fail.png` 已删除；首次失败遗留的测试数据（`dist\data`、`dist\.deepfin-runtime`）已手动清理。
+- 截图（`docs/screenshots/` 共 **54 张**）：桌面 exe 5 张 `desktop-exe-{library,book-keywords,settings,studio,art}.png` 均为最终 v0.2.0 exe 实测且已更新；浏览器截图 43 张（v0.2.0 最终 `real-ui.mjs` 生成）；开发模式 Electron 窗口截图 6 张（`desktop-window-*`，阶段 1，v0.2.0 窗口代码未变）。
+- 未做：NSIS 安装包的静默安装/卸载自动化验证（沿用 v0.1.0 未验证记录）；`desktop-dev.mjs` 本轮未重跑；真实 `smoke:release`/`smoke:art`/`smoke:chapter` 本轮未重跑。

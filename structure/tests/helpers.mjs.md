@@ -83,3 +83,10 @@ const up = await startMockUpstream(handler);
   - '逐章分析记录' + '小说口味分析师'：'chapterReduceCalls++'、'lastChapterReducePrompts'；'chapterReduceFailCount' 可返回 500；解析 user 中 JSON 数组；从所有记录 quotes/anchor 收集有效原句（source 归到对应章），返回完整档案（overall/style×2/structure/content/avoids/plot_type_profiles + 'style_scores' 10 维（第 3 维 weight 1.5、evidence、quotes）+ 'pov_styles' 林晚(character) 与 第三人称限知(pov)，examples 过滤为有中文且非「未找到可用引文」）。
 - 'createCreativeMockHandler' 未识别提示词仍回退内部 taste mock（其 state 在 'state.tasteState'），所以创作 E2E 的逐章/style.fit 计数需读 'state.tasteState'。
 - 旧整本 mock（01 分块/02 汇总/03 全局）与创作 mock（04–09、圣经、画图、场景描述等）输出未改。
+
+---
+
+## v0.2.0 阶段 3 增补（mock 上游：AI 关键词建议 keywords.suggest）
+- `createTasteMockHandler` 初始 state 新增：`keywordSuggestCalls=0`、`lastKeywordSuggestPrompts=[]`（`{sys,user}` 列表）；可外部预设 `keywordSuggestFail`（返回 500）、`keywordSuggestKeywords`（自定义候选数组）、`keywordSuggestBadJson`（返回非 JSON 文本，触发 `MODEL_BAD_RESPONSE`）。
+- 新分支（位于 OK 握手之后、style.fit 之前）：`sys.includes('检索策略助手')` → `keywordSuggestCalls++`、记录 prompt；`keywordSuggestFail` → 500；`keywordSuggestBadJson` → 纯文本；否则返回 10 个默认候选：当众(3)/对峙(3)/难堪(2)/醋意(2)/冷笑(2)/沉默(2)/修罗场(3)/打脸(2)/目光(1)/转身(1)（带 `reason`），用 `chatBody(JSON.stringify({keywords}))` 包装。
+- `createCreativeMockHandler` 内嵌的 taste mock 仍挂在 `state.tasteState`，其 `keywordSuggestCalls/lastKeywordSuggestPrompts` 供浏览器 E2E 断言。旧分支与计数不变。

@@ -44,7 +44,7 @@ export const TASKS = Object.freeze([
   { id: 'taste.map', label: '口味分析·章节/分块抽取', capability: 'text', group: 'taste', description: '单书分析 01：逐块抽取风格/结构/内容/雷点/情节类型与引文。' },
   { id: 'taste.reduce', label: '口味分析·汇总/总评', capability: 'text', group: 'taste', description: '单书分析 02：把分块观察汇总成单本口味报告与总评。' },
   { id: 'taste.global', label: '我的口味·全局画像/重新归纳', capability: 'text', group: 'taste', description: '03：由已分析书籍归纳全局口味画像。' },
-  { id: 'keywords.suggest', label: 'AI 关键词建议（预留）', capability: 'text', group: 'taste', description: '后续阶段：关键词检索与分章相关度使用，当前仅预留任务分配。' },
+  { id: 'keywords.suggest', label: 'AI 关键词建议', capability: 'text', group: 'taste', description: '关键词找情节：把想看的情节/场景/情绪描述转为 8–12 个字面关键词候选（可选辅助；检索本身为本地确定性算法）。' },
   { id: 'style.fit', label: '文风贴合度评估（S5）', capability: 'text', group: 'taste', description: 'S5：逐章生成/改写后自动评估或手动重评，对比本书文风目标给出 0–100 分与理由（默认关闭）。' },
   { id: 'outline', label: '故事设定与分章大纲', capability: 'text', group: 'writing', description: '04：生成故事核心、人物、世界、主线、伏笔与分章大纲。' },
   { id: 'chapter.write', label: '逐章正文生成', capability: 'text', group: 'writing', description: '05：按大纲与上下文生成整章正文（含全自动连写）。' },
