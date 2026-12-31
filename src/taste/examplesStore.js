@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteFile, ensureDir, readJson } from '../core/atomic.js';
 import { newId } from '../core/ids.js';
+import { normalizeSceneType, DEFAULT_SCENE_TYPE } from './sceneTypes.js';
 
 const EMPTY = () => ({ version: 1, updatedAt: null, examples: [] });
 
@@ -67,15 +68,16 @@ export class ExamplesStore {
 
   /**
    * 列出例句（默认不含向量；includeSample=false 时不含示例数据）。
-   * @param {{bookId?:string, type?:string, kind?:string, includeSample?:boolean, limit?:number, offset?:number}} [opts]
+   * @param {{bookId?:string, type?:string, kind?:string, sceneType?:string, includeSample?:boolean, limit?:number, offset?:number}} [opts]
    */
-  async list({ bookId, type, kind, includeSample = false, limit = 50, offset = 0 } = {}) {
+  async list({ bookId, type, kind, sceneType, includeSample = false, limit = 50, offset = 0 } = {}) {
     await this.init();
     let items = this._data.examples.slice();
     if (!includeSample) items = items.filter((e) => !e.sample);
     if (bookId) items = items.filter((e) => e.bookId === bookId);
     if (type) items = items.filter((e) => e.type === type);
     if (kind) items = items.filter((e) => e.kind === kind);
+    if (sceneType) items = items.filter((e) => (e.sceneType || DEFAULT_SCENE_TYPE) === sceneType);
     items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(a.id).localeCompare(String(b.id)));
     return { total: items.length, items: items.slice(offset, offset + limit).map(publicExample) };
   }
@@ -102,6 +104,7 @@ export class ExamplesStore {
           type: d.type || '未分类',
           text: d.text,
           source: d.source || '',
+          sceneType: normalizeSceneType(d.sceneType),
           createdAt: ts,
           sample: Boolean(sample),
           vector: null,
@@ -166,12 +169,15 @@ export class ExamplesStore {
     const all = this._data.examples;
     const byType = new Map();
     const byKind = new Map();
+    const byScene = new Map();
     const models = new Map();
     let withVector = 0;
     let sample = 0;
     for (const e of all) {
       byType.set(e.type, (byType.get(e.type) || 0) + 1);
       byKind.set(e.kind, (byKind.get(e.kind) || 0) + 1);
+      const st = e.sceneType || DEFAULT_SCENE_TYPE;
+      byScene.set(st, (byScene.get(st) || 0) + 1);
       if (e.sample) sample++;
       if (Array.isArray(e.vector) && e.vector.length > 0) {
         withVector++;
@@ -185,6 +191,7 @@ export class ExamplesStore {
       withVector,
       types: [...byType.entries()].map(([type, count]) => ({ type, count })).sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
       kinds: [...byKind.entries()].map(([kind, count]) => ({ kind, count })),
+      sceneTypes: [...byScene.entries()].map(([sceneType, count]) => ({ sceneType, count })).sort((a, b) => b.count - a.count || a.sceneType.localeCompare(b.sceneType)),
       embeddingModels: [...models.entries()].map(([model, count]) => ({ model, count })),
       updatedAt: this._data.updatedAt,
     };

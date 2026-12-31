@@ -36,3 +36,12 @@ data/taste/global.json、data/books/<id>/profile.json、data/projects/<id>/{chap
 
 ## 里程碑 4 增补
 - `buildRecap` 的上一章结尾、原书章节节选、`splitPassages` 全部先经 `extractPlainText` 去插图标记（参考书 `asset:` 与作品 `img:` 均不进入模型上下文）；口味分析/摘要/写作提示词只含文字。
+
+---
+
+## v0.2.0 阶段 2 增补（S3 同场景例句优先 / S6 口吻上下文）
+- 'retrieveExamples({exampleSearch, query, limit=4, includeSample=false, sceneType=null})'：内部 'tryModes(extra)' 保持 auto→local 回退；无 sceneType 时与原行为一致（返回 'sceneTypeApplied:null, sceneTypeMatched:0'）；有 sceneType 时先搜同场景，达到 'min(limit,2)' 条即返回（'sceneTypeMatched' 为同场景条数）；不足 2 条再做通用检索并用 id/text 去重补齐到 limit（'warning/error' 取通用结果的优先）。
+- 'formatExamplesForPrompt(items, {maxChars})'：例句行前缀增加场景（'it.sceneType && it.sceneType !== '其他'' 时 '（场景·kind）'），其余同旧版。
+- 新增 'buildPovStylesContext({project, chapter, userRequest='', bookStore, maxChars=900}) -> Promise<string>'：读取项目 'profileIds'（排除 global）对应档案的 'povStyles'；当 'name' 出现在 'chapter.title/goal/keyEvent/notes + project.perspective + userRequest' 中时输出 '【视角 / 角色口吻参照（…）】' 块：'【叙述视角|角色口吻·name】description' + 最多 2 条 '- 例句：“…” —— 出处'；最多 8 行文本后截断；无匹配/无引用档案返回 ''''。
+- 被 'chapterService._buildContexts' 调用：tasteText 末尾追加口吻块；新增返回值 'povText' 与 'sceneType'。
+- 测试：'tests/style-enhance.test.mjs'（'retrieveExamples' 单元、'buildPovStylesContext' 单元与 E2E 注入断言）。

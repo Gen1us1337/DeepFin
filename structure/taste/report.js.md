@@ -47,3 +47,10 @@ await bookStore.saveReport(bookId, md);
 
 ## 限制 / 备注
 纯文本渲染，不转义 Markdown 特殊字符（引文/结论按原文输出；显示端自行按 Markdown 渲染，本机数据来源可信但仍建议前端转义 HTML）；不生成 HTML/PDF；表格布局未使用；章节标题等由 `meta` 回退。若 `profile.overall` 为空（不应发生）显示“（暂无）”。
+
+---
+
+## v0.2.0 阶段 2 增补（报告新区块）
+- 在「总体画像」之后按需输出：'## 文笔指纹（本地硬指标）'（profile.styleMetrics：句长均值/中位/标准差、短句/长句占比、对话占比、段落均长、比喻词 perK、成语文言比例、标点密度与 ？！…— 计数、人称频率、章末钩子、高频意象 top8）；'## 文风打分'（profile.styleScores：维度、score/10、权重、依据、引文）；'## 视角 / 角色口吻'（profile.povStyles：名称（叙述视角/角色口吻）、描述、例句）。任一字段缺失/空数组时不输出对应区块（旧档案报告保持原样）。
+- 「分析说明」新增：逐章模式（'p.mode==='chapter'' 或 'stats.mode==='chapter''）输出「分析方式：逐章分析（总评基于 x / y 章…）」，仅部分章节时注明「仅基于已完成章节」。
+- 纯函数、无副作用；由 analyzer '_finalizeProfile'、profileEditor 'saveManualBookProfile' 调用；测试断言见 'tests/chapter-analysis-v2.test.mjs'、'tests/style-enhance.test.mjs' 与真实冒烟。

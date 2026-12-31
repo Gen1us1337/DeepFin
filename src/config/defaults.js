@@ -1,4 +1,5 @@
 import { buildDefaultTaskModels } from '../models/taskCatalog.js';
+import { DEFAULT_CLICHE_WORDS } from '../taste/clicheWords.js';
 
 /**
  * DeepFin 默认设置（最低优先级）。合并顺序：
@@ -49,6 +50,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
     temperature: 0.2,
     maxMapRetries: 1,
     updateGlobalByDefault: true,
+    // v0.2.0 阶段 2：逐章分析（默认）/ 整本分析；短章合并；并发；S1/S5 开关；S4 套路词表
+    defaultMode: 'chapter', // chapter | whole
+    shortMerge: { enabled: true, threshold: 1500, maxBatchChars: 6000 },
+    concurrency: 3, // 1~4
+    styleMetrics: true, // S1 文笔硬指标（纯本地）
+    styleFit: false, // S5 文风贴合度自评（style.fit 任务）
+    clicheWords: [...DEFAULT_CLICHE_WORDS],
   },
   // 创作引擎：章节写完后是否自动跑一致性自检 / 更新故事圣经与滚动摘要
   creation: {
@@ -64,6 +72,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 export const ENUMS = Object.freeze({
   theme: ['light', 'dark', 'system'],
+  'analysis.defaultMode': ['chapter', 'whole'],
   'retrieval.mode': ['auto', 'local', 'vector'],
   'embedding.provider': ['siliconflow', 'custom', 'local'],
   'channels.provider': ['deepseek', 'siliconflow', 'openrouter', 'openai', 'custom'],

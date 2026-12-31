@@ -56,3 +56,11 @@ await store.getProfile(id);                      // null 或档案对象
 - import `extractPlainText`：`create` 章节 `charCount` 改为纯文本去空白字数；支持 `input.assets`（校验 `id/file/ext` → 写 `assets/<file>` 与 `assets.json`，`meta.imageCount`/`assetCount`），无图也写空 `assets.json`。
 - 新增 `getAssets(id) -> assets[]`、`readAsset(id, assetId) -> {buffer, mime, fileName}`：`assetId` 白名单 `^[A-Za-z0-9_-]{1,40}$`，只在 `assets/` 下读取 png/jpg/jpeg/gif/webp；不存在 404 `ASSET_NOT_FOUND`。
 - `deleteBook` 随目录删除 assets；不改动既有 chapters/meta 字段（新增 `imageCount/assetCount`）。
+
+---
+
+## v0.2.0 阶段 2 增补（逐章检查点 / S1 指标文件）
+- 目录布局新增：'chapter-analyses.json'（逐章分析检查点）、'styleMetrics.json'（S1 文笔硬指标）。
+- 'getChapterAnalyses(id) -> {schemaVersion:1, bookId, updatedAt, chapters:{}}'（文件不存在/损坏返回空结构；不抛错）；'saveChapterAnalyses(id, data)'（补 schemaVersion/bookId，'writeJson'）——checkpoint 读写。
+- 'getStyleMetrics(id) -> object|null'；'saveStyleMetrics(id, data)'（补 'schemaVersion:1, bookId'）。
+- 其他方法（create/updateMeta/getProfile/saveExtractions 等）语义不变；并发写由调用方（analyzer 的 persistChain）串行化。

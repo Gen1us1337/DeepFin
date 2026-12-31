@@ -292,7 +292,37 @@ export function sanitizeSettingsPatch(patch) {
             secOut.temperature = v;
           } else if (k === 'maxMapRetries') secOut.maxMapRetries = checkInt(v, `analysis.${k}`, 0, 3);
           else if (k === 'updateGlobalByDefault') secOut.updateGlobalByDefault = checkBool(v, `analysis.${k}`);
-          else throw invalid(`analysis.${k}`, '未知设置项');
+          else if (k === 'defaultMode') {
+            if (!ENUMS['analysis.defaultMode'].includes(v)) throw invalid('analysis.defaultMode', `可选值：${ENUMS['analysis.defaultMode'].join(' / ')}`);
+            secOut.defaultMode = v;
+          } else if (k === 'shortMerge') {
+            if (!isPlainObject(v)) throw invalid('analysis.shortMerge', '必须是对象');
+            const sm = {};
+            for (const [sk, sv] of Object.entries(v)) {
+              if (sk === 'enabled') sm.enabled = checkBool(sv, 'analysis.shortMerge.enabled');
+              else if (sk === 'threshold') sm.threshold = checkInt(sv, 'analysis.shortMerge.threshold', 200, 10000);
+              else if (sk === 'maxBatchChars') sm.maxBatchChars = checkInt(sv, 'analysis.shortMerge.maxBatchChars', 1000, 30000);
+              else throw invalid(`analysis.shortMerge.${sk}`, '未知设置项');
+            }
+            secOut.shortMerge = sm;
+          } else if (k === 'concurrency') secOut.concurrency = checkInt(v, 'analysis.concurrency', 1, 4);
+          else if (k === 'styleMetrics') secOut.styleMetrics = checkBool(v, 'analysis.styleMetrics');
+          else if (k === 'styleFit') secOut.styleFit = checkBool(v, 'analysis.styleFit');
+          else if (k === 'clicheWords') {
+            if (!Array.isArray(v)) throw invalid('analysis.clicheWords', '必须是字符串数组');
+            if (v.length > 300) throw invalid('analysis.clicheWords', '最多 300 个词');
+            const seen = new Set();
+            const list = [];
+            for (let i = 0; i < v.length; i++) {
+              if (typeof v[i] !== 'string') throw invalid(`analysis.clicheWords[${i}]`, '必须是字符串');
+              const w = v[i].replace(/\s+/g, ' ').trim();
+              if (!w) continue;
+              if (w.length > 30) throw invalid(`analysis.clicheWords[${i}]`, '单个词条不能超过 30 字');
+              if (seen.has(w)) continue;
+              seen.add(w); list.push(w);
+            }
+            secOut.clicheWords = list;
+          } else throw invalid(`analysis.${k}`, '未知设置项');
         }
         break;
       }
@@ -422,6 +452,10 @@ export class SettingsStore {
     if (r.chunkOverlapChars >= r.chunkTargetChars) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'retrieval.chunkOverlapChars 必须小于 chunkTargetChars', { status: 400 });
     }
+    const sm = effective.analysis?.shortMerge;
+    if (sm && sm.threshold > sm.maxBatchChars) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'analysis.shortMerge.threshold 不能大于 maxBatchChars', { status: 400, details: { field: 'analysis.shortMerge.threshold' } });
+    }
     if (effective.apiToken.enabled && !(typeof effective.apiToken.token === 'string' && effective.apiToken.token.length >= 8)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, '启用 API Token 前请先设置至少 8 位的 token', { status: 400, details: { field: 'apiToken.token' } });
     }
@@ -490,6 +524,9 @@ export class SettingsStore {
           if (isSecret) {
             if (value === KEEP) continue; // 不改 saved，也不清除 env 层
             nextSaved[section][key] = value; // "" 表示显式清空
+          } else if (section === 'analysis' && key === 'shortMerge' && isPlainObject(value)) {
+            // 嵌套对象部分更新：保留未提交的 threshold / maxBatchChars（切换 enabled 不应把自定义阈值重置为默认）
+            nextSaved[section][key] = { ...(isPlainObject(nextSaved[section]?.[key]) ? nextSaved[section][key] : {}), ...value };
           } else {
             nextSaved[section][key] = value;
           }

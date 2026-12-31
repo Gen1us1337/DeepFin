@@ -327,3 +327,45 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 
 - `package.json` `version: 0.2.0`；未重新打包 `dist/`。
 - `README.md` / `CHANGELOG.md` 标注 v0.2.0 进行中（最终打包与发布由后续阶段完成）。
+
+---
+
+## 18. v0.2.0 阶段 2 开发补充（逐章分析 / 文笔增强 / S5 / 测试）
+
+### 18.1 常用命令
+
+- `npm.cmd test`：`node --test --test-concurrency=1`（113 个用例；新增 `tests/chapter-analysis-v2.test.mjs` 13 个、`tests/style-enhance.test.mjs` 4 个；旧用例显式传 `mode:'whole'` 以保留整本流程回归）。
+- `node tests/ui/real-ui.mjs`（`npm run smoke:ui`）：无头 Edge + mock 上游浏览器 E2E；新增/改写单书页 6 个步骤、设置页「分析与文笔」、创作台章节视图 S4/S5，以及 4 张新截图。
+- `npm run smoke:chapter`（`node tests/smoke/real-chapter-analysis.mjs`）：真实 DeepSeek 逐章分析小成本冒烟（≤12 次文本调用硬上限；正常 6 次 + 重试）。2027-01-01 实测 7/7 通过：文本调用 7 次（含 1 次分析级重试）、embedding 2 次，累计输入 15,208 / 输出 24,532 tokens；结果写入 `tests/smoke/last-chapter-analysis-result.json`（gitignore）。
+- 旧 `npm run smoke:real` / `smoke:release` 的整本流程保持 `mode:'whole'` 不变。
+
+### 18.2 mock 上游扩展（`tests/helpers.mjs`）
+
+- `createTasteMockHandler`（也被 `createCreativeMockHandler` 兜底复用）新增按系统提示词识别：
+  - `你是一位严谨的小说逐章分析师`：解析 `=== 章节 index=N | … ===` 块，按章返回 `{chapters:[{index, summary, sceneType, plotPoints, characters, plotTypes, style, structure, cautions, quotes[{text,tag}], anchor}]}`，引文取该章真实句子。state：`chapterCalls / lastChapterPrompts / chapterInflight / chapterMaxInflight / chapterDelayMs`（延迟，取消与并发测试用）、`chapterFailCounts{index:n}`（前 n 次返回 500）、`chapterInvalidCounts{index:n}`（前 n 次返回 1 条无效引文 → 降级/重试）。
+  - `逐章分析记录` + `小说口味分析师`：解析 user 中「逐章分析记录（JSON 数组）：」到「请汇总成单书口味报告」之间 JSON，返回含 `style_scores`（10 维、第 3 维 weight 1.5）与 `pov_styles`（林晚/第三人称限知，引文取记录中有效原句）的完整档案。state：`chapterReduceCalls / lastChapterReducePrompts / chapterReduceFailCount`。
+  - `文风审校`（style.fit）：返回 `{score:76, subScores, reasons}`（`state.styleFitScore` 可改；`state.styleFitFail` 返回 500）。state：`styleFitCalls / lastStyleFitPrompts`。
+- Embedding mock 响应新增 `usage.prompt_tokens = inputs.length*8`，用于断言 `usage.embeddingTokens`。
+
+### 18.3 测试用例覆盖（`tests/chapter-analysis-v2.test.mjs`）
+
+1. `buildChapterUnits`（合并、maxBatchChars、关闭、onlyIndexes、空章）；`chapterProgress`。
+2. S1 指标确定性/对话占比/句长/人称/标点/钩子/汇总；S4 词表 50–100 条 + 长词优先非重叠 + 规范化；S3 枚举归一/推断；S5 `localStyleFit`；逐章提示词（章节块、逐章总评结构、硬指标摘要）。
+3. E2E：默认逐章（3 短章合并 1 次调用 + 自动总评）→ profile（S1/S2/S6/S3、逐字引文、报告区块、lastRun/usage/lastActivity）→ 单章重分析（reduce 不增、stale=true、旧档案保留）→ 立即总评（calls=1、stale=false、autoSummarized=false）→ 再次 analyze 409。
+4. 只分析 1 章不自动总评 → 立即总评 basedOn=1/3 → 批量 indexes:[1] → stale → 继续分析只补 1 章并自动总评 → reset 清空重做 → 非法参数/越界/批量校验。
+5. 逐字校验降级只影响该章（2 次尝试、保留 2/3 引文）→ 上游 500 两次后成功（usage.retries）→ 降级档案 → 单章重试恢复非降级。
+6. 并发（maxInflight=2、≤concurrency）、取消保留 1~5 章检查点（status pending、lastRun cancelled、pending+done=6）、继续只补未完成、重启（新 app 同 dataDir）后检查点仍在且只补未完成、最终 basedOn=6。
+7. 总评阶段取消：章节检查点保留、无半成品档案、立即总评可重跑。
+8. TaskManager 进度写盘节流（内存/事件即时；同阶段 60s 间隔内只落盘一次；阶段变化立即；flush 落盘；完成即写）。
+
+### 18.4 `tests/style-enhance.test.mjs`
+
+- 单元：`retrieveExamples` 同场景优先/补齐不重复/无场景单次/空查询；`formatExamplesForPrompt` 场景前缀；`buildPovStylesContext` 仅匹配 name 时注入。
+- E2E S5/S4：默认关闭；开启后润色自动评估（`style.fit` 1 次、score=round((local+76)/2)、baseline=book、写入 `chapter.styleFit`、提示词含目标/正文）；润色提示含「【避免套路词 / AI 腔】」与命中词；关闭后润色不调用且清空旧评分；手动 `POST /style-fit`（LLM 失败仍返回本地分与 `llmError`）；空正文 400；未知字段 400。
+- E2E S3/S6：写作上下文按「对话」推断场景 → 提示词含「（对话·」且 `meta.examplesSceneTypeMatched ≥2`；大纲含「林晚」注入其口吻（描述+例句）且 `meta.povStylesInjected=true`；仅引用全局画像的项目不注入；无对应场景例句（打斗）时回退通用（matched=0、仍注入例句）。
+
+### 18.5 调试要点
+
+- 逐章批次/取消/重启相关测试使用 `state.chapterDelayMs` 控制速度；`reset` 后等待任务进度进入 `extracting` 且 `progress >= 6` 再取消（避免读到 reset 前旧列表）。
+- 服务重启续跑测试用 `startTestApp({ dataDir })` 共享临时目录，关闭前先等 `lastRun.status === 'cancelled'`。
+- 进度节流用 fake hub（`{publish}`）记录事件，不需要真实 SSE。

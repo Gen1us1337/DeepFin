@@ -59,3 +59,12 @@ await tasks.waitFor(failed.id);   // status 'failed', error.code 'MY_CODE'
   - `startTask` 把 `signal` 注入 `ctrl.signal` 传给 runner；`progress()`/`complete()`/`fail()` 对已终态任务不再覆盖（`cancelled` 不会被迟到的结果复活）；runner 被 abort 后若任务已是 `cancelled` 则不写 `failed`。
 - 新增导出 `throwIfCancelled(signal)`（`signal.aborted` 时抛 `AppError(TASK_CANCELLED)`）与 `CANCELLABLE_TASK_TYPES`。
 - 事件：`cancel(id)` emit `'cancelled'`；`EventHub` 订阅者收到 `task` 快照（status=cancelled）。测试：`tests/frontend-api.test.mjs`。
+
+---
+
+## v0.2.0 阶段 2 增补（进度写盘节流 / chapter_analysis 可取消）
+- 'CANCELLABLE_TASK_TYPES' 增加 'chapter_analysis'（现为 'book_analysis'、'chapter_analysis'、'taste_rebuild'）。
+- 'TaskManager' 构造函数新增 'progressPersistIntervalMs = 1000'（0 = 每次写盘）；新字段 '_progressPersistAt'（每任务上次进度写盘时间）、'_dirty'（被节流的脏进度任务集合）。
+- 'progress(id,{percent,stage,message,...extra})'：内存状态与 '_emit' 每次更新；写盘条件 = 'extra.forcePersist' 或阶段变化 或 该任务首次进度 或 间隔 ≤0 或 距上次写盘 ≥ 间隔；不写盘时加入 '_dirty'；'extra.forcePersist' 不进入事件 payload。终态（已完成/失败/取消）由 'complete/fail/cancel' 清除 '_dirty/_progressPersistAt' 并必定落盘。
+- 'flush()'：先对所有 '_dirty' 任务执行一次 '_persist'（落盘最新内存状态），再等待全部挂起写；优雅关闭（'app.close'）与测试清理调用。'init()' 行为不变（非终态任务标 'interrupted'）。
+- 测试：'tests/chapter-analysis-v2.test.mjs'（节流 60s：磁盘停留 40、内存 45、事件 6+、flush 后 45、完成后 completed/100/result）、旧 'core.test.mjs'/'frontend-api.test.mjs' TaskManager 用例。

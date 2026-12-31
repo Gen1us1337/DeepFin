@@ -43,3 +43,11 @@ await store.list({ bookId: 'b1' });   // { total:1, items:[{…, hasVector:false
 
 ## 限制 / 备注
 单文件 JSON，全部在内存中（`_data`）读写；记录不可按 id 更新文本（只能整体替换某书）；`list()` 的排序为倒序 `createdAt`（同一批例句 createdAt 相同则按 id 升序，id 含时间戳+随机段，顺序不严格等于抽取顺序）；`attachVectors` 不做模型一致性检查（调用方传当前模型）；`_data` 与磁盘在外部直接修改文件时不同步（单进程假设）；每次写全量文件（例句很多时写放大，本机规模可接受）。
+
+---
+
+## v0.2.0 阶段 2 增补（S3：sceneType 存储与过滤）
+- 记录新增 'sceneType'（'replaceForBook' 写入：'normalizeSceneType(d.sceneType)'，缺省「其他」；旧记录无该字段时按「其他」处理）。
+- 'list({bookId, type, kind, sceneType, includeSample, limit, offset})' 新增 'sceneType' 过滤；'publicExample' 不再额外处理 sceneType（原样返回）。
+- 'stats()' 新增 'sceneTypes: [{sceneType, count}]'（按数量降序）。
+- 文件结构/版本/锁定/去重语义不变；旧例句兼容。测试见 'tests/chapter-analysis-v2.test.mjs'（'/taste/examples?sceneType='、'/taste/examples/types.sceneTypes'）。

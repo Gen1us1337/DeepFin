@@ -45,3 +45,10 @@ validateTaskAssignment({ channels: [{ id: 'c1', models: [{ id: 'img-1', capabili
 - 迁移只发生在 `settings.json` 尚无 `channels` 时；保存过 channels（含 `[]`）后不再迁移。
 - `thinkingRequestParams` 对非 DeepSeek 通道是尽力映射；真正兼容由 LLMAdapter 在 400/422 时剥离重试。
 - 任务 `keywords.suggest` 已预留（text 能力），当前业务未调用；任务列表若新增必须同步迁移默认、设置页、测试与 docs/MODELS.md。
+
+---
+
+## v0.2.0 阶段 2 增补（第 16 个任务 style.fit）
+- 'TASKS' 在 'keywords.suggest' 之后新增 '{ id:'style.fit', label:'文风贴合度评估（S5）', capability:'text', group:'taste', description:'S5：逐章生成/改写后自动评估或手动重评，对比本书文风目标给出 0–100 分与理由（默认关闭）。' }'。
+- 'buildDefaultTaskModels()' 现生成 16 个任务默认项；'/api/v1/model-catalog' 的 'tasks' 为 16 项；'validateAllTaskAssignments' 自动覆盖 'style.fit'（文本任务，能力 text，思考档位 auto/off/low/high/max）。
+- 文档同步 'docs/MODELS.md §2、§9'；测试 'tests/model-channels.test.mjs'（tasks.length=16 且含 style.fit）；'tests/chapter-analysis-v2.test.mjs'（settings.taskModels['style.fit'] 默认 auto）。

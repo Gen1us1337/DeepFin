@@ -34,3 +34,8 @@ node tests/smoke/real-release.mjs     # 或 npm.cmd run smoke:release
 - 依赖：`.env.local` 的 `LLM_*`、`IMAGE_*`、`EMBEDDING_*`（脚本只打印 host 与模型名，不打印 key）；`src/config/env.js`、`src/app.js`、`src/core/logger.js`、`src/core/zip.js`（`readZipEntries` 校验 EPUB）。
 - 若失败：`steps` 中记录失败步骤与错误（错误信息可能含上游 code/message，但不含密钥）；脚本在 finally 关闭 app、清理临时数据目录；`fatal` 记录中止原因。
 - 维护提示：导出断言依赖 `chapterBefore.title` 与固定 caption「雾港回望·发布冒烟」；改导出文件名/EPUB 结构时同步更新本脚本与 `tests/studio.test.mjs`。
+
+---
+
+## v0.2.0 阶段 2 增补
+- release 冒烟脚本中 analyze 请求体显式加 'mode:'whole''（本阶段未重新打包；最终阶段再更新版本断言与运行）。

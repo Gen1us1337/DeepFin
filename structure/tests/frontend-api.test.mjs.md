@@ -45,3 +45,9 @@ assert.deepEqual(res.body.data.changes, ['overall']);
 ## 限制 / 备注
 - 依赖 mock 上游的延迟协调取消窗口，非真实 DeepSeek；真实取消的端到端耗时尚无专门真实冒烟（可在 UI 浏览器自测中用慢 mock 验证按钮/状态）。
 - 不对 UI 做断言（UI 由 `tests/ui/real-ui.mjs` 覆盖）；不访问外网。
+
+---
+
+## v0.2.0 阶段 2 增补
+- 'analyze(api, bookId, {updateGlobal=false, mode='whole'})' 辅助与取消用例中的直接 POST 均带 'mode:'whole''（取消整本分析语义不变：未完成任何分块时不写半成品、书籍回到 pending）。
+- 逐章取消保留检查点/续跑/立即总评等新语义由 'tests/chapter-analysis-v2.test.mjs' 覆盖；手动编辑档案用例回归通过（新字段缺省不改动）。

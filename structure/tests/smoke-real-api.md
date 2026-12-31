@@ -46,3 +46,8 @@ npm run smoke:real
 - 仅用于真实接口冒烟；结果受模型输出波动影响（可能触发 01 重试/降级或偶发上游错误），失败时按输出中的错误码/details 排查，不要把它当作确定性测试。
 - 不会调用画图生成；图片适配器只由 `tests/models.test.mjs`（mock）验证。
 - 临时数据目录在结束时删除；`last-smoke-result.json` 只含脱敏摘要（overall、计数、步骤信息），不含密钥/请求头/完整 prompt；如需保留结果请自行复制（不要提交密钥相关内容）。
+
+---
+
+## v0.2.0 阶段 2 增补
+- analyze 请求体显式加 'mode:'whole''（继续验证整本 01/02/03 流程）；其余步骤与预算不变。逐章分析真实冒烟见 'structure/tests/smoke-real-chapter-analysis.md'（'npm run smoke:chapter'）。

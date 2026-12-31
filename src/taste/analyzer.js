@@ -2,15 +2,27 @@ import { AppError, ErrorCodes, isAppError } from '../core/errors.js';
 import { throwIfCancelled } from '../core/tasks.js';
 import { buildBlocks } from './chunker.js';
 import { extractPlainText } from '../creation/contentMarkdown.js';
-import { buildMapMessages, buildReduceMessages, PROMPT_SOURCES, formatExistingProfile } from './prompts.js';
-import { makeQuoteValidator, sanitizeMapExtraction, sanitizeBookProfile } from './validate.js';
+import {
+  buildMapMessages, buildReduceMessages, buildChapterAnalysisMessages, buildChapterReduceMessages,
+  PROMPT_SOURCES, formatExistingProfile,
+} from './prompts.js';
+import {
+  makeQuoteValidator, makeChapterValidator, sanitizeMapExtraction, sanitizeBookProfile, sanitizeChapterAnalysisResult,
+} from './validate.js';
 import { buildReportMarkdown } from './report.js';
 import { extractExamplesFromProfile } from './exampleExtract.js';
+import { computeStyleMetrics, aggregateStyleMetrics, styleMetricsDigest } from './styleMetrics.js';
+import { scanClicheWords } from './clicheWords.js';
+import { chapterRef } from './chunker.js';
 
-/** 汇总阶段最多送入 02 的分块数（更多时均匀抽样，控制 token）。 */
+/** 整本（分块）汇总阶段最多送入 02 的分块数（更多时均匀抽样，控制 token）。 */
 export const MAX_REDUCE_BLOCKS = 24;
-/** 判定为“继续也无意义”的致命错误码（直接终止整个分析任务）。 */
+/** 逐章总评最多送入 reduce 的章节数（更多时均匀抽样，控制 token）。 */
+export const MAX_REDUCE_CHAPTERS = 60;
+/** 整本模式：判定为“继续也无意义”的致命错误码（直接终止整个分析任务）。 */
 const FATAL_CODES = new Set([ErrorCodes.MODEL_NOT_CONFIGURED, ErrorCodes.MODEL_AUTH_FAILED, ErrorCodes.MODEL_RATE_LIMITED]);
+/** 逐章模式：鉴权/未配置为致命错误；限流与上游错误仅影响该批并退避重试（LLMAdapter 内置重试）。 */
+const CHAPTER_FATAL_CODES = new Set([ErrorCodes.MODEL_NOT_CONFIGURED, ErrorCodes.MODEL_AUTH_FAILED]);
 
 function selectEvenly(list, max) {
   if (list.length <= max) return list;
@@ -28,6 +40,23 @@ function compareCandidate(a, b) {
   return !a.degraded && b.degraded;
 }
 
+function newUsage() {
+  return { calls: 0, promptTokens: 0, completionTokens: 0, retries: 0, embeddingCalls: 0, embeddingTokens: 0 };
+}
+function usageSnapshot(u) {
+  const x = u || {};
+  return {
+    calls: Number(x.calls) || 0, promptTokens: Number(x.promptTokens) || 0, completionTokens: Number(x.completionTokens) || 0,
+    retries: Number(x.retries) || 0, embeddingCalls: Number(x.embeddingCalls) || 0, embeddingTokens: Number(x.embeddingTokens) || 0,
+  };
+}
+function addLlmUsage(usage, res) {
+  if (!usage) return;
+  usage.calls++;
+  usage.promptTokens += Number(res?.usage?.promptTokens) || 0;
+  usage.completionTokens += Number(res?.usage?.completionTokens) || 0;
+}
+
 /** 对外可返回的档案摘要（不含长文本引文）。 */
 export function summarizeProfile(profile) {
   if (!profile) return null;
@@ -42,15 +71,81 @@ export function summarizeProfile(profile) {
     degraded: Boolean(profile.degraded && (profile.degraded.map || profile.degraded.reduce || profile.degraded.blocksFailed > 0)),
     sample: Boolean(profile.sample),
     warningsCount: profile.warnings?.length || 0,
+    mode: profile.mode || (profile.stats?.mode === 'chapter' ? 'chapter' : 'whole'),
+    basedOnChapters: profile.stats?.basedOnChapters ?? null,
+    totalChapters: profile.stats?.totalChapters ?? null,
+    styleScoreCount: profile.styleScores?.length || 0,
+    povStyleCount: profile.povStyles?.length || 0,
+    hasStyleMetrics: Boolean(profile.styleMetrics),
   };
 }
 
 /**
- * 单书口味分析管线（01 分块抽取 → 02 汇总 → profile.json / report.md / 例句库 → 03 更新全局画像）。
+ * 逐章分析进度（按章节记录与原文计算；空正文章节记为 skipped，不计入分母）。
+ * @returns {{done:number, failed:number, analyzing:number, pending:number, skipped:number, total:number, need:number, percent:number, allDone:boolean, anyDone:boolean}}
+ */
+export function chapterProgress(chapters = [], analyses = { chapters: {} } = {}) {
+  const recs = analyses?.chapters || {};
+  let done = 0, failed = 0, analyzing = 0, pending = 0, skipped = 0;
+  for (const ch of Array.isArray(chapters) ? chapters : []) {
+    const rec = recs[String(ch.index)];
+    if (rec?.status === 'done') done++;
+    else if (rec?.status === 'failed') failed++;
+    else if (rec?.status === 'analyzing') analyzing++;
+    else if (!String(ch.content || '').replace(/\s+/g, '')) skipped++;
+    else pending++;
+  }
+  const total = Array.isArray(chapters) ? chapters.length : 0;
+  const need = total - skipped;
+  const percent = need > 0 ? Math.round((done / need) * 100) : 0;
+  return { done, failed, analyzing, pending, skipped, total, need, percent, allDone: need > 0 && done === need, anyDone: done > 0 };
+}
+
+/**
+ * 逐章分析分组：相邻短章（字数 ≤ shortMerge.threshold）合并为一个批次，每批 ≤ shortMerge.maxBatchChars；
+ * 长章独立成批。shortMerge.enabled=false 时每章一批；onlyIndexes 给定时只在指定章节内合并。
+ * @param {Array<{index:number,title?:string,content?:string,charCount?:number}>} chapters
+ * @param {{shortMerge?:{enabled?:boolean,threshold?:number,maxBatchChars?:number}, onlyIndexes?:number[]|null}} [opts]
+ * @returns {Array<{indexes:number[], chapters:Array<{index:number,title:string,charCount:number}>, charCount:number}>}
+ */
+export function buildChapterUnits(chapters, { shortMerge = {}, onlyIndexes = null } = {}) {
+  const enabled = shortMerge?.enabled !== false;
+  const threshold = Number(shortMerge?.threshold) > 0 ? Number(shortMerge.threshold) : 1500;
+  const maxBatch = Math.max(threshold, Number(shortMerge?.maxBatchChars) > 0 ? Number(shortMerge.maxBatchChars) : 6000);
+  const only = onlyIndexes ? new Set(onlyIndexes) : null;
+  const list = (Array.isArray(chapters) ? chapters : [])
+    .filter((c) => (!only || only.has(c.index)) && String(c.content ?? '').replace(/\s+/g, '').length > 0)
+    .map((c) => ({ index: c.index, title: c.title || '', charCount: Number(c.charCount) || String(c.content || '').replace(/\s+/g, '').length }))
+    .sort((a, b) => a.index - b.index);
+  const units = [];
+  let batch = null;
+  const flush = () => { if (batch) { units.push(batch); batch = null; } };
+  for (const c of list) {
+    const short = enabled && c.charCount <= threshold;
+    if (!short) {
+      flush();
+      units.push({ indexes: [c.index], chapters: [{ ...c }], charCount: c.charCount });
+      continue;
+    }
+    if (batch && batch.charCount + c.charCount > maxBatch) flush();
+    if (!batch) batch = { indexes: [], chapters: [], charCount: 0 };
+    batch.indexes.push(c.index);
+    batch.chapters.push({ ...c });
+    batch.charCount += c.charCount;
+  }
+  flush();
+  return units;
+}
+
+/**
+ * 单书口味分析管线（v0.2.0 阶段 2）。
+ *  - 逐章分析（默认）：逐章 / 短章合并批次抽取 → 章节检查点 chapter-analyses.json →（全部章节完成时）逐章总评；
+ *    支持并发（analysis.concurrency）、取消保留进度、断点续跑、单章/批量重分析（不自动总评）、立即总评（≥1 章）。
+ *  - 整本分析：原 01 分块抽取 → 02 汇总（分块）流程保留，兼容旧档案与旧测试。
+ * 两种模式都会写 profile.json / report.md / 例句库 / 向量清单，并可选更新全局画像。
  *
- * 任务类型 'book_analysis'，meta: { bookId, title, updateGlobal }。
- * 引文校验失败会按 analysis.maxMapRetries 重试分块（或汇总）；仍失败则丢弃该引文/条目并标注 degraded。
- * 任一分块因上游错误失败不终止整本书；全部分块失败才失败。
+ * 任务类型：book_analysis（整本 / 逐章全量 / 逐章总评）、chapter_analysis（指定章节）。
+ * 引文校验失败会按 analysis.maxMapRetries 重试；仍失败则丢弃该引文并标注 degraded。
  */
 export class BookAnalyzer {
   /**
@@ -80,32 +175,163 @@ export class BookAnalyzer {
     this.now = now;
   }
 
+  // ------------------------------------------------------------------ 校验辅助
+  _validateOverride(override) {
+    if (override === undefined || override === null) return { map: null, reduce: null };
+    if (typeof override !== 'object' || Array.isArray(override)) {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'override 必须是对象（可含 map / reduce 两个本次临时覆盖）', { status: 400, details: { field: 'override' } });
+    }
+    for (const key of Object.keys(override)) {
+      if (!['map', 'reduce'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${key}（仅支持 map / reduce）`, { status: 400, details: { field: `override.${key}` } });
+      const v = override[key];
+      if (v !== null && v !== undefined && (typeof v !== 'object' || Array.isArray(v))) {
+        throw new AppError(ErrorCodes.VALIDATION_ERROR, `override.${key} 必须是对象`, { status: 400, details: { field: `override.${key}` } });
+      }
+    }
+    return { map: override.map || null, reduce: override.reduce || null };
+  }
+
+  _validateSupplement(supplement) {
+    if (supplement === undefined) return;
+    if (typeof supplement !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'supplement 必须是字符串', { status: 400, details: { field: 'supplement' } });
+    if (supplement.trim().length > 4000) throw new AppError(ErrorCodes.VALIDATION_ERROR, '补充说明不能超过 4000 字', { status: 400, details: { field: 'supplement', max: 4000 } });
+  }
+
+  _validateUpdateGlobal(updateGlobal) {
+    if (updateGlobal !== undefined && typeof updateGlobal !== 'boolean') {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'updateGlobal 必须是布尔值', { status: 400, details: { field: 'updateGlobal' } });
+    }
+  }
+
+  async _plainChapters(bookId) {
+    return (await this.bookStore.getChapters(bookId)).map((c) => {
+      const plain = extractPlainText(c.content || '');
+      return { ...c, content: plain, charCount: plain.replace(/\s+/g, '').length };
+    });
+  }
+
+  // ------------------------------------------------------------------ 发起任务
   /**
    * 发起单书分析任务（异步执行，立即返回排队中的任务）。
    * @param {string} bookId
-   * @param {{supplement?: string, updateGlobal?: boolean}} [opts]
+   * @param {{supplement?: string, updateGlobal?: boolean, override?: object, mode?: 'chapter'|'whole', reset?: boolean}} [opts]
    * @returns {Promise<object>} task（含 id）
    */
-  async startAnalysis(bookId, { supplement, updateGlobal, override } = {}) {
+  async startAnalysis(bookId, { supplement, updateGlobal, override, mode, reset } = {}) {
     const meta = await this.bookStore.getMeta(bookId); // 不存在 → BOOK_NOT_FOUND
-    if (override !== undefined && override !== null) {
-      if (typeof override !== 'object' || Array.isArray(override)) {
-        throw new AppError(ErrorCodes.VALIDATION_ERROR, 'override 必须是对象（可含 map / reduce 两个本次临时覆盖）', { status: 400, details: { field: 'override' } });
-      }
-      for (const key of Object.keys(override)) {
-        if (!['map', 'reduce'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${key}（仅支持 map / reduce）`, { status: 400, details: { field: `override.${key}` } });
-      }
-    }
-    const mapOverride = override?.map || null;
-    const reduceOverride = override?.reduce || null;
+    const { map: mapOverride, reduce: reduceOverride } = this._validateOverride(override);
+    const cfg = this.settings.getEffective();
+    const useMode = mode === undefined || mode === null || mode === '' ? (cfg.analysis?.defaultMode === 'whole' ? 'whole' : 'chapter') : String(mode);
+    if (!['chapter', 'whole'].includes(useMode)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'mode 只能是 chapter（逐章分析）或 whole（整本分析）', { status: 400, details: { field: 'mode' } });
+    if (reset !== undefined && typeof reset !== 'boolean') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'reset 必须是布尔值', { status: 400, details: { field: 'reset' } });
+    if (useMode === 'whole' && reset) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'reset 仅用于逐章分析（整本分析不需要清空进度）', { status: 400, details: { field: 'reset' } });
     this.llm.ensureConfigured('taste.map', mapOverride); // 未配置/能力不匹配 → 不创建任务
     this.llm.ensureConfigured('taste.reduce', reduceOverride);
-    if (supplement !== undefined) {
-      if (typeof supplement !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, 'supplement 必须是字符串', { status: 400, details: { field: 'supplement' } });
-      if (supplement.trim().length > 4000) throw new AppError(ErrorCodes.VALIDATION_ERROR, '补充说明不能超过 4000 字', { status: 400, details: { field: 'supplement', max: 4000 } });
+    this._validateSupplement(supplement);
+    this._validateUpdateGlobal(updateGlobal);
+    await this.tasks.init();
+    return this.lock.run(`analyze:${bookId}`, async () => {
+      const active = this.tasks.activeForBook(bookId);
+      if (active) {
+        throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，请等待当前任务完成或稍后查看结果', { status: 409, details: { taskId: active.id, status: active.status } });
+      }
+      if (useMode === 'chapter' && !reset) {
+        const chapters = await this._plainChapters(bookId);
+        if (chapters.length === 0) throw new AppError(ErrorCodes.ANALYSIS_FAILED, '这本书没有可分析的章节', { status: 400 });
+        const analyses = await this.bookStore.getChapterAnalyses(bookId);
+        const pending = chapters.filter((c) => c.charCount > 0 && analyses.chapters[String(c.index)]?.status !== 'done');
+        if (pending.length === 0) {
+          const anyDone = chapters.some((c) => analyses.chapters[String(c.index)]?.status === 'done');
+          throw new AppError(ErrorCodes.ANALYSIS_NOTHING_TO_DO, anyDone ? '所有章节都已分析完成。如需重新分析，请使用「重新开始」清空进度，或在「章节分析」里对单章重新分析。' : '这本书没有可分析的正文内容', { status: 409, details: { pending: 0, total: chapters.length } });
+        }
+      }
+      if (supplement !== undefined) {
+        await this.bookStore.updateMeta(bookId, { analysis: { supplement: supplement.replace(/\r\n?/g, '\n').trim() } });
+      }
+      const doGlobal = updateGlobal === undefined ? Boolean(cfg.analysis.updateGlobalByDefault) : updateGlobal;
+      const task = await this.tasks.startTask('book_analysis', { bookId, title: meta.title, updateGlobal: doGlobal, mode: useMode }, async (ctrl) => {
+        const usage = newUsage();
+        const startedAt = Date.now();
+        try {
+          if (useMode === 'chapter') {
+            return await this._runChapter(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal, override: { map: mapOverride, reduce: reduceOverride }, usage, startedAt, reset: Boolean(reset) });
+          }
+          return await this._runWhole(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal, override: { map: mapOverride, reduce: reduceOverride }, usage, startedAt });
+        } catch (err) {
+          if (ctrl.signal?.aborted || err?.code === ErrorCodes.TASK_CANCELLED) {
+            // 用户取消：保留已完成章节检查点；不写 lastError，不把书标成 failed；恢复为分析前可用状态
+            await this._markCancelled(bookId, ctrl.taskId, { usage, startedAt, mode: useMode }).catch((e) => this.logger?.warn?.('记录分析取消状态出错', { message: e?.message }));
+            throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
+          }
+          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录分析失败状态出错', { message: e?.message }));
+          throw err;
+        }
+      });
+      return task;
+    });
+  }
+
+  /**
+   * 单章分析 / 重新分析（一次 1~N 个 index；只分析指定章节、不自动总评）。供单章重试与阶段 3 关键词选章复用。
+   * @param {string} bookId
+   * @param {number[]} indexes
+   * @param {{override?: {map?:object|null, reduce?:object|null}}} [opts]
+   */
+  async startChapterAnalysis(bookId, indexes, { override } = {}) {
+    const meta = await this.bookStore.getMeta(bookId);
+    if (!Array.isArray(indexes) || indexes.length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'indexes 必须是非空数组', { status: 400, details: { field: 'indexes' } });
+    if (indexes.length > 500) throw new AppError(ErrorCodes.VALIDATION_ERROR, '一次最多分析 500 章', { status: 400, details: { field: 'indexes' } });
+    const chapters = await this._plainChapters(bookId);
+    const uniq = [];
+    for (const raw of indexes) {
+      if (!Number.isInteger(raw) || raw < 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'indexes 只能包含非负整数', { status: 400, details: { field: 'indexes' } });
+      if (raw >= chapters.length || !chapters[raw]) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${raw}`, { status: 404, details: { index: raw, chapterCount: chapters.length } });
+      if (!uniq.includes(raw)) uniq.push(raw);
     }
-    if (updateGlobal !== undefined && typeof updateGlobal !== 'boolean') {
-      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'updateGlobal 必须是布尔值', { status: 400, details: { field: 'updateGlobal' } });
+    uniq.sort((a, b) => a - b);
+    const emptyOnes = uniq.filter((i) => chapters[i].charCount === 0);
+    if (emptyOnes.length > 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, `第 ${emptyOnes.map((i) => i + 1).join('、')} 章没有正文，无法分析`, { status: 400, details: { field: 'indexes', indexes: emptyOnes } });
+    const { map: mapOverride } = this._validateOverride(override);
+    this.llm.ensureConfigured('taste.map', mapOverride);
+    await this.tasks.init();
+    return this.lock.run(`analyze:${bookId}`, async () => {
+      const active = this.tasks.activeForBook(bookId);
+      if (active) {
+        throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，请等待当前任务完成或稍后查看结果', { status: 409, details: { taskId: active.id, status: active.status } });
+      }
+      return this.tasks.startTask('chapter_analysis', { bookId, title: meta.title, mode: 'chapter', selective: true, indexes: uniq }, async (ctrl) => {
+        const usage = newUsage();
+        const startedAt = Date.now();
+        try {
+          return await this._runChapter(bookId, { ctrl, updateGlobal: false, signal: ctrl.signal, override: { map: mapOverride, reduce: null }, usage, startedAt, indexes: uniq, selective: true });
+        } catch (err) {
+          if (ctrl.signal?.aborted || err?.code === ErrorCodes.TASK_CANCELLED) {
+            await this._markCancelled(bookId, ctrl.taskId, { usage, startedAt, mode: 'chapter', selective: true }).catch((e) => this.logger?.warn?.('记录章节分析取消状态出错', { message: e?.message }));
+            throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
+          }
+          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录章节分析失败状态出错', { message: e?.message }));
+          throw err;
+        }
+      });
+    });
+  }
+
+  /**
+   * 立即总评：只要有 ≥1 章已完成逐章分析即可调用；不重新分析章节。
+   * @param {string} bookId
+   * @param {{updateGlobal?: boolean, override?: object, supplement?: string}} [opts]
+   */
+  async startSummarize(bookId, { updateGlobal, override, supplement } = {}) {
+    const meta = await this.bookStore.getMeta(bookId);
+    const { map: mapOverride, reduce: reduceOverride } = this._validateOverride(override);
+    this._validateSupplement(supplement);
+    this._validateUpdateGlobal(updateGlobal);
+    this.llm.ensureConfigured('taste.reduce', reduceOverride);
+    const chapters = await this._plainChapters(bookId);
+    const analyses = await this.bookStore.getChapterAnalyses(bookId);
+    const prog = chapterProgress(chapters, analyses);
+    if (!prog.anyDone) {
+      throw new AppError(ErrorCodes.NO_CHAPTER_ANALYSES, '还没有已完成的章节分析，无法总评：请先在「章节分析」里分析至少一章（或「开始分析」做逐章分析），再点「立即总评」', { status: 400, details: { done: 0, total: prog.total } });
     }
     await this.tasks.init();
     return this.lock.run(`analyze:${bookId}`, async () => {
@@ -118,31 +344,56 @@ export class BookAnalyzer {
       }
       const cfg = this.settings.getEffective();
       const doGlobal = updateGlobal === undefined ? Boolean(cfg.analysis.updateGlobalByDefault) : updateGlobal;
-      const task = await this.tasks.startTask('book_analysis', { bookId, title: meta.title, updateGlobal: doGlobal }, async (ctrl) => {
+      return this.tasks.startTask('book_analysis', { bookId, title: meta.title, updateGlobal: doGlobal, mode: 'summarize' }, async (ctrl) => {
+        const usage = newUsage();
+        const startedAt = Date.now();
         try {
-          return await this._run(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal, override: { map: mapOverride, reduce: reduceOverride } });
+          return await this._summarize(bookId, { ctrl, updateGlobal: doGlobal, signal: ctrl.signal, override: { map: mapOverride, reduce: reduceOverride }, usage, startedAt, auto: false });
         } catch (err) {
           if (ctrl.signal?.aborted || err?.code === ErrorCodes.TASK_CANCELLED) {
-            // 用户取消：不写 lastError，不把书标成 failed；恢复为分析前可用状态
-            await this._markCancelled(bookId, ctrl.taskId).catch((e) => this.logger?.warn?.('记录分析取消状态出错', { message: e?.message }));
+            await this._markCancelled(bookId, ctrl.taskId, { usage, startedAt, mode: 'summarize' }).catch((e) => this.logger?.warn?.('记录总评取消状态出错', { message: e?.message }));
             throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
           }
-          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录分析失败状态出错', { message: e?.message }));
+          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录总评失败状态出错', { message: e?.message }));
           throw err;
         }
       });
-      return task;
     });
   }
 
-  /** 取消后的收尾：有旧档案则回到 analyzed，否则回到 pending；清空 activeTaskId，不保留错误。 */
-  async _markCancelled(bookId, taskId) {
+  // ------------------------------------------------------------------ 终止/取消状态
+  /** 取消后的收尾：有旧档案则回到 analyzed，否则回到 pending；清空 activeTaskId；逐章模式保留检查点并标记总评过期。 */
+  async _markCancelled(bookId, taskId, info = {}) {
     let hasProfile = false;
     try { hasProfile = Boolean(await this.bookStore.getProfile(bookId)); } catch { hasProfile = false; }
-    await this.bookStore.updateMeta(bookId, {
-      status: hasProfile ? 'analyzed' : 'pending',
-      analysis: { activeTaskId: null, lastError: null },
-    });
+    let meta = null;
+    try { meta = await this.bookStore.getMeta(bookId); } catch { meta = null; }
+    const prev = meta?.analysis || {};
+    let progress = null;
+    if (info.mode === 'chapter' || info.mode === 'summarize' || prev.lastMode === 'chapter' || prev.mode === 'chapter') {
+      try {
+        const chapters = await this._plainChapters(bookId);
+        const analyses = await this.bookStore.getChapterAnalyses(bookId);
+        progress = chapterProgress(chapters, analyses);
+      } catch { progress = null; }
+    }
+    const chapterTouched = Boolean(progress && (progress.done > 0 || info.mode === 'chapter'));
+    const stale = hasProfile && ((chapterTouched && info.mode !== 'summarize') || prev.profileStale === true);
+    const nowIso = this.now().toISOString();
+    const analysis = { activeTaskId: null, lastError: null };
+    if (stale && !prev.profileStale) { analysis.profileStale = true; analysis.profileStaleAt = nowIso; }
+    if (info.mode === 'chapter' || info.mode === 'summarize') analysis.lastMode = prev.lastMode || 'chapter';
+    if (progress) analysis.progress = { done: progress.done, failed: progress.failed, pending: progress.pending, total: progress.total, need: progress.need, percent: progress.percent };
+    if (info.usage) {
+      analysis.lastRun = {
+        taskId, mode: info.mode || prev.lastMode || 'whole', selective: Boolean(info.selective), status: 'cancelled',
+        startedAt: Number.isFinite(info.startedAt) ? new Date(info.startedAt).toISOString() : null,
+        finishedAt: nowIso, durationMs: Number.isFinite(info.startedAt) ? Math.max(0, Date.now() - info.startedAt) : null,
+        usage: usageSnapshot(info.usage),
+        ...(progress ? { chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total } : {}),
+      };
+    }
+    await this.bookStore.updateMeta(bookId, { status: hasProfile ? 'analyzed' : 'pending', analysis });
   }
 
   async _markFailure(bookId, taskId, err) {
@@ -156,11 +407,36 @@ export class BookAnalyzer {
     });
   }
 
-  async _chatForStage(messages, { maxTokens, taskId, override, temperature, label, signal }) {
-    return this.llm.chatJson({ messages, taskId, override: override || null, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
+  async _chatForStage(messages, { maxTokens, taskId, override, temperature, label, signal, usage }) {
+    const res = await this.llm.chatJson({ messages, taskId, override: override || null, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
+    addLlmUsage(usage, res);
+    return res;
   }
 
-  async _run(bookId, { ctrl, updateGlobal, signal, override = {} }) {
+  /** S1：计算并保存逐章文笔指标（仅开启时）；返回 {overall, digest}（无指标返回 {overall:null,digest:''}）。 */
+  async _refreshStyleMetrics(bookId, chapters, { mode = 'chapter', analyzedIndexes = null } = {}) {
+    const cfg = this.settings.getEffective();
+    if (!cfg.analysis.styleMetrics) return { overall: null, digest: '' };
+    let data = null;
+    try { data = await this.bookStore.getStyleMetrics(bookId); } catch { data = null; }
+    data = data && typeof data === 'object' && data.chapters && typeof data.chapters === 'object' ? data : { chapters: {} };
+    const all = [];
+    for (const ch of chapters) {
+      const key = String(ch.index);
+      if (!data.chapters[key] && String(ch.content || '').replace(/\s+/g, '')) data.chapters[key] = computeStyleMetrics(ch.content);
+      if (data.chapters[key]) all.push(data.chapters[key]);
+    }
+    const use = analyzedIndexes ? analyzedIndexes.map((i) => data.chapters[String(i)]).filter(Boolean) : all;
+    const overall = aggregateStyleMetrics(use);
+    data.overall = overall;
+    data.mode = mode;
+    data.updatedAt = this.now().toISOString();
+    try { await this.bookStore.saveStyleMetrics(bookId, data); } catch (err) { this.logger?.warn?.('保存文笔指标失败', { message: err?.message }); }
+    return { overall, digest: styleMetricsDigest(overall) };
+  }
+
+  // ================================================================== 整本分析（原分块流程）
+  async _runWhole(bookId, { ctrl, updateGlobal, signal, override = {}, usage = newUsage(), startedAt = Date.now() }) {
     const checkAborted = () => throwIfCancelled(signal);
     checkAborted();
     const cfg = this.settings.getEffective();
@@ -174,17 +450,17 @@ export class BookAnalyzer {
 
     const meta = await this.bookStore.getMeta(bookId);
     // 口味分析只用纯文字（导入 EPUB 的原书插图以 asset: 标记行存在，不参与分块/引文/字数）
-    const chapters = (await this.bookStore.getChapters(bookId)).map((c) => {
-      const plain = extractPlainText(c.content || '');
-      return { ...c, content: plain, charCount: plain.replace(/\s+/g, '').length };
-    });
+    const chapters = await this._plainChapters(bookId);
     const validator = makeQuoteValidator(chapters);
     const blocks = buildBlocks(chapters, { targetChars: retr.chunkTargetChars, maxChars: retr.chunkMaxChars, overlapChars: retr.chunkOverlapChars });
     if (blocks.length === 0) {
       throw new AppError(ErrorCodes.ANALYSIS_FAILED, '这本书没有可分析的正文内容', { status: 400 });
     }
     await ctrl.progress(3, 'preparing', `共 ${blocks.length} 个分块，准备分析`);
-    await this.bookStore.updateMeta(bookId, { status: 'analyzing', analysis: { activeTaskId: ctrl.taskId, lastError: null } });
+    await this.bookStore.updateMeta(bookId, { status: 'analyzing', analysis: { activeTaskId: ctrl.taskId, lastError: null, lastMode: 'whole', mode: 'whole', profileStale: false } });
+
+    // S1 文笔硬指标（开启时；用于报告与总评参考）
+    const metricsInfo = await this._refreshStyleMetrics(bookId, chapters, { mode: 'whole' });
 
     const existingGlobal = await this.globalTaste.injectionProfile();
     const existingProfileText = formatExistingProfile(existingGlobal);
@@ -202,27 +478,20 @@ export class BookAnalyzer {
       const percent = 5 + Math.round((60 * i) / blocks.length);
       await ctrl.progress(percent, 'extracting', `分块抽取 ${i + 1}/${blocks.length}（${block.chapterId}）`);
       const messages = buildMapMessages({
-        bookTitle: meta.title,
-        author: meta.author,
-        chapterId: block.chapterId,
-        blockId: block.blockId,
-        blockText: block.text,
-        existingProfile: existingProfileText,
-        userSupplement: supplement,
+        bookTitle: meta.title, author: meta.author, chapterId: block.chapterId, blockId: block.blockId, blockText: block.text,
+        existingProfile: existingProfileText, userSupplement: supplement,
       });
-      let best = null;
-      let attempts = 0;
-      let lastErr = null;
+      let best = null; let attempts = 0; let lastErr = null;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         attempts++;
-        if (attempt > 0) totals.mapRetries++;
+        if (attempt > 0) { totals.mapRetries++; usage.retries++; }
         try {
-          const res = await this._chatForStage(messages, { maxTokens: 8192, taskId: 'taste.map', override: override.map || null, temperature, signal });
+          const res = await this._chatForStage(messages, { maxTokens: 8192, taskId: 'taste.map', override: override.map || null, temperature, signal, usage });
           lastMapModel = res.model || lastMapModel;
           const cleaned = sanitizeMapExtraction(res.data, { bookTitle: meta.title, chapterId: block.chapterId, blockId: block.blockId, validator });
           cleaned.model = res.model || null;
           if (compareCandidate(cleaned, best)) best = cleaned;
-          if (!cleaned.degraded) break; // 全部引文通过校验，无需重试
+          if (!cleaned.degraded) break;
         } catch (err) {
           checkAborted();
           lastErr = err;
@@ -233,44 +502,20 @@ export class BookAnalyzer {
       if (lastFatal) throw lastFatal;
       if (best) {
         const st = best.stats;
-        totals.quotesTotal += st.quotesTotal;
-        totals.quotesKept += st.quotesKept;
-        totals.quotesDropped += st.quotesDropped;
-        totals.entriesTotal += st.entriesTotal;
-        totals.entriesKept += st.entriesKept;
-        totals.entriesDropped += st.entriesDropped;
+        totals.quotesTotal += st.quotesTotal; totals.quotesKept += st.quotesKept; totals.quotesDropped += st.quotesDropped;
+        totals.entriesTotal += st.entriesTotal; totals.entriesKept += st.entriesKept; totals.entriesDropped += st.entriesDropped;
         totals.blocksOk++;
         if (best.degraded) totals.blocksDegraded++;
         const record = {
-          blockId: block.blockId,
-          chapterId: block.chapterId,
-          chapterStart: block.chapterStart,
-          chapterEnd: block.chapterEnd,
-          charCount: block.charCount,
-          status: best.degraded ? 'degraded' : 'ok',
-          attempts,
-          stats: st,
-          droppedQuotes: best.droppedQuotes || [],
-          extraction: best.extraction,
+          blockId: block.blockId, chapterId: block.chapterId, chapterStart: block.chapterStart, chapterEnd: block.chapterEnd, charCount: block.charCount,
+          status: best.degraded ? 'degraded' : 'ok', attempts, stats: st, droppedQuotes: best.droppedQuotes || [], extraction: best.extraction,
         };
-        extractionRecords.push(record);
-        successes.push(record);
-        if (best.degraded) {
-          warnings.push(`${block.blockId}（${block.chapterId}）有 ${st.quotesDropped} 条引文未通过原文校验、${st.entriesDropped} 个条目被丢弃（已尝试 ${attempts} 次）`);
-        }
+        extractionRecords.push(record); successes.push(record);
+        if (best.degraded) warnings.push(`${block.blockId}（${block.chapterId}）有 ${st.quotesDropped} 条引文未通过原文校验、${st.entriesDropped} 个条目被丢弃（已尝试 ${attempts} 次）`);
       } else {
         totals.blocksFailed++;
         const errInfo = lastErr ? { code: lastErr.code || ErrorCodes.MODEL_BAD_RESPONSE, message: String(lastErr.message || lastErr).slice(0, 300) } : { code: ErrorCodes.MODEL_BAD_RESPONSE, message: '模型未返回有效抽取结果' };
-        extractionRecords.push({
-          blockId: block.blockId,
-          chapterId: block.chapterId,
-          chapterStart: block.chapterStart,
-          chapterEnd: block.chapterEnd,
-          charCount: block.charCount,
-          status: 'failed',
-          attempts,
-          error: errInfo,
-        });
+        extractionRecords.push({ blockId: block.blockId, chapterId: block.chapterId, chapterStart: block.chapterStart, chapterEnd: block.chapterEnd, charCount: block.charCount, status: 'failed', attempts, error: errInfo });
         warnings.push(`${block.blockId}（${block.chapterId}）抽取失败：${errInfo.message}`);
         this.logger?.warn?.('分块抽取最终失败，已跳过', { bookId, blockId: block.blockId, code: errInfo.code });
       }
@@ -279,8 +524,7 @@ export class BookAnalyzer {
 
     if (successes.length === 0) {
       throw new AppError(ErrorCodes.ANALYSIS_FAILED, `全部分块抽取失败（${blocks.length} 块），无法生成口味档案；请检查模型服务后重试`, {
-        status: 502,
-        details: { blocks: blocks.length, failed: totals.blocksFailed, lastError: warnings[warnings.length - 1] || null },
+        status: 502, details: { blocks: blocks.length, failed: totals.blocksFailed, lastError: warnings[warnings.length - 1] || null },
       });
     }
 
@@ -288,23 +532,16 @@ export class BookAnalyzer {
     // ---------- 02 汇总（reduce） ----------
     await ctrl.progress(68, 'summarizing', '正在把分块观察汇总为单书口味报告…');
     const selected = selectEvenly(successes, MAX_REDUCE_BLOCKS);
-    if (successes.length > selected.length) {
-      warnings.push(`分块较多（${successes.length} 块），汇总时均匀抽取了 ${selected.length} 块送入 02 提示词`);
-    }
+    if (successes.length > selected.length) warnings.push(`分块较多（${successes.length} 块），汇总时均匀抽取了 ${selected.length} 块送入 02 提示词`);
     const reduceMessages = buildReduceMessages({
-      bookTitle: meta.title,
-      extractions: selected.map((s) => s.extraction),
-      existingProfile: existingProfileText,
-      userSupplement: supplement,
+      bookTitle: meta.title, extractions: selected.map((s) => s.extraction), existingProfile: existingProfileText, userSupplement: supplement, metricsDigest: metricsInfo.digest,
     });
-    let reduceBest = null;
-    let reduceLastErr = null;
-    let reduceAttempts = 0;
+    let reduceBest = null; let reduceLastErr = null; let reduceAttempts = 0;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       reduceAttempts++;
-      if (attempt > 0) totals.reduceAttempts++;
+      if (attempt > 0) { totals.reduceAttempts++; usage.retries++; }
       try {
-        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal });
+        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal, usage });
         const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || null, blockCount: successes.length });
         cleaned.model = res.model || null;
         if (compareCandidate(cleaned, reduceBest)) reduceBest = cleaned;
@@ -326,50 +563,359 @@ export class BookAnalyzer {
     const warningsAll = [...warnings, ...(reduceBest.warnings || [])];
     const degradedFlags = {
       map: totals.blocksFailed > 0 || totals.blocksDegraded > 0 || totals.quotesDropped > 0 || totals.entriesDropped > 0,
-      reduce: Boolean(reduceBest.degraded),
-      blocksFailed: totals.blocksFailed,
+      reduce: Boolean(reduceBest.degraded), blocksFailed: totals.blocksFailed,
       quotesDropped: totals.quotesDropped + (reduceBest.stats.quotesDropped || 0),
       entriesDropped: totals.entriesDropped + (reduceBest.stats.entriesDropped || 0),
     };
     const profile = {
-      schemaVersion: 1,
-      bookId,
-      bookTitle: meta.title,
-      author: meta.author || '',
-      analyzedAt,
-      model: reduceBest.model || null,
-      sample: false,
-      overall: reduceBest.profile.overall,
-      style: reduceBest.profile.style,
-      structure: reduceBest.profile.structure,
-      content: reduceBest.profile.content,
-      avoids: reduceBest.profile.avoids,
-      plot_type_profiles: reduceBest.profile.plot_type_profiles,
-      user_supplement_applied: Boolean(reduceBest.profile.user_supplement_applied),
-      userSupplement: supplement,
+      schemaVersion: 1, mode: 'whole', bookId, bookTitle: meta.title, author: meta.author || '', analyzedAt, model: reduceBest.model || null, sample: false,
+      overall: reduceBest.profile.overall, style: reduceBest.profile.style, structure: reduceBest.profile.structure, content: reduceBest.profile.content,
+      avoids: reduceBest.profile.avoids, plot_type_profiles: reduceBest.profile.plot_type_profiles,
+      styleScores: reduceBest.profile.styleScores || [], povStyles: reduceBest.profile.povStyles || [],
+      ...(metricsInfo.overall ? { styleMetrics: metricsInfo.overall } : {}),
+      user_supplement_applied: Boolean(reduceBest.profile.user_supplement_applied), userSupplement: supplement,
       stats: {
-        blocks: totals.blocks,
-        blocksOk: totals.blocksOk,
-        blocksFailed: totals.blocksFailed,
-        blocksDegraded: totals.blocksDegraded,
-        quotesTotal: totals.quotesTotal,
-        quotesKept: totals.quotesKept,
-        quotesDropped: totals.quotesDropped,
-        entriesTotal: totals.entriesTotal,
-        entriesKept: totals.entriesKept,
-        entriesDropped: totals.entriesDropped,
-        mapRetries: totals.mapRetries,
-        reduceAttempts: totals.reduceAttempts + 1,
-        reduceQuotesDropped: reduceBest.stats.quotesDropped || 0,
-        reduceEntriesDropped: reduceBest.stats.entriesDropped || 0,
-        reduceQuotesKept: reduceBest.stats.quotesKept || 0,
-        examples: 0,
-        embedded: 0,
+        mode: 'whole', totalChapters: chapters.length,
+        blocks: totals.blocks, blocksOk: totals.blocksOk, blocksFailed: totals.blocksFailed, blocksDegraded: totals.blocksDegraded,
+        quotesTotal: totals.quotesTotal, quotesKept: totals.quotesKept, quotesDropped: totals.quotesDropped,
+        entriesTotal: totals.entriesTotal, entriesKept: totals.entriesKept, entriesDropped: totals.entriesDropped,
+        mapRetries: totals.mapRetries, reduceAttempts: totals.reduceAttempts + 1,
+        reduceQuotesDropped: reduceBest.stats.quotesDropped || 0, reduceEntriesDropped: reduceBest.stats.entriesDropped || 0, reduceQuotesKept: reduceBest.stats.quotesKept || 0,
+        examples: 0, embedded: 0,
       },
-      degraded: degradedFlags,
-      warnings: warningsAll,
-      promptSources: PROMPT_SOURCES,
+      degraded: degradedFlags, warnings: warningsAll, promptSources: PROMPT_SOURCES,
     };
+
+    return this._finalizeProfile({
+      bookId, meta, chapters, profile, validator, ctrl, updateGlobal, signal, override, usage, startedAt, cfg,
+      warningsAll, degradedFlags, personaTask: 'taste.reduce', promptOverride: override.reduce || null,
+      runInfo: { mode: 'whole', chaptersDone: null, chaptersFailed: null, chaptersTotal: chapters.length, basedOnChapters: null },
+    });
+  }
+
+  // ================================================================== 逐章分析（全量续跑 / 单章批量）
+  async _runChapter(bookId, { ctrl, updateGlobal, signal, override = {}, usage = newUsage(), startedAt = Date.now(), indexes = null, selective = false, reset = false }) {
+    const checkAborted = () => throwIfCancelled(signal);
+    checkAborted();
+    const cfg = this.settings.getEffective();
+    const an = cfg.analysis;
+    const retries = Math.max(0, Math.min(3, Number(an.maxMapRetries ?? 1)));
+    const maxAttempts = 1 + retries;
+    const temperature = Number.isFinite(an.temperature) ? an.temperature : 0.2;
+    const nowIso = () => this.now().toISOString();
+    const warnings = [];
+
+    const meta = await this.bookStore.getMeta(bookId);
+    const chapters = await this._plainChapters(bookId);
+    if (chapters.length === 0) throw new AppError(ErrorCodes.ANALYSIS_FAILED, '这本书没有可分析的章节', { status: 400 });
+    const byIndex = new Map(chapters.map((c) => [c.index, c]));
+    const analyses = await this.bookStore.getChapterAnalyses(bookId);
+    if (reset) { analyses.chapters = {}; analyses.updatedAt = nowIso(); await this.bookStore.saveChapterAnalyses(bookId, analyses); }
+    // 选中章节（单章 / 批量重分析）：先清空其旧记录，重跑失败/取消时不会留下过期结果
+    const explicitIndexes = selective && Array.isArray(indexes) ? [...new Set(indexes)].sort((a, b) => a - b) : null;
+    if (explicitIndexes) {
+      for (const i of explicitIndexes) delete analyses.chapters[String(i)];
+      analyses.updatedAt = nowIso();
+      await this.bookStore.saveChapterAnalyses(bookId, analyses);
+    }
+    const targetIndexes = explicitIndexes || chapters.filter((c) => c.charCount > 0 && analyses.chapters[String(c.index)]?.status !== 'done').map((c) => c.index);
+    const units = buildChapterUnits(chapters, { shortMerge: an.shortMerge, onlyIndexes: targetIndexes });
+    if (units.length === 0) {
+      const p = chapterProgress(chapters, analyses);
+      throw new AppError(p.anyDone ? ErrorCodes.ANALYSIS_NOTHING_TO_DO : ErrorCodes.ANALYSIS_FAILED, p.anyDone ? '所有章节都已分析完成，无需继续分析' : '这本书没有可分析的正文内容', { status: p.anyDone ? 409 : 400 });
+    }
+    const doneBefore = Object.values(analyses.chapters).filter((r) => r && r.status === 'done').length;
+    const pendingChapters = units.reduce((n, u) => n + u.chapters.length, 0);
+    const totalForProgress = doneBefore + pendingChapters;
+    let finishedForProgress = doneBefore;
+
+    await ctrl.progress(3, 'preparing', `${explicitIndexes ? `准备重分析 ${pendingChapters} 章` : `共 ${totalForProgress} 章，本次分析 ${pendingChapters} 章`}（${units.length} 个批次，并发 ${Math.max(1, Math.min(4, Number(an.concurrency) || 3))}）`);
+    await this.bookStore.updateMeta(bookId, { status: 'analyzing', analysis: { activeTaskId: ctrl.taskId, lastError: null, lastMode: 'chapter', mode: 'chapter' } });
+
+    const existingGlobal = await this.globalTaste.injectionProfile();
+    const existingProfileText = formatExistingProfile(existingGlobal);
+    const supplement = String(meta.analysis?.supplement || '').trim();
+    const clicheWords = Array.isArray(an.clicheWords) ? an.clicheWords : undefined;
+
+    // 串行写盘队列（并发 worker 共享同一个 analyses 对象）
+    let persistChain = Promise.resolve();
+    const persist = () => {
+      analyses.updatedAt = nowIso();
+      persistChain = persistChain.catch(() => {}).then(() => this.bookStore.saveChapterAnalyses(bookId, analyses));
+      return persistChain;
+    };
+    let metricsChain = Promise.resolve();
+    let styleData = null;
+    if (an.styleMetrics) {
+      try { styleData = await this.bookStore.getStyleMetrics(bookId); } catch { styleData = null; }
+      if (!styleData || typeof styleData !== 'object' || !styleData.chapters || typeof styleData.chapters !== 'object') styleData = { chapters: {} };
+    }
+    const persistMetrics = () => {
+      if (!styleData) return Promise.resolve();
+      styleData.updatedAt = nowIso();
+      metricsChain = metricsChain.catch(() => {}).then(() => this.bookStore.saveStyleMetrics(bookId, styleData));
+      return metricsChain;
+    };
+
+    const concurrency = Math.max(1, Math.min(4, Number.isInteger(Number(an.concurrency)) ? Number(an.concurrency) : 3));
+    let cursor = 0;
+    let fatalError = null;
+    let lastFailure = null;
+    let completedThisRun = 0;
+    let failedThisRun = 0;
+    const runWorker = async () => {
+      for (;;) {
+        checkAborted();
+        if (fatalError) return;
+        const ui = cursor++;
+        if (ui >= units.length) return;
+        const unit = units[ui];
+        checkAborted();
+        const unitChapters = unit.indexes.map((i) => byIndex.get(i)).filter(Boolean);
+        if (unitChapters.length === 0) continue;
+        // S1：先算出本批章节的硬指标并落盘（不参与模型调用失败判定）
+        if (styleData) {
+          for (const ch of unitChapters) if (!styleData.chapters[String(ch.index)] && ch.charCount > 0) styleData.chapters[String(ch.index)] = computeStyleMetrics(ch.content);
+          await persistMetrics();
+        }
+        const messages = buildChapterAnalysisMessages({
+          bookTitle: meta.title, author: meta.author,
+          chapters: unitChapters.map((ch) => ({ index: ch.index, label: chapterRef(ch.index, ch.title), title: ch.title, text: ch.content })),
+          existingProfile: existingProfileText, userSupplement: supplement,
+        });
+        const best = new Map();
+        let lastErr = null; let unitModel = null; let attempts = 0;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          attempts++;
+          checkAborted();
+          if (attempt > 0) usage.retries++;
+          try {
+            const res = await this._chatForStage(messages, { maxTokens: 8192, taskId: 'taste.map', override: override.map || null, temperature, signal, usage });
+            unitModel = res.model || unitModel;
+            const list = Array.isArray(res.data?.chapters) ? res.data.chapters : (Array.isArray(res.data) ? res.data : null);
+            if (!list) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '逐章分析结果缺少 chapters 数组', { status: 502 });
+            for (const ch of unitChapters) {
+              let raw = list.find((e) => e && Number(e.index) === ch.index);
+              if (!raw && list.length === 1 && unitChapters.length === 1) raw = list[0];
+              if (!raw) continue;
+              try {
+                const validator = makeChapterValidator(ch.content);
+                const cleaned = sanitizeChapterAnalysisResult(raw, { validator, chapterIndex: ch.index, chapterTitle: ch.title });
+                const meaningful = cleaned.result.quotes.length + cleaned.result.plotPoints.length + cleaned.result.characters.length + cleaned.result.style.length + cleaned.result.structure.length;
+                if (meaningful === 0) continue;
+                const cand = { result: cleaned.result, stats: cleaned.stats, degraded: cleaned.degraded || cleaned.result.quotes.length === 0 };
+                const prev = best.get(ch.index);
+                if (!prev || compareCandidate(cand, prev)) best.set(ch.index, cand);
+              } catch (err) {
+                if (isAppError(err) && FATAL_CODES.has(err.code)) throw err;
+                lastErr = err;
+              }
+            }
+            if (unitChapters.every((ch) => best.get(ch.index) && !best.get(ch.index).degraded)) break;
+          } catch (err) {
+            checkAborted();
+            lastErr = err;
+            if (isAppError(err) && CHAPTER_FATAL_CODES.has(err.code)) throw err;
+            this.logger?.warn?.('逐章分析失败/降级，准备重试', { bookId, indexes: unit.indexes, attempt: attempt + 1, code: err?.code, message: err?.message });
+          }
+        }
+        // 回填结果（按 index 归位）
+        const ts = nowIso();
+        for (const ch of unitChapters) {
+          const cand = best.get(ch.index);
+          const batchWith = unit.indexes.filter((i) => i !== ch.index);
+          if (cand) {
+            const rec = {
+              index: ch.index, title: ch.title, status: 'done', analyzedAt: ts, model: cand.result ? (unitModel || null) : null,
+              ...(batchWith.length ? { batchWith } : {}),
+              result: cand.result, degraded: Boolean(cand.degraded), stats: cand.stats, attempts,
+            };
+            if (clicheWords) rec.cliche = scanClicheWords(ch.content, clicheWords);
+            analyses.chapters[String(ch.index)] = rec;
+            completedThisRun++;
+            if (cand.degraded) warnings.push(`第 ${ch.index + 1} 章（${ch.title || '未命名'}）分析降级：${cand.stats.quotesDropped} 条引文未通过逐字校验` + (cand.result.quotes.length === 0 ? '，未保留有效引文' : ''));
+          } else {
+            const errInfo = lastErr
+              ? { code: lastErr.code || ErrorCodes.MODEL_BAD_RESPONSE, message: String(lastErr.message || lastErr).slice(0, 300) }
+              : { code: ErrorCodes.MODEL_BAD_RESPONSE, message: '模型未返回该章的有效分析结果' };
+            analyses.chapters[String(ch.index)] = { index: ch.index, title: ch.title, status: 'failed', analyzedAt: ts, model: unitModel || null, attempts, error: { ...errInfo, at: ts } };
+            failedThisRun++;
+            warnings.push(`第 ${ch.index + 1} 章（${ch.title || '未命名'}）分析失败：${errInfo.message}`);
+            lastFailure = errInfo;
+          }
+          finishedForProgress++;
+          const percent = 5 + Math.round((64 * finishedForProgress) / Math.max(1, totalForProgress));
+          await ctrl.progress(percent, 'extracting', `逐章分析：已完成 ${finishedForProgress}/${totalForProgress} 章（第 ${ch.index + 1} 章${cand ? (cand.degraded ? ' · 降级' : '') : ' · 失败'}）`);
+        }
+        await persist();
+      }
+    };
+
+    const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, units.length) }, () => runWorker()));
+    await persistChain.catch(() => {});
+    await metricsChain.catch(() => {});
+    const rejected = settled.find((r) => r.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    if (fatalError) throw fatalError;
+    checkAborted();
+
+    const progress = chapterProgress(chapters, analyses);
+    if (progress.done === 0) {
+      throw new AppError(ErrorCodes.ANALYSIS_FAILED, `逐章分析未完成任何章节（失败 ${progress.failed} 章）：${lastFailure?.message || '模型未返回有效结果'}`, {
+        status: 502, details: { failed: progress.failed, total: progress.total, lastError: lastFailure },
+      });
+    }
+
+    // 全部章节完成（全量模式，非指定章节）→ 自动总评一次；只有部分完成不自动总评
+    if (!selective && !explicitIndexes && progress.allDone) {
+      return this._summarize(bookId, {
+        ctrl, updateGlobal, signal, override, usage, startedAt, analyses, chapters, auto: true, warnings,
+        analyzedThisRun: completedThisRun, failedThisRun,
+      });
+    }
+
+    // 校验点收尾：保留进度，不写总评；已有档案时标记总评过期
+    let hasProfile = false;
+    try { hasProfile = Boolean(await this.bookStore.getProfile(bookId)); } catch { hasProfile = false; }
+    const ts = nowIso();
+    const latest = await this.bookStore.getMeta(bookId);
+    const prevStale = Boolean(latest.analysis?.profileStale);
+    const stale = hasProfile; // 章节记录发生变化 → 已有总评过期（交由用户点「立即总评」）
+    const lastRun = {
+      taskId: ctrl.taskId, mode: 'chapter', selective: Boolean(selective), autoSummarized: false, status: progress.allDone ? 'completed' : 'partial',
+      startedAt: new Date(startedAt).toISOString(), finishedAt: ts, durationMs: Math.max(0, Date.now() - startedAt), usage: usageSnapshot(usage),
+      chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total, basedOnChapters: null,
+    };
+    await this.bookStore.updateMeta(bookId, {
+      status: hasProfile ? 'analyzed' : 'pending',
+      analysis: {
+        activeTaskId: null, lastError: null, lastMode: 'chapter', mode: 'chapter',
+        profileStale: stale, profileStaleAt: stale ? (prevStale ? latest.analysis?.profileStaleAt || ts : ts) : null,
+        lastRun,
+        progress: { done: progress.done, failed: progress.failed, pending: progress.pending, total: progress.total, need: progress.need, percent: progress.percent },
+      },
+    });
+    return {
+      bookId, mode: 'chapter', selective: Boolean(selective), analyzedAt: ts, analyzed: completedThisRun, failedThisRun,
+      chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total, incomplete: !progress.allDone,
+      profile: null, profileStale: stale, warnings: warnings.slice(0, 100), usage: usageSnapshot(usage), durationMs: lastRun.durationMs,
+      batches: units.length, batchMerged: units.filter((u) => u.indexes.length > 1).length,
+    };
+  }
+
+  // ================================================================== 逐章总评（立即总评 / 全量完成后自动）
+  async _summarize(bookId, { ctrl, updateGlobal, signal, override = {}, usage = newUsage(), startedAt = Date.now(), analyses = null, chapters = null, auto = false, warnings = [], analyzedThisRun = 0, failedThisRun = 0 }) {
+    const checkAborted = () => throwIfCancelled(signal);
+    checkAborted();
+    const cfg = this.settings.getEffective();
+    const an = cfg.analysis;
+    const retries = Math.max(0, Math.min(3, Number(an.maxMapRetries ?? 1)));
+    const maxAttempts = 1 + retries;
+    const temperature = Number.isFinite(an.temperature) ? an.temperature : 0.2;
+    const nowIso = () => this.now().toISOString();
+
+    const meta = await this.bookStore.getMeta(bookId);
+    const allChapters = chapters || await this._plainChapters(bookId);
+    const data = analyses || await this.bookStore.getChapterAnalyses(bookId);
+    const doneList = allChapters.map((c) => data.chapters[String(c.index)]).filter((r) => r && r.status === 'done' && r.result).sort((a, b) => a.index - b.index);
+    if (doneList.length === 0) {
+      throw new AppError(ErrorCodes.NO_CHAPTER_ANALYSES, '还没有已完成的章节分析，无法总评：请先分析至少一章', { status: 400 });
+    }
+    const progress = chapterProgress(allChapters, data);
+    const validator = makeQuoteValidator(allChapters);
+    const warningsAll = [...warnings];
+
+    await ctrl.progress(68, 'summarizing', `正在把 ${doneList.length} 章的逐章分析汇总为单书口味报告…`);
+    // S1 文笔指标（开启时补齐并汇总已分析章节；不参与模型调用判定）
+    let metricsInfo = { overall: null, digest: '' };
+    if (an.styleMetrics) {
+      try { metricsInfo = await this._refreshStyleMetrics(bookId, allChapters, { mode: 'chapter', analyzedIndexes: doneList.map((r) => r.index) }); } catch (err) { this.logger?.warn?.('汇总文笔指标失败', { message: err?.message }); }
+    }
+    checkAborted();
+
+    const existingGlobal = await this.globalTaste.injectionProfile();
+    const existingProfileText = formatExistingProfile(existingGlobal);
+    const supplement = String(meta.analysis?.supplement || '').trim();
+    const selected = selectEvenly(doneList, MAX_REDUCE_CHAPTERS);
+    if (doneList.length > selected.length) warningsAll.push(`已分析章节较多（${doneList.length} 章），总评时均匀抽取了 ${selected.length} 章送入 reduce 提示词`);
+    const chapterResults = selected.map((r) => ({
+      index: r.index, title: r.title || '', sceneType: r.result.sceneType, summary: r.result.summary,
+      plotPoints: r.result.plotPoints, characters: r.result.characters, plotTypes: r.result.plotTypes,
+      style: r.result.style, structure: r.result.structure, cautions: r.result.cautions, quotes: r.result.quotes, anchor: r.result.anchor,
+    }));
+    const reduceMessages = buildChapterReduceMessages({
+      bookTitle: meta.title, chapterResults, basedOn: doneList.length, totalChapters: allChapters.length,
+      existingProfile: existingProfileText, userSupplement: supplement, metricsDigest: metricsInfo.digest,
+    });
+    let reduceBest = null; let reduceLastErr = null; let reduceAttempts = 0;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      reduceAttempts++;
+      if (attempt > 0) usage.retries++;
+      checkAborted();
+      try {
+        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal, usage });
+        const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || null, blockCount: doneList.length });
+        cleaned.model = res.model || null;
+        if (compareCandidate(cleaned, reduceBest)) reduceBest = cleaned;
+        if (!cleaned.degraded) break;
+      } catch (err) {
+        checkAborted();
+        reduceLastErr = err;
+        if (isAppError(err) && FATAL_CODES.has(err.code)) throw err;
+        this.logger?.warn?.('逐章总评失败/无效，准备重试', { bookId, attempt: attempt + 1, code: err?.code, message: err?.message });
+      }
+    }
+    if (!reduceBest) {
+      const code = reduceLastErr?.code || ErrorCodes.MODEL_BAD_RESPONSE;
+      throw new AppError(ErrorCodes.ANALYSIS_FAILED, `逐章总评失败：${reduceLastErr?.message || '模型未返回有效结果'}`, { status: 502, details: { causeCode: code, attempts: reduceAttempts, basedOn: doneList.length } });
+    }
+    checkAborted();
+
+    const analyzedAt = nowIso();
+    warningsAll.push(...(reduceBest.warnings || []));
+    const chapterQuotesKept = doneList.reduce((n, r) => n + (r.stats?.quotesKept || 0), 0);
+    const chapterQuotesDropped = doneList.reduce((n, r) => n + (r.stats?.quotesDropped || 0), 0);
+    const degradedChapters = doneList.filter((r) => r.degraded).length;
+    const degradedFlags = {
+      map: progress.failed > 0 || degradedChapters > 0,
+      reduce: Boolean(reduceBest.degraded),
+      blocksFailed: progress.failed,
+      chaptersFailed: progress.failed, chaptersDegraded: degradedChapters,
+      quotesDropped: chapterQuotesDropped + (reduceBest.stats.quotesDropped || 0),
+      entriesDropped: reduceBest.stats.entriesDropped || 0,
+    };
+    const profile = {
+      schemaVersion: 1, mode: 'chapter', bookId, bookTitle: meta.title, author: meta.author || '', analyzedAt, model: reduceBest.model || null, sample: false,
+      overall: reduceBest.profile.overall, style: reduceBest.profile.style, structure: reduceBest.profile.structure, content: reduceBest.profile.content,
+      avoids: reduceBest.profile.avoids, plot_type_profiles: reduceBest.profile.plot_type_profiles,
+      styleScores: reduceBest.profile.styleScores || [], povStyles: reduceBest.profile.povStyles || [],
+      ...(metricsInfo.overall ? { styleMetrics: metricsInfo.overall } : {}),
+      user_supplement_applied: Boolean(reduceBest.profile.user_supplement_applied), userSupplement: supplement,
+      stats: {
+        mode: 'chapter', basedOnChapters: doneList.length, totalChapters: allChapters.length, reduceSampledChapters: selected.length,
+        chaptersFailed: progress.failed, chaptersDegraded: degradedChapters, chapterQuotesKept, chapterQuotesDropped,
+        quotesTotal: reduceBest.stats.quotesTotal || 0, quotesKept: reduceBest.stats.quotesKept || 0, quotesDropped: reduceBest.stats.quotesDropped || 0,
+        entriesTotal: reduceBest.stats.entriesTotal || 0, entriesKept: reduceBest.stats.entriesKept || 0, entriesDropped: reduceBest.stats.entriesDropped || 0,
+        reduceAttempts, reduceQuotesDropped: reduceBest.stats.quotesDropped || 0, reduceEntriesDropped: reduceBest.stats.entriesDropped || 0, reduceQuotesKept: reduceBest.stats.quotesKept || 0,
+        mapRetries: usage.retries, examples: 0, embedded: 0,
+      },
+      degraded: degradedFlags, warnings: warningsAll,
+      promptSources: { ...PROMPT_SOURCES, chapter: 'builtin:chapter-analysis-v2', chapterReduce: 'builtin:chapter-reduce-v2' },
+    };
+
+    return this._finalizeProfile({
+      bookId, meta, chapters: allChapters, profile, validator, ctrl, updateGlobal, signal, override, usage, startedAt, cfg,
+      warningsAll, degradedFlags, personaTask: 'taste.reduce', promptOverride: override.reduce || null,
+      runInfo: { mode: 'chapter', auto, chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total, basedOnChapters: doneList.length, analyzedThisRun, failedThisRun },
+      analysesData: data, progress,
+    });
+  }
+
+  // ================================================================== 收尾（口吻包装 / 保存 / 例句 / 向量 / 全局 / meta）
+  async _finalizeProfile({ bookId, meta, chapters, profile, validator, ctrl, updateGlobal, signal, override, usage, startedAt, cfg, warningsAll, degradedFlags, personaTask, promptOverride, runInfo, analysesData = null, progress = null }) {
+    const checkAborted = () => throwIfCancelled(signal);
+    const nowIso = () => this.now().toISOString();
+    const analyzedAt = profile.analyzedAt;
 
     // ---------- 报告口吻包装（personaReport 开关；只包装说明性文字 overall，结构化数据保持不变） ----------
     checkAborted();
@@ -398,23 +944,26 @@ export class BookAnalyzer {
     await this.bookStore.saveProfile(bookId, profile);
     await this.bookStore.saveReport(bookId, buildReportMarkdown(profile, metaForReport));
     // 提前写入 lastAnalyzedAt：这样自动更新全局画像时能把本书计入 03 的输入（任务仍在运行，activeTaskId 保持）
-    await this.bookStore.updateMeta(bookId, {
-      status: 'analyzed',
-      analysis: { lastAnalyzedAt: analyzedAt, model: profile.model, overall: profile.overall, activeTaskId: ctrl.taskId, lastError: null, globalUpdate: 'pending' },
-    });
+    const earlyAnalysis = {
+      lastAnalyzedAt: analyzedAt, model: profile.model, overall: profile.overall, activeTaskId: ctrl.taskId, lastError: null, globalUpdate: 'pending',
+      mode: profile.mode, lastMode: profile.mode, profileStale: false, profileStaleAt: null,
+      basedOnChapters: profile.stats?.basedOnChapters ?? null, totalChapters: chapters.length,
+    };
+    if (progress) earlyAnalysis.progress = { done: progress.done, failed: progress.failed, pending: progress.pending, total: progress.total, need: progress.need, percent: progress.percent };
+    await this.bookStore.updateMeta(bookId, { status: 'analyzed', analysis: earlyAnalysis });
 
     // ---------- 例句库 + 可选 embedding ----------
     checkAborted();
     await ctrl.progress(84, 'examples', '更新例句库…');
-    const docs = extractExamplesFromProfile(profile, meta, { limit: 150 });
+    const docs = extractExamplesFromProfile(profile, meta, { limit: 150, chapterAnalyses: analysesData ? Object.values(analysesData.chapters).filter((r) => r && r.status === 'done' && r.result) : [] });
     const savedExamples = await this.examplesStore.replaceForBook(bookId, docs, { sample: false });
     let embeddedCount = 0;
     let embeddingInfo = { attempted: false, model: null, dimensions: 0, error: null, skipped: null };
-    const wantEmbed = cfg.embedding.provider !== 'local' && retr.mode !== 'local' && this.embedding.isConfigured();
+    const wantEmbed = cfg.embedding.provider !== 'local' && cfg.retrieval.mode !== 'local' && this.embedding.isConfigured();
     if (savedExamples.length === 0) {
       embeddingInfo.skipped = 'no_examples';
     } else if (!wantEmbed) {
-      embeddingInfo.skipped = cfg.embedding.provider === 'local' ? 'provider_local' : (retr.mode === 'local' ? 'mode_local' : 'not_configured');
+      embeddingInfo.skipped = cfg.embedding.provider === 'local' ? 'provider_local' : (cfg.retrieval.mode === 'local' ? 'mode_local' : 'not_configured');
     } else {
       embeddingInfo.attempted = true;
       await ctrl.progress(87, 'embedding', `为 ${savedExamples.length} 条例句生成向量…`);
@@ -422,6 +971,8 @@ export class BookAnalyzer {
         throwIfCancelled(signal);
         const emb = await this.embedding.embed(savedExamples.map((e) => e.text), { timeoutMs: 60000, retries: 1, signal });
         throwIfCancelled(signal);
+        usage.embeddingCalls += Number(emb.batches) || 1;
+        usage.embeddingTokens += Number(emb.usage?.promptTokens) || 0;
         embeddedCount = await this.examplesStore.attachVectors(savedExamples.map((e, i) => ({ id: e.id, vector: emb.vectors[i], embeddingModel: emb.model })));
         embeddingInfo.model = emb.model;
         embeddingInfo.dimensions = emb.dimensions;
@@ -433,15 +984,8 @@ export class BookAnalyzer {
       }
     }
     const manifest = {
-      bookId,
-      embeddingModel: embeddingInfo.model,
-      dimensions: embeddingInfo.dimensions,
-      count: embeddedCount,
-      exampleIds: savedExamples.map((e) => e.id),
-      attempted: embeddingInfo.attempted,
-      skipped: embeddingInfo.skipped,
-      error: embeddingInfo.error,
-      updatedAt: nowIso(),
+      bookId, embeddingModel: embeddingInfo.model, dimensions: embeddingInfo.dimensions, count: embeddedCount,
+      exampleIds: savedExamples.map((e) => e.id), attempted: embeddingInfo.attempted, skipped: embeddingInfo.skipped, error: embeddingInfo.error, updatedAt: nowIso(),
     };
     await this.bookStore.saveVectorsManifest(bookId, manifest);
 
@@ -477,29 +1021,30 @@ export class BookAnalyzer {
     await this.bookStore.saveReport(bookId, buildReportMarkdown(profile, metaForReport));
 
     const overallDegraded = Boolean(degradedFlags.map || degradedFlags.reduce || embeddingInfo.error);
-    await this.bookStore.updateMeta(bookId, {
-      status: 'analyzed',
-      analysis: {
-        lastAnalyzedAt: analyzedAt,
-        model: profile.model,
-        overall: profile.overall,
-        activeTaskId: null,
-        lastError: null,
-        degraded: overallDegraded,
-        globalUpdate: globalResult.status,
-      },
-    });
+    const finishedAt = nowIso();
+    const lastRun = {
+      taskId: ctrl.taskId, mode: runInfo.mode, selective: false, autoSummarized: Boolean(runInfo.auto), status: 'completed',
+      startedAt: new Date(startedAt).toISOString(), finishedAt, durationMs: Math.max(0, Date.now() - startedAt), usage: usageSnapshot(usage),
+      chaptersDone: runInfo.chaptersDone, chaptersFailed: runInfo.chaptersFailed, chaptersTotal: runInfo.chaptersTotal, basedOnChapters: runInfo.basedOnChapters,
+      examples: savedExamples.length, embedded: embeddedCount,
+    };
+    const finalAnalysis = {
+      lastAnalyzedAt: analyzedAt, model: profile.model, overall: profile.overall, activeTaskId: null, lastError: null,
+      degraded: overallDegraded, globalUpdate: globalResult.status,
+      mode: runInfo.mode, lastMode: runInfo.mode, profileStale: false, profileStaleAt: null, lastRun,
+      basedOnChapters: profile.stats?.basedOnChapters ?? null, totalChapters: chapters.length,
+    };
+    if (progress) finalAnalysis.progress = { done: progress.done, failed: progress.failed, pending: progress.pending, total: progress.total, need: progress.need, percent: progress.percent };
+    await this.bookStore.updateMeta(bookId, { status: 'analyzed', analysis: finalAnalysis });
     await ctrl.progress(99, 'finalizing', '分析完成，正在收尾…');
 
     return {
-      bookId,
-      analyzedAt,
-      profile: summarizeProfile(profile),
-      stats: profile.stats,
-      warnings: warningsAll,
-      degraded: overallDegraded,
+      bookId, analyzedAt, mode: runInfo.mode, autoSummarized: Boolean(runInfo.auto),
+      analyzed: runInfo.analyzedThisRun ?? 0, failedThisRun: runInfo.failedThisRun ?? 0,
+      profile: summarizeProfile(profile), stats: profile.stats, warnings: warningsAll, degraded: overallDegraded,
+      basedOnChapters: profile.stats?.basedOnChapters ?? null, totalChapters: chapters.length,
       examples: { count: savedExamples.length, embedded: embeddedCount, embeddingModel: embeddingInfo.model, embeddingError: embeddingInfo.error, skipped: embeddingInfo.skipped },
-      global: globalResult,
+      global: globalResult, usage: usageSnapshot(usage), durationMs: lastRun.durationMs,
     };
   }
 }

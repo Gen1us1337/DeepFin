@@ -37,3 +37,12 @@ const res = await llm.chat({ messages, temperature: 0.85, maxTokens: 3200 });
 ## 里程碑 5 增补
 - `SCENE_DESCRIPTION_SYSTEM`：画图工坊「画面情节描述」系统提示词（小说插画分镜策划；80~200 字一段中文；顺序：主体动作→表情神态→服饰道具→场景环境→氛围光线→构图镜头；用户补充最高优先；与人物设定一致；不写对白字幕/画面文字；不血腥色情/真实公众人物；只输出正文）。
 - `buildSceneDescriptionMessages({ projectTitle, genre, modeLabel, characterText, outlineText, chapterText, hint, freeform }) -> [{role:'system',content:SCENE_DESCRIPTION_SYSTEM},{role:'user',content}]`：人物模式拼入作品/人物设定/大纲/参考章节/用户补充想法（标注最高优先）；`freeform:true` 时只包含自由创作模式说明 + 用户当前描述（最高优先）+「写得更具体但别改核心」，不含人物/大纲/章节。供 `ArtService.generateSceneDescription` 使用。
+
+---
+
+## v0.2.0 阶段 2 增补（S4：避免套路词约束）
+- 新增内部 'avoidLine(avoidWords)'：去空、最多 40 个词；空数组返回 ''''，否则返回 '\n\n【避免套路词 / AI 腔】不要使用或改写以下表达（避免出现这些词及其明显变体）：词1、词2…。用具体的动作、物件与细节替代。'
+- 'buildChapterMessages({…, avoidWords = []})'：user 末尾在「请写本章正文。」之后追加 'avoidLine(avoidWords)'。
+- 'buildEditMessages({…, avoidWords = []})'：user 末尾在「请执行「op」。…」之后追加 'avoidLine(avoidWords)'（四类操作续写/重写/扩写/润色与对话改写均附带）。
+- 均为可选参数，缺省 '[]' → 旧提示词逐字不变；只影响提示词文本，不影响正文/引文校验；系统提示词 'CHAPTER_SYSTEM/EDIT_SYSTEM' 原文未改。
+- 常量 'EDIT_SYSTEM/CHAPTER_SYSTEM' 的「避免陈词滥调」总则保持；具体词表由 Cliché 模块提供。测试：'tests/style-enhance.test.mjs'（润色提示含约束与命中词）。

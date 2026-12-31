@@ -251,3 +251,40 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - `node tests/ui/real-ui.mjs`：**33/33 步通过**（最终一轮 121.6s，截图 **37 张**）：新增断言覆盖新设置页（3 通道/15 任务/4 组/13 文本滑条）、通道测试三类能力、新增通道（拉取模型勾选/草稿测试/保存/删除）、任务分配（滑条自动保存/↺/分组恢复默认/能力不匹配 400）、外观三卡片（暗/跟随系统/亮 自动 PUT）、创作台本次模型（`deepseek-v4-pro` + `high` 请求断言 + 发送后恢复默认）、画图工坊与人物生图临时模型（`image-fallback` 请求断言、不写入 taskModels）、单书本次分析（map `deepseek-v4-pro/high`、reduce `deepseek-flash/low` 请求断言）。
 - 新增 `node tests/ui/desktop-dev.mjs`：**7/7 步通过**（最终一轮 29.9s）：开发模式 Electron 窗口自绘标题栏/透明背景/12px 圆角、最大化去圆角/还原恢复/双击切换、亮暗 6 张窗口截图（`desktop-window-{light,dark}-{library,studio,settings}.png`，透明角 alpha=0）、自绘关闭按钮退出释放端口、全新 userData/换端口重启从服务端恢复暗色主题。**本轮未重新打包 exe**（最终阶段统一打包；打包版需加 CLI `--no-sandbox --disable-gpu` 才能在本机启动，见 docs/DESKTOP.md §11）。
 - 截图更新：`docs/screenshots/` 现共 **47 张**（37 张浏览器：亮/暗各 6 页基础 12 + 新建作品弹窗 2 + 单书本次分析选项 2 + 创作台 6 视角 12 + 画图工坊 4 视角 8 + 新建后创作台空态 1；另 4 张旧桌面 exe 截图 + 6 张 v0.2.0 桌面窗口截图；`_fail.png` 已清理）。
+
+---
+
+## 12. v0.2.0 阶段 2：单书页三 tab、章节分析列表、报告新卡片、设置「分析与文笔」、创作台 S4/S5
+
+### 12.1 单书页 `public/js/pages/book.js`（重写）
+
+- 本地状态：`tab`（`auto|report|chapters|keywords`；`auto` = 有档案进「口味报告」，否则进「章节分析」）、`mode`（`chapter|whole`，首次按 `settings.analysis.defaultMode` 初始化，用户改动 `modeTouched` 后保持）、`chapterList {items,total,allTotal,counts,filter,q,limit:100,hasMore,loading,error}`、`expanded`（Set index）、`details{index}`、`analysisOverride{map,reduce}`、`optionsBusy`。
+- 头部：主按钮（`analyze`）按状态切换——整本模式「开始分析（整本）/重新分析（整本）」；逐章模式 无完成章「开始分析」/ 部分完成「继续分析」/ 全部完成「重新开始」（二次确认 → `POST /analyze {mode:'chapter', reset:true}`）；进行中禁用。相邻「分析方式」下拉 `[data-book-mode]`；「分析选项」小弹出（`toggle-analysis-options`）包含：短章合并开关 `[data-an-merge-enabled]`、阈值 `[data-an-threshold]`、并发 `[data-an-concurrency]` + 「保存为默认选项」（`save-analysis-options` → `PUT /settings {analysis:{shortMerge,concurrency}}`）、S1/S5 快捷开关（`quick-toggle-s1/s5` → `PUT /settings`）、本次抽取/总评模型 `[data-an-model="map|reduce"]` 与思考滑条（`[data-an-think]`，沿用阶段 1 组件）+ ↺ 默认；每次开始分析后恢复本次模型为默认并收起面板。≥1 章完成显示「立即总评」（`summarize`；总评缺失或 `profileStale` 时 `primary is-stale` 高亮）；运行中显示进度卡 `.analysis-card`（阶段/消息/百分比/取消按钮 + 「已完成 x/y 章」）；取消结果 `.outcome-card`。
+- 三个 tab（`[data-book-tab="report|chapters|keywords"]`，带 `data-tab`）：口味报告 / 章节分析（计数 x/y）/ 关键词找情节（「下一阶段」徽标）。关键词 tab 为占位卡：`#keywordRankingMount[data-keyword-mount]` + 「下一阶段开放」说明。
+- 口味报告 tab：原 `profileCardHtml`（总体画像、口吻原文切换、关键词、补充说明、四维卡、原文例句、CTA）+ 过期提示条（`stale-callout` + 立即总评按钮）→ `styleFingerprintHtml(p.styleMetrics)`（句长/短句/长句/对话/比喻/标点条形 + 人称频率、标点、章末钩子、高频意象）→ `styleScoresHtml(p.styleScores)`（0–10 分条 + 权重 tag + 依据 + 证据）→ `povStylesHtml(p.povStyles)`（`<details class="pov-card">` 折叠：名称、类型徽标、描述、引文）；旧档案缺字段时相应区块不渲染。侧栏保留补充说明、口味关键词（逐章模式显示「基于 x/y 章」）、原书章节预览（最多 60 章，懒加载正文前段；`renderBookChapterHtml` 渲染 `asset:` 插图）。
+- 章节分析 tab：进度摘要卡 `.ch-summary-card`（已完成 x/y 章、失败/空章/未完成 tag、进度条、总评状态文案「总评已是最新 / 总评已过期 / 尚未总评」、`立即总评`（缺失/过期高亮）与「继续分析/重新开始/开始分析」按钮）；列表卡 `.ch-list-card`：筛选 `.seg`（全部/已分析/未分析/失败 → `chapter-filter` → 重新请求 `GET /chapter-analyses?status=`）、搜索框 `[data-chapter-search]`（输入 280ms 防抖 + Enter 立即；`q` 参数）、每批 100 章「加载更多」（`load-more-chapters` → offset=items.length）；行 `.ch-row[data-chapter-index]`：序号、标题、字数、状态徽标（已分析/已分析·降级/失败/未分析/空章）、场景 tag、套路词命中数 tag、摘要一行、操作「分析/重试/重新分析」（`analyze-one` → `POST /chapters/:index/analyze`，本次 map override 透传）与「展开/收起」（`toggle-detail` → 懒加载详情）。展开 `.ch-detail`：降级提示、情节要点、出场人物、情节类型、注意/雷点、文笔观察、结构/节奏观察、原文例句（tag + 逐字校验标注 + 出处）、风格锚点句、套路词命中 `<details class="cliche-box">`（词 ×次数 + 上下文 `<mark>`；实时扫描 `cliches`）、元信息（分析时间/模型/尝试次数/合并批次）。
+- 编辑档案弹窗：在原有字段基础上新增「文风打分（S2）」行（维度、分数 0–10、权重 0.2–3、依据、引文条数只读、删除/添加）与「视角 / 角色口吻（S6）」行（名称、类型 select、描述 textarea、例句条数只读、删除/添加）；保存 payload 带 `styleScores`/`povStyles`（引文/例句为空数组时后端按维度/名称继承旧值）；校验失败定位到对应输入框。
+- 任务订阅：`subscribeTask` 每次进度 `schedulePaint`；约每 1.2s 静默刷新 `GET /analysis` + `GET /chapter-analyses`（当前筛选/搜索）更新「已完成 x/y 章」与行状态；任务结束后 `handleTaskDone` 清详情缓存并 `reloadData(false)`（整页数据 + 列表 + 已展开详情）。
+- 兼容旧选择器：`.book-head`、`[data-book-action="analyze|cancel-analysis|summarize|edit-supplement|edit-profile|toggle-analysis-options|reset-analysis-override|toggle-chapter|write-from-book"]`、`.analysis-override-panel`、`[data-an-model]`、`[data-an-think]`、`.analysis-card`、`.outcome-card`、`.portrait-card`、`.dim-card`、`.ev`、`.chapter-toggle`、`.chapter-text`、`.chapter-more`、`#pfOverall`、`[data-pf-action]`、`.tone-note.manual` 均保留。
+
+### 12.2 设置页「分析与文笔」`public/js/pages/settings.js`
+
+- 新增分区 `#sec-analysis` → `#analysisBox` → `analysisHtml()` 卡片 `#analysisCard`：默认分析方式分段按钮（`data-set-action="analysis-mode"`，PUT `analysis.defaultMode`）；并发下拉 `[data-set-action="analysis-concurrency"]`（change 保存）；短章合并开关（`analysis-shortmerge-toggle`，只发 `{enabled}`，依赖后端嵌套合并保留阈值）+ 阈值输入 `#anThreshold` +「保存阈值」（`analysis-save-merge`，同时带 enabled 与 maxBatchChars=max(threshold, 旧值)）；S1/S5 开关（`analysis-toggle` + `data-field="styleMetrics|styleFit"`，`aria-label` 用纯文本避免 SVG 破坏属性）；AI 腔词表 textarea `#clicheWordsInput`（每行一个）+「保存词表」（去空去重、≤300、每条 ≤30）与「恢复默认词表」（`GET /taste/cliche-words/default` 后 PUT）。
+- 所有保存走 `analysisSave(patch, okMsg)` → `PUT /settings` → `applySettings(data.settings)` → 重渲染 `#analysisBox`；错误 toast。
+
+### 12.3 创作台章节视图 `public/js/pages/work.js`
+
+- `openChapter` 后异步 `refreshChapterCliches(chapterId)`（`GET /projects/:id/chapters/:cid/cliches`）→ `st.chapterView.cliches`；`chapterGenerate` / `saveChapter` / 版本恢复后也刷新。
+- `chapterGenerate` 把响应里的 `styleFit` 合并进 chapter（`styleFitError` 时 toast 提示但不报错）；toast 显示文风贴合度分数与 LLM 不可用提示。
+- 阅读视图在一致性面板与正文之间插入 `chapterInsightsHtml(cv)`：
+  - S4 `details.cliche-box`：`套路词检测：N 处（M 个词）`，命中词 ×次数 + 上下文 `<mark>`；无命中显示「未发现套路词」；说明可在设置修改词表；生成/改写中隐藏。
+  - S5 `section.stylefit-panel`：仅当 `st.modelSettings.analysis.styleFit` 为真 或 `chapter.styleFit` 已存在时显示（关闭且未评估 → 无 UI）；分数 tag（≥75 ok / ≥50 warn / 否则 danger）、本地/LLM 分、baseline 文案、时间/模型、理由列表、五项分项条、「评估/重评文风贴合度」按钮（`data-studio-action="chapter-style-fit"` → `runStyleFit()` → `POST /style-fit`，`cv.fitBusy` 防重入，成功后更新 `chapter.styleFit` 与左侧列表项；空正文/生成中/自检中禁用）。LLM 失败时显示 `llmError` 说明且保留本地评分。
+- `st.modelSettings` 仍来自 `GET /settings`（进入创作台时加载）。
+
+### 12.4 样式
+
+- `public/styles.app.css` 追加：`.book-tabs/.book-tab/.tab-count/.tab-dot/.tab-badge-soon/.book-tab-panel/.bh-mode/.btn.is-stale/.stale-callout`；分析选项 `.an-opt-grid/.an-opt-check/.an-opt-num/.an-quick-row/.chip-toggle`；S1 `.fp-card/.fp-grid/.fp-bars/.fp-row/.fp-label/.fp-track/.fp-val/.fp-side/.fp-fact`；S2 `.ss-card/.ss-list/.ss-row/.ss-top/.ss-dim/.ss-score/.ss-bar/.ss-ev`；S6 `.pov-card/.pov-list/.pov-item/.pov-head/.pov-desc/.pov-quote`；章节列表 `.ch-summary-card/.ch-toolbar/.ch-search/.ch-row/.ch-row-main/.ch-no/.ch-title/.ch-chars/.ch-summary/.ch-actions/.ch-detail/.ch-dgrid/.ch-dsec/.ch-dtitle/.ch-points/.ch-obs/.ch-quotes/.ch-anchor/.ch-dmeta/.ch-more/.cliche-box/.cliche-list/.cliche-ctx/.keyword-placeholder/.keyword-preview`；编辑弹窗 `.pf-row-score/.pf-row-pov/.pf-num/.pf-quote-n`；创作台 `.chapter-insights/.stylefit-panel/.stylefit-body/.stylefit-reasons/.stylefit-subs/.stylefit-sub`。全部使用主题变量（亮/暗自动适配），窄屏媒体查询。
+
+### 12.5 截图（最新）
+
+- 新增 `docs/screenshots/{light,dark}-book-chapters.png`（章节分析 tab + 展开详情）与 `{light,dark}-book-report-style.png`（S1 文笔指纹 / S2 文风打分 / S6 视角口吻）。

@@ -66,3 +66,11 @@ await settings.update({ channels: [{ id:'ch_a', name:'DeepSeek', provider:'deeps
 // 公开视图 channels[0].apiKey === ''，apiKeyMasked 形如 sk-****xxxx
 ```
 
+---
+
+## v0.2.0 阶段 2 增补（analysis 校验 / 嵌套部分更新）
+- 'sanitizeSettingsPatch' 的 'analysis' 分支新增：'defaultMode'（ENUMS）、'shortMerge {enabled:boolean, threshold:int 200–10000, maxBatchChars:int 1000–30000}'（未知子键报错）、'concurrency:int 1–4'、'styleMetrics:boolean'、'styleFit:boolean'、'clicheWords: 字符串数组（≤300 条；每条 trim 后非空 ≤30 字；去重保序）'；其余未知键仍报错。
+- '_crossValidate'：'analysis.shortMerge.threshold > maxBatchChars' → 'VALIDATION_ERROR'（'details.field' 缺省，message 指明两项）；其余旧校验不变（'chunk*'、apiToken、'validateAllTaskAssignments' 现覆盖 16 个任务）。
+- 'update()'：'section==='analysis' && key==='shortMerge'' 且值为普通对象时改为「与已保存 shortMerge 合并」（切换 enabled 不重置已保存阈值/上限）；其他键保持整体替换语义。响应仍为 'getPublic()'（无明文密钥）。
+- '_composeEffective' 的 'eff.taskModels' 补齐循环自动为新增的 'style.fit' 注入默认 '{channelId:null,model:null,thinking:'auto',fallbackModel:null}'（旧 settings 无需迁移）。
+- 测试：'tests/chapter-analysis-v2.test.mjs'（非法并发/阈值/词条 400，默认值断言）、'tests/settings.test.mjs'、'tests/model-channels.test.mjs'（16 任务）。

@@ -143,12 +143,16 @@ export class EmbeddingAdapter {
     let dimensions = 0;
     let batches = 0;
     let lastModel = useModel;
+    let promptTokens = 0;
+    let totalTokens = 0;
     for (let i = 0; i < inputs.length; i += size) {
       const batch = inputs.slice(i, i + size);
       const run = () => this._embedBatch(cfg, batch, useModel, { timeoutMs, signal });
       const result = await withRetry(run, { retries, baseDelayMs: 400, onRetry: (err, n) => this.logger?.warn?.('Embedding 请求重试', { attempt: n, code: err?.code }) });
       batches++;
       lastModel = result.model || lastModel;
+      promptTokens += Number(result.usage?.prompt_tokens ?? result.usage?.promptTokens ?? 0) || 0;
+      totalTokens += Number(result.usage?.total_tokens ?? result.usage?.totalTokens ?? 0) || 0;
       for (const vec of result.vectors) {
         if (dimensions === 0) dimensions = vec.length;
         if (vec.length !== dimensions) {
@@ -157,7 +161,7 @@ export class EmbeddingAdapter {
         vectors.push(vec);
       }
     }
-    return { vectors, model: lastModel, dimensions, provider: cfg.provider, channelId: cfg.channelId || null, batches };
+    return { vectors, model: lastModel, dimensions, provider: cfg.provider, channelId: cfg.channelId || null, batches, usage: { promptTokens, totalTokens } };
   }
 
   /** 连通性测试：对一句短文本生成向量，返回模型与维度；可传未保存 channel/model 测草稿。 */

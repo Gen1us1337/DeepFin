@@ -58,3 +58,8 @@
 - override 面板：`.chat-override*/.co-field/.art-temp-model/.analysis-override-panel/.an-ov-row/.an-ov-label/.an-ov-field/.bh-actions`。
 - 响应式：≤980px 外观三卡改单列、任务控件左对齐。
 
+---
+
+## v0.2.0 阶段 2 增补（样式）
+- 追加约 150 行，全部使用主题 CSS 变量（亮/暗自动适配）：单书页 '.book-tabs/.book-tab/.tab-count/.tab-dot/.tab-badge-soon/.book-tab-panel/.bh-primary-row/.bh-mode/.bh-run/.btn.is-stale/.stale-callout'（.is-stale 用 color-mix 描边）；分析选项 '.an-opt-grid/.an-opt-check/.an-opt-num/.an-quick-row/.chip-toggle(.on)/.an-threshold-input'；S1 '.fp-card/.fp-grid/.fp-bars/.fp-row/.fp-label/.fp-track/.fp-val/.fp-side/.fp-fact'；S2 '.ss-card/.ss-list/.ss-row/.ss-top/.ss-dim/.ss-score/.ss-bar/.ss-ev'；S6 '.pov-card/.pov-list/.pov-item/.pov-head/.pov-desc/.pov-quote'；章节分析 '.ch-summary-card/.ch-sum-actions/.ch-list-card/.ch-toolbar/.ch-search/.ch-list-meta/.ch-list/.ch-row(.open/.failed)/.ch-row-main/.ch-no/.ch-title/.ch-summary/.ch-actions/.ch-detail/.ch-detail-loading/.ch-dgrid/.ch-dsec/.ch-dtitle/.ch-points/.ch-obs/.ch-quotes/.ch-anchor/.ch-dmeta/.ch-more/.cliche-box/.cliche-list/.cliche-ctx(mark)'；关键词占位 '.keyword-placeholder/.keyword-preview'；编辑弹窗 '.pf-row-score/.pf-row-pov/.pf-num/.pf-quote-n'；创作台 '.chapter-insights/.stylefit-panel/.stylefit-body/.stylefit-reasons/.stylefit-subs/.stylefit-sub'；'@media (max-width:860px)' 单列适配。
+- 无内联 style 依赖（进度/分数条宽度由 JS 设置），CSP 'style-src 'self'' 保持零违规。

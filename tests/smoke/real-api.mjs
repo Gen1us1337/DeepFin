@@ -136,7 +136,7 @@ async function main() {
 
   // 5) 发起分析并轮询任务
   await step('发起单书分析 POST /api/v1/books/:id/analyze（默认自动更新全局画像）', async () => {
-    const r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: {} });
+    const r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { mode: 'whole' } });
     if (r.status !== 202) throw new Error(`analyze 失败：HTTP ${r.status} ${r.json?.error?.code || ''} ${r.json?.error?.message || ''}`);
     const taskId = r.json.data.taskId;
     const deadline = Date.now() + 420000;

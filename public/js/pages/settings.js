@@ -569,6 +569,77 @@ export async function renderSettings(container, ctx) {
     </div>`;
   };
 
+  // ------------------------------------------------------------------ v0.2.0 阶段 2：分析与文笔
+  const analysisHtml = () => {
+    const an = s.analysis || {}; const sm = an.shortMerge || {};
+    const mode = an.defaultMode === 'whole' ? 'whole' : 'chapter';
+    const s1 = an.styleMetrics !== false; const s5 = Boolean(an.styleFit);
+    const toggleRow = (field, on, titleHtml, titlePlain, desc) => `<div class="tone-row">
+        <div class="row between top gap-10"><div><div class="tone-title">${titleHtml}</div><div class="tone-sub">${desc}</div></div>
+          <button type="button" class="switch ${on ? 'on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(titlePlain)}开关" data-set-action="analysis-toggle" data-field="${field}"></button>
+        </div></div>`;
+    return `<section class="card set-card" id="analysisCard">
+      <div class="set-head"><div><h3 class="set-title">${icon('list')} 分析选项</h3><p class="set-sub">逐章分析（默认）/ 整本分析；短章合并、并发、文笔增强开关与 AI 腔词表。修改后立即保存到本机服务端（单书页仍可临时切换方式与本次模型）。</p></div><span class="tag ${mode === 'chapter' ? 'accent' : ''}">${mode === 'chapter' ? '默认：逐章分析' : '默认：整本分析'}</span></div>
+      <div class="settings-row2">
+        <div class="field"><label class="f-label">默认分析方式 <span class="opt">analysis.defaultMode</span></label>
+          <div class="seg" role="tablist" aria-label="默认分析方式">
+            <button type="button" role="tab" aria-selected="${mode === 'chapter'}" class="${mode === 'chapter' ? 'active' : ''}" data-set-action="analysis-mode" data-value="chapter">逐章分析（默认）</button>
+            <button type="button" role="tab" aria-selected="${mode === 'whole'}" class="${mode === 'whole' ? 'active' : ''}" data-set-action="analysis-mode" data-value="whole">整本分析</button>
+          </div>
+          <div class="field-note">逐章分析：逐章（短章可合并批次）抽取并即时保存检查点，全部章节完成后自动总评；整本分析：原分块整本流程（兼容旧档案与旧测试）。</div>
+        </div>
+        <div class="field"><label class="f-label" for="anConcurrency">逐章分析并发数 <span class="opt">analysis.concurrency · 1–4</span></label>
+          <select id="anConcurrency" class="input" data-set-action="analysis-concurrency">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(an.concurrency) === n ? 'selected' : ''}>${n}${n === 3 ? '（默认）' : ''}</option>`).join('')}</select>
+          <div class="field-note">同时调用模型的章节/批次数量（默认 3）。结果按章节 index 归位；取消时尽快中止在途请求并保留已完成检查点。</div>
+        </div>
+      </div>
+      <div class="settings-row2 u-mt12">
+        <div class="field"><label class="f-label">短章合并 <span class="opt">analysis.shortMerge</span></label>
+          <div class="row gap-8 wrap"><button type="button" class="switch ${sm.enabled !== false ? 'on' : ''}" role="switch" aria-checked="${sm.enabled !== false}" aria-label="短章合并开关" data-set-action="analysis-shortmerge-toggle"></button><span class="small">相邻短章合并为一批，一次调用后按章分别校验并回填</span></div>
+          <div class="row wrap gap-6 u-mt8"><label class="tiny muted self-center" for="anThreshold">短章阈值（字）</label><input id="anThreshold" class="input sm an-threshold-input" type="number" min="200" max="10000" step="100" value="${Number(sm.threshold) || 1500}"><button type="button" class="btn secondary sm" data-set-action="analysis-save-merge">${icon('check')} 保存阈值</button></div>
+          <div class="field-note">开启：字数 ≤ 阈值的相邻章节合并为一批（每批不超过 ${Number(sm.maxBatchChars) || 6000} 字），长章独立成批；关闭：每章单独调用。阈值范围 200–10000，不能大于单批上限。</div>
+        </div>
+        <div class="field"><label class="f-label">文笔增强 S1 / S5</label>
+          <div class="tone-list">
+            ${toggleRow('styleMetrics', s1, `${icon('pen')} S1 文笔硬指标（本地）`, 'S1 文笔硬指标（本地）', '纯本地统计句长、对话占比、标点密度、比喻词、高频意象与章末钩子；报告展示「文笔指纹」，不调用 AI。')}
+            ${toggleRow('styleFit', s5, `${icon('sliders')} S5 文风贴合度自评（style.fit）`, 'S5 文风贴合度自评（style.fit）', '开启后每次章节生成/改写自动评估（本地指标对比 + 可选 LLM 评审），章节视图显示评分与「重评」按钮；默认关闭。')}
+          </div>
+        </div>
+      </div>
+      <div class="field u-mt12"><label class="f-label" for="clicheWordsInput">AI 腔 / 套路词表 <span class="opt">analysis.clicheWords · 每行一个 · 当前 ${(an.clicheWords || []).length} 个</span></label>
+        <textarea id="clicheWordsInput" class="input" rows="7" spellcheck="false" placeholder="每行一个词，例如：瞳孔骤缩">${esc((an.clicheWords || []).join('\n'))}</textarea>
+        <div class="row wrap gap-6 u-mt8"><button type="button" class="btn primary sm" data-set-action="analysis-save-cliches">${icon('check')} 保存词表</button><button type="button" class="btn ghost sm" data-set-action="analysis-reset-cliches">${icon('refresh')} 恢复默认词表</button><span class="tiny muted self-center">确定性扫描章节正文（长词优先、不重复计数）；润色/重写/生成提示词会自动附带「避免使用这些套路词」约束（只影响提示词文本，不影响正文校验）。</span></div>
+      </div>
+    </section>`;
+  };
+  const analysisSave = async (patch, okMsg) => {
+    try {
+      const data = await api.put('/settings', patch);
+      applySettings(data.settings);
+      if (okMsg) toast(okMsg, 'success');
+      if (ctx.isActive()) renderAnalysisBox();
+      return true;
+    } catch (err) { toast(errorText(err), 'error'); if (ctx.isActive()) renderAnalysisBox(); return false; }
+  };
+  const saveClicheWords = async () => {
+    const el = container.querySelector('#clicheWordsInput');
+    if (!el) return;
+    const list = [...new Set(el.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean))];
+    if (list.length > 300) { toast('套路词最多 300 个', 'warn'); return; }
+    const tooLong = list.find((w) => w.length > 30);
+    if (tooLong) { toast(`词条「${tooLong.slice(0, 12)}…」超过 30 字`, 'warn'); return; }
+    if (list.length === 0) { toast('词表不能为空；如需内置词表请点「恢复默认词表」', 'warn'); return; }
+    await analysisSave({ analysis: { clicheWords: list } }, `AI 腔词表已保存（${list.length} 个词）`);
+  };
+  const resetClicheWords = async () => {
+    try {
+      const data = await api.get('/taste/cliche-words/default');
+      const list = Array.isArray(data?.clicheWords) ? data.clicheWords : [];
+      const ok = await analysisSave({ analysis: { clicheWords: list } }, `已恢复默认词表（${list.length} 个词）`);
+      if (ok) { const el = container.querySelector('#clicheWordsInput'); if (el) el.value = list.join('\n'); }
+    } catch (err) { toast(errorText(err), 'error'); }
+  };
+
   const personasHtml = () => `<section class="card set-card" id="sec-personas">
     <div class="set-head"><div><h3 class="set-title">${icon('users')} 人设</h3><p class="set-sub">自定义 AI 的说话方式，可被右侧两个口吻开关选用；内置「默认编辑」不可修改或删除。</p></div><button type="button" class="btn soft sm" data-set-action="new-persona">${icon('plus')} 新增人设</button></div>
     <div class="persona-list">${personas.map(personaRowHtml).join('')}</div>
@@ -756,6 +827,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
   // ------------------------------------------------------------------ paint 子分区
   const $box = (id) => container.querySelector(id);
   const renderApiBox = () => { const el = $box('#apiBox'); if (el) el.innerHTML = apiHtml(); };
+  const renderAnalysisBox = () => { const el = $box('#analysisBox'); if (el) el.innerHTML = analysisHtml(); };
   const renderPersonasBox = () => { const el = $box('#personasBox'); if (el) el.innerHTML = personasHtml(); };
   const renderTonesBox = () => { const el = $box('#toneBox'); if (el) el.innerHTML = tonesHtml(); };
   const renderAppearBox = () => { const el = $box('#appearBox'); if (el) el.innerHTML = appearanceHtml(); };
@@ -1040,6 +1112,28 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     const btn = ev.target.closest('[data-set-action]');
     if (!btn || btn.disabled) return;
     const action = btn.dataset.setAction;
+    if (action === 'analysis-mode') { await analysisSave({ analysis: { defaultMode: btn.dataset.value === 'whole' ? 'whole' : 'chapter' } }, '默认分析方式已保存'); return; }
+    if (action === 'analysis-toggle') {
+      const field = btn.dataset.field === 'styleFit' ? 'styleFit' : 'styleMetrics';
+      const cur = field === 'styleFit' ? Boolean(s.analysis?.styleFit) : s.analysis?.styleMetrics !== false;
+      await analysisSave({ analysis: { [field]: !cur } }, `${field === 'styleFit' ? 'S5 文风贴合度自评' : 'S1 文笔硬指标'}已${!cur ? '开启' : '关闭'}`);
+      return;
+    }
+    if (action === 'analysis-shortmerge-toggle') {
+      const cur = s.analysis?.shortMerge?.enabled !== false;
+      await analysisSave({ analysis: { shortMerge: { enabled: !cur } } }, `短章合并已${!cur ? '开启' : '关闭'}`);
+      return;
+    }
+    if (action === 'analysis-save-merge') {
+      const el = container.querySelector('#anThreshold');
+      const threshold = Number(el?.value);
+      if (!Number.isInteger(threshold) || threshold < 200 || threshold > 10000) { toast('短章阈值必须是 200~10000 的整数', 'warn'); return; }
+      const cur = s.analysis?.shortMerge || {};
+      await analysisSave({ analysis: { shortMerge: { enabled: cur.enabled !== false, threshold, maxBatchChars: Math.max(threshold, Number(cur.maxBatchChars) || 6000) } } }, '短章阈值已保存');
+      return;
+    }
+    if (action === 'analysis-save-cliches') { await saveClicheWords(); return; }
+    if (action === 'analysis-reset-cliches') { await resetClicheWords(); return; }
     if (action === 'new-channel') openChannelModal(null);
     else if (action === 'edit-channel') openChannelModal(btn.dataset.id);
     else if (action === 'delete-channel') deleteChannel(btn.dataset.id);
@@ -1071,6 +1165,8 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     else if (action === 'store-token') storeExistingToken();
   };
   const onChange = (ev) => {
+    const anConc = ev.target.closest('[data-set-action="analysis-concurrency"]');
+    if (anConc) { analysisSave({ analysis: { concurrency: Number(anConc.value) } }, '逐章分析并发数已保存'); return; }
     const taskSel = ev.target.closest('[data-task-model]');
     if (taskSel) {
       const taskId = taskSel.dataset.taskModel; const val = taskSel.value;
@@ -1166,6 +1262,10 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
         <div class="section-head"><h2 class="section-title">模型与思考（模型 API）</h2><span class="section-sub">多提供商通道 · 按任务分配模型与思考强度 · 本次临时切换在使用页面 · 密钥只写不读</span></div>
         <div id="apiBox"></div>
       </section>
+      <section class="set-section" id="sec-analysis">
+        <div class="section-head"><h2 class="section-title">分析与文笔</h2><span class="section-sub">逐章/整本分析 · 短章合并 · 并发 · S1 文笔硬指标 · S5 文风贴合度自评 · AI 腔词表</span></div>
+        <div id="analysisBox"></div>
+      </section>
       <section class="set-section" id="sec-people">
         <div class="section-head"><h2 class="section-title">人设与口吻</h2><span class="section-sub">只换 AI 说话口吻，不改分析数据、结论与小说正文</span></div>
         <div class="settings-row2"><div id="personasBox"></div><div id="toneBox"></div></div>
@@ -1177,7 +1277,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
       <section class="set-section" id="sec-about"><div id="aboutBox"></div></section>
     </div>
   </div>`;
-  renderApiBox(); renderPersonasBox(); renderTonesBox(); renderAppearBox(); renderUpdateBox(); renderConnectBox(); renderAboutBox();
+  renderApiBox(); renderAnalysisBox(); renderPersonasBox(); renderTonesBox(); renderAppearBox(); renderUpdateBox(); renderConnectBox(); renderAboutBox();
   loadUpdateCache();
 
   // 路由带待滚动目标（侧栏分区快捷定位）时定位

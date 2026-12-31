@@ -2,8 +2,10 @@ import { AppError, ErrorCodes } from '../core/errors.js';
 import { readJsonBody, readRawBody, parseBool, parseIntParam, sendOk } from '../core/http.js';
 import { parseMultipart } from '../core/multipart.js';
 import { PLUGIN_REQUIRED_FORMATS } from '../books/formatRegistry.js';
-import { summarizeProfile } from '../taste/analyzer.js';
+import { summarizeProfile, chapterProgress } from '../taste/analyzer.js';
 import { saveManualBookProfile } from '../taste/profileEditor.js';
+import { scanClicheWords, DEFAULT_CLICHE_WORDS } from '../taste/clicheWords.js';
+import { extractPlainText } from '../creation/contentMarkdown.js';
 import { registerProjectRoutes } from './routes.projects.js';
 import { registerCreationRoutes } from './routes.creation.js';
 import {
@@ -279,9 +281,11 @@ function registerBookRoutes(router, services) {
   router.post('/api/v1/books/:id/analyze', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (!['supplement', 'updateGlobal', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['supplement', 'updateGlobal', 'override', 'mode', 'reset'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
-    const task = await services.analyzer.startAnalysis(params.id, { supplement: body.supplement, updateGlobal: body.updateGlobal, override: body.override });
+    const task = await services.analyzer.startAnalysis(params.id, {
+      supplement: body.supplement, updateGlobal: body.updateGlobal, override: body.override, mode: body.mode, reset: body.reset,
+    });
     sendOk(res, { taskId: task.id, status: task.status, task }, 202);
   });
 
@@ -291,17 +295,168 @@ function registerBookRoutes(router, services) {
     const latest = services.tasks.list({ bookId: params.id, limit: 1 }).items[0] || null;
     let profile = null;
     try { profile = await services.bookStore.getProfile(params.id); } catch { profile = null; }
+    const { progress } = await bookProgressFor(services, params.id, meta);
+    const hasProfile = Boolean(profile);
+    const profileStale = Boolean(meta.analysis?.profileStale && hasProfile);
     sendOk(res, {
       bookId: params.id,
       status: meta.status,
       running,
       latestTask: latest,
       lastAnalyzedAt: meta.analysis?.lastAnalyzedAt || null,
-      profileAvailable: Boolean(profile),
+      profileAvailable: hasProfile,
       lastError: meta.analysis?.lastError || null,
       degraded: Boolean(meta.analysis?.degraded),
+      // v0.2.0 阶段 2：逐章分析进度 / 总评过期 / 用量
+      mode: meta.analysis?.mode || meta.analysis?.lastMode || null,
+      profileStale,
+      profileStaleAt: meta.analysis?.profileStaleAt || null,
+      basedOnChapters: profile?.stats?.basedOnChapters ?? null,
+      profileTotalChapters: profile?.stats?.totalChapters ?? progress.total,
+      chapterProgress: progress,
+      canSummarize: progress.anyDone,
+      canResume: !progress.allDone && (progress.pending + progress.analyzing + progress.failed) > 0,
+      lastRun: meta.analysis?.lastRun || null,
     });
   });
+
+  // 逐章分析：章节记录列表（轻量，供单书页「章节分析」tab 的筛选/搜索/分页渲染）
+  router.get('/api/v1/books/:id/chapter-analyses', async ({ res, params, query }) => {
+    const meta = await services.bookStore.getMeta(params.id);
+    const { chapters, analyses, progress } = await bookProgressFor(services, params.id, meta);
+    const statusFilter = queryStr(query, 'status');
+    const q = String(queryStr(query, 'q') || '').trim().toLowerCase();
+    const limit = queryInt(query, 'limit', 100, { min: 1, max: 500 });
+    const offset = queryInt(query, 'offset', 0, { min: 0 });
+    let items = chapters.map((ch) => {
+      const rec = analyses.chapters[String(ch.index)] || null;
+      const status = rec?.status || (ch.plainEmpty ? 'skipped' : 'pending');
+      return {
+        index: ch.index, title: ch.title, charCount: ch.charCount, status,
+        degraded: Boolean(rec?.degraded), analyzedAt: rec?.analyzedAt || null, model: rec?.model || null,
+        batchWith: Array.isArray(rec?.batchWith) ? rec.batchWith : [],
+        error: rec?.error || null,
+        summary: rec?.result?.summary || (rec?.result?.plotPoints || [])[0] || '',
+        plotTypes: rec?.result?.plotTypes || [], characters: (rec?.result?.characters || []).slice(0, 8),
+        sceneType: rec?.result?.sceneType || null,
+        clicheTotal: rec?.cliche ? (Number(rec.cliche.total) || 0) : null,
+      };
+    });
+    if (statusFilter) items = items.filter((it) => it.status === statusFilter || (statusFilter === 'done' && it.status === 'done'));
+    if (q) items = items.filter((it) => `${it.index + 1} ${it.title} ${it.summary} ${(it.characters || []).join(' ')} ${(it.plotTypes || []).join(' ')}`.toLowerCase().includes(q));
+    const total = items.length;
+    const page = items.slice(offset, offset + limit);
+    sendOk(res, {
+      bookId: params.id, total, allTotal: chapters.length, offset, limit, items: page, hasMore: offset + page.length < total,
+      counts: progress, stale: Boolean(meta.analysis?.profileStale), profileStale: Boolean(meta.analysis?.profileStale),
+    });
+  });
+
+  // 逐章分析：单章详情（含完整结果 + 当前词表的套路词扫描）
+  router.get('/api/v1/books/:id/chapters/:index/analysis', async ({ res, params }) => {
+    const index = parseChapterIndex(params.index);
+    const meta = await services.bookStore.getMeta(params.id);
+    const chapters = await plainChaptersFor(services, params.id);
+    const ch = chapters[index];
+    if (!ch) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index, chapterCount: chapters.length } });
+    const analyses = await services.bookStore.getChapterAnalyses(params.id);
+    const rec = analyses.chapters[String(index)] || null;
+    const cfg = services.settings.getEffective();
+    const cliches = scanClicheWords(ch.content, cfg.analysis?.clicheWords || DEFAULT_CLICHE_WORDS);
+    sendOk(res, {
+      bookId: params.id, index, chapter: { index, title: ch.title, charCount: ch.charCount },
+      record: rec, status: rec?.status || (ch.plainEmpty ? 'skipped' : 'pending'),
+      cliches, profileStale: Boolean(meta.analysis?.profileStale),
+    });
+  });
+
+  // 逐章分析：单章分析 / 重新分析（只分析这一章，不自动总评）
+  router.post('/api/v1/books/:id/chapters/:index/analyze', async ({ req, res, params }) => {
+    const index = parseChapterIndex(params.index);
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (key !== 'override') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const task = await services.analyzer.startChapterAnalysis(params.id, [index], { override: mapOverrideFromBody(body.override) });
+    sendOk(res, { taskId: task.id, status: task.status, task, indexes: [index] }, 202);
+  });
+
+  // 逐章分析：批量分析指定章节（一次多个 index；供阶段 3 关键词选章复用）
+  router.post('/api/v1/books/:id/chapters/analyze', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['indexes', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const task = await services.analyzer.startChapterAnalysis(params.id, body.indexes, { override: mapOverrideFromBody(body.override) });
+    sendOk(res, { taskId: task.id, status: task.status, task, indexes: [...new Set(body.indexes)].sort((a, b) => a - b) }, 202);
+  });
+
+  // 立即总评：≥1 章已完成逐章分析即可；不重新分析章节
+  router.post('/api/v1/books/:id/summarize', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['updateGlobal', 'override', 'supplement'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const task = await services.analyzer.startSummarize(params.id, {
+      updateGlobal: body.updateGlobal, override: reduceOverrideFromBody(body.override), supplement: body.supplement,
+    });
+    sendOk(res, { taskId: task.id, status: task.status, task }, 202);
+  });
+
+  // 单章套路词扫描（按当前 settings.analysis.clicheWords；确定性）
+  router.get('/api/v1/books/:id/chapters/:index/cliches', async ({ res, params }) => {
+    const index = parseChapterIndex(params.index);
+    const chapter = await services.bookStore.getChapter(params.id, index);
+    const plain = extractPlainText(chapter.content || '');
+    const words = services.settings.getEffective().analysis?.clicheWords || [];
+    const scan = scanClicheWords(plain, words);
+    sendOk(res, { bookId: params.id, index, total: scan.total, distinct: scan.distinct, hits: scan.hits, wordCount: Array.isArray(words) ? words.length : 0 });
+  });
+}
+
+/** 读取纯文本章节（用于进度与引文/套路词扫描）。 */
+async function plainChaptersFor(services, bookId) {
+  const raw = await services.bookStore.getChapters(bookId);
+  return raw.map((c) => {
+    const plain = extractPlainText(c.content || '');
+    return { index: c.index, title: c.title, content: plain, charCount: plain.replace(/\s+/g, '').length, plainEmpty: plain.replace(/\s+/g, '').length === 0 };
+  });
+}
+
+async function bookProgressFor(services, bookId, meta = null) {
+  const chapters = await plainChaptersFor(services, bookId);
+  let analyses = { chapters: {} };
+  try { analyses = await services.bookStore.getChapterAnalyses(bookId); } catch { analyses = { chapters: {} }; }
+  const m = meta || await services.bookStore.getMeta(bookId);
+  return { meta: m, chapters, analyses, progress: chapterProgress(chapters, analyses) };
+}
+
+/** 单章/批量分析的 override：允许直接 {channelId, model, thinking} 或 {map:{...}}；统一成 analyzer 的 {map} 结构。 */
+function mapOverrideFromBody(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'override 必须是对象', { status: 400, details: { field: 'override' } });
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  if (keys.includes('map') || keys.includes('reduce')) {
+    for (const k of keys) if (!['map', 'reduce'].includes(k)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${k}`, { status: 400, details: { field: `override.${k}` } });
+    return raw.map ? { map: raw.map } : undefined;
+  }
+  for (const k of keys) if (!['channelId', 'model', 'thinking'].includes(k)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${k}`, { status: 400, details: { field: `override.${k}` } });
+  return { map: raw };
+}
+
+/** 总评 override：允许直接 {channelId, model, thinking} 或 {reduce:{...}, map:{...}}；统一成 {reduce} 结构。 */
+function reduceOverrideFromBody(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'override 必须是对象', { status: 400, details: { field: 'override' } });
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  if (keys.includes('map') || keys.includes('reduce')) {
+    for (const k of keys) if (!['map', 'reduce'].includes(k)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${k}`, { status: 400, details: { field: `override.${k}` } });
+    return raw.reduce ? { reduce: raw.reduce } : undefined;
+  }
+  for (const k of keys) if (!['channelId', 'model', 'thinking'].includes(k)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `override 不支持字段：${k}`, { status: 400, details: { field: `override.${k}` } });
+  return { reduce: raw };
 }
 
 function parseChapterIndex(raw) {
@@ -577,9 +732,15 @@ function registerTasteRoutes(router, services) {
       mode: queryStr(query, 'mode'),
       limit,
       bookId: queryStr(query, 'bookId'),
+      sceneType: queryStr(query, 'sceneType'),
       includeSample: parseBool(query.get('includeSample'), false),
     });
     sendOk(res, result);
+  });
+
+  // S4：AI 腔 / 套路词内置默认词表（设置里「一键恢复默认」用；不涉及密钥）
+  router.get('/api/v1/taste/cliche-words/default', async ({ res }) => {
+    sendOk(res, { clicheWords: [...DEFAULT_CLICHE_WORDS], count: DEFAULT_CLICHE_WORDS.length });
   });
 
   router.get('/api/v1/taste/examples', async ({ res, query }) => {
@@ -589,6 +750,7 @@ function registerTasteRoutes(router, services) {
       bookId: queryStr(query, 'bookId'),
       type: queryStr(query, 'type'),
       kind: queryStr(query, 'kind'),
+      sceneType: queryStr(query, 'sceneType'),
       includeSample: parseBool(query.get('includeSample'), false),
       limit,
       offset,

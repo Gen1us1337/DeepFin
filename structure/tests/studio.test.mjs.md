@@ -22,3 +22,8 @@ npm.cmd test                               # 全量（87 用例）
 ## 覆盖的 API / 模块
 - 模块：`src/creation/contentMarkdown.js`、`src/creation/projectImages.js`、`src/creation/exporter.js`、`src/creation/chapterService.js`、`src/creation/projectService.js`、`src/creation/characterService.js`、`src/storage/bookStore.js`、`src/books/epubParser.js`、`src/taste/analyzer.js`。
 - 端点：`GET/POST/PATCH/DELETE /projects/:id/images`、`/projects/:id/media/:file`、`/projects/:id/chapters/:cid`、`/projects/:id/chapters/:cid/export`、`/projects/:id/export?format=…`、`/books/import`（multipart EPUB）、`/books/:id/assets/:assetId`、`/books/:id/chapters/:index`、`/books/:id/analysis`（含图书）。
+
+---
+
+## v0.2.0 阶段 2 增补
+- 「口味分析只用纯文字」用例的 analyze 请求加 'mode:'whole''（其断言读取 taste mock 的 'lastMapPrompts'，即整本 01 分块提示词）；其余不变并通过。

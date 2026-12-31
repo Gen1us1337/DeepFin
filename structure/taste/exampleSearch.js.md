@@ -45,3 +45,10 @@ await search.search({ q:'修罗场', mode:'vector' }); // 需已有向量，否�
 - BM25 索引文本包含 `type`，所以查询类型名会命中同类型全部例句（配合 `type` 精确过滤更精准）。
 - 向量匹配严格要求 `embeddingModel === 查询返回的模型名` 且维度一致；更换 embedding 模型后旧向量被忽略（auto 回退本地 / vector 报 `VECTOR_INDEX_EMPTY`），需 `POST /taste/embed` 补建。
 - `total` 是返回条数（≤limit），不是候选总数；混合分数是相对本次候选最大值的加权和，不可跨查询比较绝对大小。
+
+---
+
+## v0.2.0 阶段 2 增补（S3：按 sceneType 过滤）
+- 'search({ q, type, kind, mode, limit = 10, bookId, includeSample = false, sceneType } = {})'：'sceneType' 非空时仅保留 '(e.sceneType || '其他') === sceneType' 的候选（旧例句无 sceneType 视为「其他」）；其余 local/vector/hybrid 评分与回退逻辑不变。
+- 路由 'GET /taste/examples/search' 与 'GET /taste/examples' 透传 'sceneType' 查询参数。
+- 测试：'tests/chapter-analysis-v2.test.mjs'（搜索过滤返回全部为对话场景）、'tests/style-enhance.test.mjs'。

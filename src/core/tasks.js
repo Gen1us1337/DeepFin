@@ -6,7 +6,7 @@ import { atomicWriteFile, ensureDir } from './atomic.js';
 
 const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
 /** 支持取消的任务类型（runner 会收到 ctrl.signal 并在安全点退出）。 */
-export const CANCELLABLE_TASK_TYPES = Object.freeze(['book_analysis', 'taste_rebuild']);
+export const CANCELLABLE_TASK_TYPES = Object.freeze(['book_analysis', 'chapter_analysis', 'taste_rebuild']);
 
 /** 若取消信号已触发，抛出 TASK_CANCELLED（status 499 仅内部语义，TaskManager 已把任务标为 cancelled）。 */
 export function throwIfCancelled(signal) {
@@ -22,14 +22,27 @@ export function throwIfCancelled(signal) {
  * - 提供 startTask(type, meta, runner) 便捷方法：runner(ctrl) 内调用 ctrl.progress(...)。
  */
 export class TaskManager {
-  constructor({ tasksDir, hub, logger, now = () => new Date() }) {
+  /**
+   * @param {object} opts
+   * @param {string} opts.tasksDir
+   * @param {object} [opts.hub]
+   * @param {object} [opts.logger]
+   * @param {() => Date} [opts.now]
+   * @param {number} [opts.progressPersistIntervalMs=1000] 进度写盘节流间隔（毫秒；0=每次都写）。SSE 仍每次即时广播。
+   */
+  constructor({ tasksDir, hub, logger, now = () => new Date(), progressPersistIntervalMs = 1000 }) {
     this.tasksDir = tasksDir;
     this.hub = hub;
     this.logger = logger;
     this.now = now;
+    this.progressPersistIntervalMs = Number.isFinite(progressPersistIntervalMs) ? Math.max(0, progressPersistIntervalMs) : 1000;
     /** @type {Map<string, any>} */
     this._tasks = new Map();
     this._writes = new Map();
+    /** @type {Map<string, number>} 每个任务上次进度写盘时间（ms） */
+    this._progressPersistAt = new Map();
+    /** @type {Set<string>} 有未落盘进度更新的任务 id */
+    this._dirty = new Set();
     /** @type {Map<string, AbortController>} 运行中任务的取消控制器 */
     this._controllers = new Map();
     this._ready = null;
@@ -123,14 +136,28 @@ export class TaskManager {
     if (!task) return null;
     // 任务已进入终态（取消/失败/完成）后，runner 的迟到进度不再改写状态
     if (TERMINAL.has(task.status)) return task;
+    const prevStage = task.stage;
     if (typeof percent === 'number') task.progress = Math.max(0, Math.min(100, Math.round(percent)));
     if (stage !== undefined) task.stage = stage;
     if (message !== undefined) task.message = message;
     task.status = 'running';
     if (!task.startedAt) task.startedAt = this.now().toISOString();
     task.updatedAt = this.now().toISOString();
-    await this._persist(task);
-    this._emit(task, 'progress', extra);
+    // 进度写盘节流：内存状态与 SSE 每次更新；磁盘最多每 progressPersistIntervalMs 写一次，
+    // 阶段变化、首次进度、extra.forcePersist 或间隔已到时立即落盘（终态由 complete/fail/cancel 落盘）。
+    const { forcePersist = false, ...publicExtra } = extra || {};
+    const nowMs = Date.now();
+    const lastAt = this._progressPersistAt.get(id) || 0;
+    const stageChanged = stage !== undefined && stage !== prevStage;
+    const shouldPersist = forcePersist || stageChanged || !lastAt || this.progressPersistIntervalMs <= 0 || nowMs - lastAt >= this.progressPersistIntervalMs;
+    if (shouldPersist) {
+      this._progressPersistAt.set(id, nowMs);
+      this._dirty.delete(id);
+      await this._persist(task);
+    } else {
+      this._dirty.add(id);
+    }
+    this._emit(task, 'progress', publicExtra);
     return task;
   }
 
@@ -143,6 +170,7 @@ export class TaskManager {
     task.result = result ?? null;
     task.finishedAt = this.now().toISOString();
     task.updatedAt = task.finishedAt;
+    this._dirty.delete(id); this._progressPersistAt.delete(id);
     await this._persist(task);
     this._emit(task, 'completed', { result: task.result });
     return task;
@@ -158,6 +186,7 @@ export class TaskManager {
     task.error = normalized;
     task.finishedAt = this.now().toISOString();
     task.updatedAt = task.finishedAt;
+    this._dirty.delete(id); this._progressPersistAt.delete(id);
     await this._persist(task);
     this._emit(task, 'failed', { error: normalized });
     return task;
@@ -219,6 +248,7 @@ export class TaskManager {
     task.error = { code: ErrorCodes.TASK_CANCELLED, message: '任务已取消' };
     task.finishedAt = ts;
     task.updatedAt = ts;
+    this._dirty.delete(id); this._progressPersistAt.delete(id);
     await this._persist(task);
     this._emit(task, 'cancelled', { error: task.error });
     const controller = this._controllers.get(id);
@@ -268,8 +298,13 @@ export class TaskManager {
     }
   }
 
-  /** 刷新所有挂起的持久化写（测试清理前调用）。 */
+  /** 刷新所有挂起的持久化写（含被节流尚未落盘的进度；测试清理/优雅关闭前调用）。 */
   async flush() {
+    for (const id of [...this._dirty]) {
+      const task = this._tasks.get(id);
+      this._dirty.delete(id);
+      if (task) await this._persist(task).catch(() => {});
+    }
     await Promise.allSettled([...this._writes.values()]);
   }
 }

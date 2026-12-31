@@ -57,7 +57,7 @@ function sanitizeQuotes(rawQuotes, fallbackQuotes, field) {
 export function applyManualProfileEdit(profile, patch, { nowIso = new Date().toISOString() } = {}) {
   if (!isPlainObject(profile)) throw new AppError(ErrorCodes.DATA_CORRUPT, '口味档案数据异常，无法编辑', { status: 500 });
   if (!isPlainObject(patch)) throw fail('body', '请求体必须是对象');
-  const allowed = ['overall', 'style', 'structure', 'content', 'avoids', 'plot_type_profiles', 'userSupplement'];
+  const allowed = ['overall', 'style', 'structure', 'content', 'avoids', 'plot_type_profiles', 'styleScores', 'povStyles', 'userSupplement'];
   for (const key of Object.keys(patch)) {
     if (!allowed.includes(key)) throw fail(key, `不支持修改字段：${key}`);
   }
@@ -142,6 +142,56 @@ export function applyManualProfileEdit(profile, patch, { nowIso = new Date().toI
     });
     next.plot_type_profiles = out;
     if (JSON.stringify(out) !== JSON.stringify(oldList)) changes.push({ section: 'plot_type_profiles', detail: `偏好情节：${out.length} 条` });
+  }
+
+  // S2：文风打分卡（维度 0~10 分 + 权重 0.2~3 + 依据；引文缺省时按同维度继承旧引文）
+  if (patch.styleScores !== undefined) {
+    if (!Array.isArray(patch.styleScores)) throw fail('styleScores', 'styleScores 必须是数组');
+    if (patch.styleScores.length > 12) throw fail('styleScores', '文风打分最多 12 个维度');
+    const oldList = Array.isArray(profile.styleScores) ? profile.styleScores : [];
+    const oldByDim = new Map(oldList.map((it) => [it?.dimension, it]));
+    const out = [];
+    patch.styleScores.forEach((item, i) => {
+      if (!isPlainObject(item)) throw fail(`styleScores[${i}]`, '条目必须是对象');
+      const dimension = cleanLine(item.dimension).slice(0, LIMITS.label);
+      if (!dimension) throw fail(`styleScores[${i}].dimension`, '维度名不能为空');
+      const scoreNum = Number(item.score);
+      if (!Number.isFinite(scoreNum) || scoreNum < 0 || scoreNum > 10) throw fail(`styleScores[${i}].score`, '分数必须在 0~10 之间');
+      const old = oldByDim.get(dimension) || null;
+      const wNum = item.weight !== undefined && item.weight !== null && item.weight !== '' ? Number(item.weight) : (old?.weight ?? 1);
+      if (!Number.isFinite(wNum) || wNum < 0.2 || wNum > 3) throw fail(`styleScores[${i}].weight`, '权重必须在 0.2~3 之间');
+      if (out.some((x) => x.dimension === dimension)) throw fail(`styleScores[${i}].dimension`, `维度重复：${dimension}`);
+      out.push({
+        dimension, score: Math.round(scoreNum * 10) / 10, weight: Math.round(wNum * 100) / 100,
+        evidence: item.evidence !== undefined ? cleanLine(item.evidence).slice(0, 160) : (old?.evidence || ''),
+        quotes: sanitizeQuotes(item.quotes, old?.quotes, `styleScores[${i}]`),
+      });
+    });
+    next.styleScores = out;
+    if (JSON.stringify(out) !== JSON.stringify(oldList)) changes.push({ section: 'styleScores', detail: `文风打分：${out.length} 个维度` });
+  }
+
+  // S6：视角 / 角色口吻（name/type/description；例句缺省时按同名同类型继承旧例句）
+  if (patch.povStyles !== undefined) {
+    if (!Array.isArray(patch.povStyles)) throw fail('povStyles', 'povStyles 必须是数组');
+    if (patch.povStyles.length > 8) throw fail('povStyles', '视角 / 角色口吻最多 8 项');
+    const oldList = Array.isArray(profile.povStyles) ? profile.povStyles : [];
+    const oldKey = (it) => `${it?.name}::${it?.type === 'pov' ? 'pov' : 'character'}`;
+    const oldByKey = new Map(oldList.map((it) => [oldKey(it), it]));
+    const out = [];
+    patch.povStyles.forEach((item, i) => {
+      if (!isPlainObject(item)) throw fail(`povStyles[${i}]`, '条目必须是对象');
+      const name = cleanLine(item.name).slice(0, 40);
+      if (!name) throw fail(`povStyles[${i}].name`, '名称不能为空');
+      const type = item.type === 'pov' ? 'pov' : 'character';
+      const description = cleanLine(item.description).slice(0, LIMITS.conclusion);
+      if (!description) throw fail(`povStyles[${i}].description`, '口吻特征说明不能为空');
+      const old = oldByKey.get(`${name}::${type}`) || null;
+      if (out.some((x) => x.name === name && x.type === type)) throw fail(`povStyles[${i}].name`, `名称重复：${name}`);
+      out.push({ name, type, description, examples: sanitizeQuotes(item.examples, old?.examples || [], `povStyles[${i}]`) });
+    });
+    next.povStyles = out;
+    if (JSON.stringify(out) !== JSON.stringify(oldList)) changes.push({ section: 'povStyles', detail: `视角 / 角色口吻：${out.length} 项` });
   }
 
   if (patch.userSupplement !== undefined) {

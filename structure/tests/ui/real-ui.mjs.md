@@ -97,3 +97,13 @@ $ node tests/ui/real-ui.mjs
 - 截图段：新增 `{light,dark}-book-analysis-override.png`、`{light,dark}-studio-override.png`；现共 37 张浏览器截图（+ 原有 33 张含新设置页）。运行结果 33/33 通过（最终一轮 121.6s）、JS/CSP/console.error 0；全目录共 47 张截图（37 浏览器 + 4 旧 exe + 6 桌面窗口）。
 - 测试顶部新增的 `textCh`/`imgCh` 等变量均为各自 step 函数内局部；跨 step 需要时重新查 settings。
 
+---
+
+## v0.2.0 阶段 2 增补（浏览器 E2E 更新）
+- slowHandler 的慢分析条件扩展为整本/逐章/逐章总评提示词（'你是一位严谨的小说口味分析师' / '你是一位严谨的小说逐章分析师' / '逐章分析记录'）。
+- 单书页步骤重写为 6 步：① 三 tab（关键词占位）+ 默认逐章分析 → 进度卡 → 取消（未完成任何章节、无档案、lastRun cancelled）→ 本次 map/reduce override（v4-pro+high / flash+low）生效 → 自动总评 → 报告四维卡 + 文笔指纹 + 文风打分 + 视角口吻 + 逐字证据；② 章节分析 tab：进度摘要/总评最新、3 行、状态与套路词 tag（测试开头用 API 把 clicheWords 设为含「雾/旧钟」的 4 词，便于命中）、筛选未分析为空/全部恢复、搜索「半枚」→1 行、清空恢复、展开第 1 章详情（要点/人物/情节类型/文笔/结构/引文/套路词/逐字校验与出处）；③ 单章重分析（chapterCalls+1、reduce 不增、profileStale=true、报告 tab 圆点、tab 提示过期）→ 立即总评（reduce+1、stale=false、lastRun.autoSummarized=false）；④ 原书章节试读（先切回口味报告 tab）；⑤ 补充说明；⑥ 手动编辑：除总体画像外把第 1 个 S2 维度分数改为 9.5、依据改为「【手改依据】…」，断言分值与依据保存、S2 引文按维度继承、S6 原样、'.ss-score' 显示 9.5；⑦ 预选本书档案新建作品。
+- 导入含图 EPUB 步骤：未分析新书默认在「章节分析」tab，先点 '[data-book-tab="report"]' 再等待 '.chapter-toggle'。
+- 设置页：任务 16 行/文本滑条 14 个并断言 '[data-task-row="style.fit"]'；新增「分析与文笔」步骤（默认方式 whole↔chapter、并发 2↔3、阈值 1800↔1500、切开关不丢阈值、S1 关开、S5 开启保留、词表保存为新的 4 词（严格等顺序）→ 恢复默认 99 词且 textarea 同步）。
+- 新增「创作台章节视图：S4/S5」步骤：打开第 1 章 → '.cliche-box' 与 '/cliches' 统计一致（总数/词数）→ '.stylefit-panel' 手动评估 → 'chapter.styleFit {score, localScore, llmScore, reasons, subScores, at}' 写盘 → 重评 'styleFitCalls+1' → 返回设置页。
+- 截图循环：在 report 页额外截 '{theme}-book-report-style.png'（滚动到 '.fp-card'）与 '{theme}-book-chapters.png'（章节分析 tab 展开第 1 章详情）；总截图 41 张（每主题 20 + 1 首页）。
+- 运行期无 JS 异常/console.error/CSP 违规步骤覆盖全部新 UI（内联 style 已全部移除，进度/分数条用 DOM style 设置）。

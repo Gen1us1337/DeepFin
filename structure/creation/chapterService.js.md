@@ -58,3 +58,17 @@ const r = await chapterService.generate({ projectId: pid, chapterId: cid, action
 await chapterService.generate({ projectId, chapterId, action:'rewrite', instructions:'更克制', override:{ channelId:'ch_alt', model:'alt-text', thinking:'low' } });
 ```
 
+---
+
+## v0.2.0 阶段 2 增补（S3/S4/S5/S6 接入）
+- 新增导入：'buildPovStylesContext'（context）、'inferSceneTypeFromText'（sceneTypes）、'scanClicheWords, avoidWordsForText'（clicheWords）、'evaluateStyleFit'（taste/styleFit）。
+- '_buildContexts'：'sceneType = inferSceneTypeFromText(标题+目标+关键事件+userRequest)' 传入 'retrieveExamples({…, sceneType})'；调用 'buildPovStylesContext' 并把口吻块追加到 'tasteText'；返回值新增 'povText'、'sceneType'。
+- '_generateText'：读取 'analysis.clicheWords'，用 'avoidWordsForText(目标/关键事件/标题, words, {max:20})' 生成 'avoidWords' 传给 'buildChapterMessages'；meta 增加 'sceneType, examplesSceneTypeMatched, povStylesInjected'。
+- '_editText'（续写/重写/扩写/润色）：'avoidWordsForText(oldContent, analysis.clicheWords, {max:28})' → 'buildEditMessages({…, avoidWords})'（提示词末尾「【避免套路词 / AI 腔】」约束）；meta 增加 'sceneType, examplesSceneTypeMatched, povStylesInjected, avoidWords'。
+- '_commit'：更新章节时清空 'ch.styleFit = null'（正文变化旧评分失效），其余同旧版。
+- 'generate()'：commit 之后若 'settings.analysis.styleFit' 为真 → '_evaluateAndStoreStyleFit({project, chapter: committed.chapter, chapters: 最新章节, override})'；成功返回 'styleFit'，失败返回 'styleFitError {code,message}'（不抛错、不影响正文/版本）；返回值 'chapter' 仍为 '_commit' 的 chapter（styleFit 在顶层 'styleFit' 与 GET 章节中可见）。
+- 新方法 '_evaluateAndStoreStyleFit({project, chapter, chapters, override})'：'evaluateStyleFit(...)' + 'store.mutateChapters' 只写 'ch.styleFit'（不改 updatedAt/正文/版本）。
+- 新方法 'evaluateStyleFitForChapter(projectId, chapterId, {override=null})'：章节锁内加载 project/chapters/chapter；空正文字符（纯文本）→ 400 VALIDATION_ERROR；评估并保存，返回 '{styleFit, chapter}'（手动「评估/重评」始终可用，LLM 失败仅记 'llmError'）。
+- 新方法 'scanChapterCliches(projectId, chapterId) -> {chapterId,total,distinct,hits,wordCount}'：按当前 'analysis.clicheWords' 扫描纯文本。
+- 依赖：'taste/styleFit.js'、'taste/clicheWords.js'、'taste/sceneTypes.js'、'creation/context.js'。
+- 测试：'tests/style-enhance.test.mjs'（自动评估/关闭/手动/LLM 失败/套路词约束/场景与口吻注入）、'tests/ui/real-ui.mjs'（章节视图 S4/S5、润色提示约束）。

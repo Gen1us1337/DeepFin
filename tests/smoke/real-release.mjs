@@ -126,7 +126,7 @@ async function main() {
 
   must(await step('单书口味分析（01 分块抽取 → 02 汇总；自动 03 更新全局画像）— 真实 DeepSeek + 硅基流动 embedding', async () => {
     const c0 = { ...counts };
-    const a = await apiJson(`/api/v1/books/${state.bookId}/analyze`, { method: 'POST', body: {} });
+    const a = await apiJson(`/api/v1/books/${state.bookId}/analyze`, { method: 'POST', body: { mode: 'whole' } });
     const d = expectOk(a, '发起分析');
     const task = await waitTask(d.taskId);
     if (task.status !== 'completed') throw new Error(`分析任务 ${task.status}：${task.error?.code || ''} ${String(task.error?.message || '').slice(0, 200)}`);

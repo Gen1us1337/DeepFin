@@ -2,9 +2,48 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
-## [0.2.0] — 进行中（阶段 1，2026-12-31；未重新打包 exe）
+## [0.2.0] — 进行中（阶段 1 + 阶段 2；未重新打包 exe）
 
-### 新增
+### 阶段 2（2027-01-01）：单书分析 v2 + 文笔增强 S1–S6 + 单书页 UI 收纳
+
+#### 新增
+- **逐章分析（默认方式）**：`settings.analysis.defaultMode='chapter'`；相邻短章（≤`shortMerge.threshold`，默认 1500 字）合并为一批（每批 ≤`maxBatchChars` 6000 字）一次调用后按章逐字校验并回填；长章独立；`analysis.concurrency`（默认 3，1–4）并发 worker；逐章记录写 `data/books/<id>/chapter-analyses.json`（每章 `{index,status,analyzedAt,model,batchWith?,result{summary,sceneType,plotPoints,characters,plotTypes,style,structure,cautions,quotes[{text,source,tag}],anchor?},degraded,stats,attempts,cliche,error?}`），每章完成即落盘检查点。
+- **整本分析**：原 01 分块 + 02 汇总流程保留并改名「整本分析」（`mode:'whole'`，兼容旧档案/旧测试）。
+- **单章 / 批量分析**：`POST /books/:id/chapters/:index/analyze`、`POST /books/:id/chapters/analyze {indexes}`（`chapter_analysis` 任务，可取消）；只分析指定章节、不自动总评；完成后已有档案标 `profileStale=true`（前端高亮「立即总评」）。
+- **立即总评**：`POST /books/:id/summarize`（≥1 章已完成即可）；逐章来源适配的 reduce 提示词生成同结构档案（`mode:'chapter'`、`stats.basedOnChapters/totalChapters/reduceSampledChapters`），随后照旧生成 report.md、例句库、向量与可选全局更新；清除 stale、更新 `lastAnalyzedAt`。全部章节完成时自动总评一次；部分完成不自动总评。
+- **断点续跑**：取消/失败/服务重启后保留已完成章节；`POST /analyze {mode:'chapter'}` 只补未完成章节；`reset:true`（重新开始，二次确认）清空进度；`meta.analysis.lastRun/progress` 记录进度；旧档案在重新开始/取消时不清空（标记过期），仅新总评成功覆盖。
+- **进度写盘节流**：`TaskManager.progressPersistIntervalMs`（默认 1000ms）——内存与 SSE 每次更新，磁盘按间隔/阶段变化/章节完成事件落盘，终态与 `flush()` 必落盘；新增 `chapter_analysis` 为可取消任务。
+- **用量统计**：任务 `result.usage` 与 `meta.analysis.lastRun.usage = {calls,promptTokens,completionTokens,retries,embeddingCalls,embeddingTokens}` + `durationMs`；书页显示「上次运行：… N 次调用 · 输入 X / 输出 Y tokens · 用时 Z 秒」。
+- **S1 文笔硬指标**（`src/taste/styleMetrics.js`，默认开、纯本地）：句长均值/中位/标准差、短句/长句占比、对话占比（引号内）、段落均长、人称频率、标点密度、比喻词频、成语/文言比例、高频意象、章末钩子分类；`styleMetrics.json` + `profile.styleMetrics` + 报告「文笔指纹」卡；摘要进入 reduce 提示词。
+- **S2 结构化文风打分**：10 个维度（叙事人称与视角/叙述速度/句法节奏/词汇层/修辞偏好/描写配比/对话风格/情绪基调/留白程度/感官偏好）0–10 分 + 权重 + 依据 + 逐字引文 → `profile.styleScores`；报告分数条；编辑档案弹窗可改分数/权重/依据（引文按维度继承）。
+- **S3 场景化例句库**：`sceneType` 枚举 11 种（开篇/对话/心理/打斗/环境/氛围/转折/冲突/章末钩子/爽点/其他）；`examplesStore` 存储/过滤、`exampleSearch` 按场景过滤、`/taste/examples[/search]?sceneType=`；写作上下文按本章大纲/要求推断场景并优先注入同场景 2–4 条例句（不足回退通用）；旧例句按「其他」兼容。
+- **S4 AI 腔/套路词**：内置 96 词默认表（`analysis.clicheWords` 可改/恢复默认）；确定性扫描（长词优先、非重叠、上下文）；逐章记录 `cliche` 统计、章节详情/创作台章节视图展示「套路词检测：N 处」；润色/重写/扩写/续写/生成提示词自动附带「避免套路词」约束。
+- **S5 文风贴合度自评**（默认关）：新任务 `style.fit`（`taskModels` 现 16 个任务）；本地 5 项硬指标对比本书文风目标 + 可选 LLM 评审（各 50%）；开启后每次章节生成/改写自动评估，章节视图可手动评估/重评；结果 `chapter.styleFit {score,localScore,llmScore,reasons,subScores,baseline,at,model}`；LLM 失败保留本地分（`llmError`）；不改正文/版本。
+- **S6 视角/角色口吻**：`profile.povStyles [{name,type:'pov'|'character',description,examples}]`（逐字校验）；报告折叠卡「视角 / 角色口吻」；写作上下文在当前章/大纲/要求提到对应名称时注入其口吻特征与例句；编辑档案可改描述/类型/名称（例句继承）。
+- **单书页 UI 收纳**：顶部三 tab「口味报告 / 章节分析 / 关键词找情节（占位，保留 `#keywordRankingMount`）」；头部主按钮按状态切换（开始分析/继续分析/重新开始）+ 分析方式下拉（逐章（默认）/整本）+ 分析选项弹出（短章合并开关与阈值、并发、本次 map/reduce 模型与思考档、S1/S5 快捷开关）+「立即总评」（缺失/过期高亮）+ 取消分析；章节分析 tab：进度摘要、筛选、搜索、分批列表（每批 100 章）、单章分析/重新分析、展开详情（要点/人物/情节类型/文笔/结构/引文证据/套路词）；口味报告 tab 新增 S1/S2/S6 卡片与过期提示。
+- **设置页「分析与文笔」**：默认分析方式、短章阈值+开关（切换不丢阈值）、并发、S1/S5 开关、AI 腔词表编辑/保存/恢复默认。
+- **创作台章节视图**：S4 套路词检测框（命中词×次数+上下文）；S5 贴合度面板（分数、本地/LLM、理由、分项条、评估/重评按钮）；关闭 S5 且未评估时无 UI。
+- **新接口**：`GET /books/:id/chapter-analyses`、`GET /books/:id/chapters/:index/analysis`、`POST /books/:id/chapters/:index/analyze`、`POST /books/:id/chapters/analyze`、`POST /books/:id/summarize`、`GET /books/:id/chapters/:index/cliches`、`GET /taste/cliche-words/default`、`GET /projects/:id/chapters/:cid/cliches`、`POST /projects/:id/chapters/:cid/style-fit`；`GET /books/:id/analysis` 新增 `mode/profileStale/chapterProgress/canSummarize/canResume/basedOnChapters/lastRun`；`POST /books/:id/analyze` 新增 `mode/reset`；新错误码 `ANALYSIS_NOTHING_TO_DO`、`NO_CHAPTER_ANALYSES`。
+
+#### 变更
+- 编辑档案 `PUT /books/:id/profile` 支持 `styleScores` / `povStyles`；报告 `report.md` 增加文笔指纹/文风打分/视角角色口吻/逐章说明；`GET /settings` 的 `analysis` 增加 7 个新设置；`/api/v1/model-catalog` 任务 16 项；Embedding `embed()` 聚合 usage。
+- 旧测试中整本流程用例显式传 `mode:'whole'`；mock 上游扩展逐章/逐章总评/style.fit 分支；浏览器 E2E 单书页重写并新增设置「分析与文笔」、创作台 S4/S5 步骤与 4 张新截图。
+
+#### 测试与验证（2027-01-01，未重新打包 exe）
+- `npm test`：**113/113**（原 96 + `tests/chapter-analysis-v2.test.mjs` 13 + `tests/style-enhance.test.mjs` 4）。
+- `node tests/ui/real-ui.mjs`：**37/37** 步通过（用时约 2.5–3 分钟；运行期 JS 异常 0 / console.error 0 / CSP 违规 0；截图 41 张/轮）。
+- `npm run smoke:chapter`（新增真实 DeepSeek 逐章冒烟）：**7/7** 步通过；文本调用 7 次（6 次必要 + 1 次分析级重试，预算 ≤12）、embedding 2 次；累计输入 15,208 / 输出 24,532 tokens；逐字校验 57 条总评引文 + 12 条逐章引文全部通过；S2 10 维、S6 3 项、S3 例句 15 条。
+- 未做：重新打包 exe（最终阶段统一打包）、打包版 `desktop-smoke` 重跑（依赖新 exe）、关键词检索/找情节（阶段 3）。
+
+#### 已知限制（阶段 2）
+- 逐章模式下整本分析不写章节检查点；章节分析记录不会被整本分析更新（再次立即总评会使用已有逐章记录）。
+- 短章合并批次只按输入章节顺序合并相邻短章；`batchWith` 只作展示，不做跨批复用。
+- 词表/场景/文笔指标均为确定性启发式（不调用分词/语义模型）；S5 本地对比使用固定 5 项等权（S2 权重只用于报告）。
+- 真实模型偶尔不返回全部 S2 维度或个别引文不通过逐字校验（降级并丢弃）；真实冒烟中按提示记录，不因此重跑整本。
+
+### 阶段 1（2026-12-31）：模型通道 / 任务分配 / 思考强度 / 主题 / 圆角窗口
+
+#### 新增
 - **提供商通道（channels）**：多 OpenAI 兼容通道（DeepSeek 官方 / 硅基流动 / OpenRouter / OpenAI / 自定义）；模型清单支持 `text/image/embedding` 能力标签（按常见名称自动识别 + 手动修改）；通道 Key 沿用只写不读/掩码/`__KEEP__`/清除语义；旧 `textModel/imageModel/embedding`（含 `.env.local`）首次加载自动迁移为通道（同 baseUrl+Key 的画图/embedding 合并、不丢配置、不重复），旧字段保留兼容。
 - **按任务分配（taskModels）**：15 个任务（`taste.map/reduce/global`、预留 `keywords.suggest`、`outline`、`chapter.write/revise`、`chat.reply`、`consistency`、`bible.update`、`characters.extract`、`art.scene`、`persona.wrap`、`image.generate`、`embedding`），默认全部自动（按能力选首个可用通道/模型 + 思考 Auto）；保存/调用强校验能力（`MODEL_CAPABILITY_MISMATCH`、`MODEL_CHANNEL_NOT_FOUND`、`MODEL_NOT_FOUND`）；`image.generate` 可配备用生图模型。
 - **思考强度**：`auto/off/low/high/max`；DeepSeek 官方实测映射 `auto` 不传、`off→reasoning_effort:"none"`、`low/high/max` 同值；OpenAI/custom `reasoning_effort`、OpenRouter `reasoning.effort`/`enabled:false`、SiliconFlow `enable_thinking`；上游不支持时自动剥离重试一次；旧 `thinking:false` 等价 off。

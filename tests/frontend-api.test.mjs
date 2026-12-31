@@ -19,8 +19,8 @@ async function importSample(api) {
   return r.body.data.book.id;
 }
 
-async function analyze(api, bookId, { updateGlobal = false } = {}) {
-  const r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal } });
+async function analyze(api, bookId, { updateGlobal = false, mode = 'whole' } = {}) {
+  const r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal, mode } });
   assert.equal(r.status, 202, JSON.stringify(r.body));
   const task = await waitForTask(api, r.body.data.taskId, { timeoutMs: 30000 });
   assert.equal(task.status, 'completed', JSON.stringify(task.error));
@@ -195,7 +195,7 @@ test('取消分析任务：POST /tasks/:id/cancel 中断真实分析、恢复书
     let r = await api('/api/v1/tasks/t_missing/cancel', { method: 'POST', body: {} });
     assert.equal(r.status, 404); assert.equal(r.body.error.code, 'TASK_NOT_FOUND');
     // 2) 发起分析并在 01 分块阶段取消
-    r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     assert.equal(r.status, 202, JSON.stringify(r.body));
     const taskId = r.body.data.taskId;
     await waitUntil(async () => {

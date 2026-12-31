@@ -330,7 +330,8 @@ test('v0.2.0 API：通道测试连接/拉取模型（草稿 + 已保存通道）
   try {
     const cat = await ctx.api('/api/v1/model-catalog');
     assert.equal(cat.status, 200);
-    assert.equal(cat.body.data.tasks.length, 15);
+    assert.equal(cat.body.data.tasks.length, 16);
+    assert.ok(cat.body.data.tasks.some((t) => t.id === 'style.fit' && t.capability === 'text'));
     assert.deepEqual(cat.body.data.thinkingLevels, ['auto', 'off', 'low', 'high', 'max']);
     assert.ok(cat.body.data.providers.some((p) => p.id === 'deepseek' && p.baseUrl.includes('deepseek.com')));
     // 通过 PUT 保存通道（不落明文回显）

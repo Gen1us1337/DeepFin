@@ -40,6 +40,45 @@ export function buildReportMarkdown(profile, meta = {}) {
   lines.push(`> ${p.overall || '（暂无）'}`);
   lines.push('');
 
+  // S1 文笔指纹（纯本地硬指标；仅当分析时开启并写入 profile.styleMetrics 时输出）
+  const sm = p.styleMetrics;
+  if (sm && typeof sm === 'object') {
+    const pct = (x) => `${Math.round((Number(x) || 0) * 100)}%`;
+    lines.push('## 文笔指纹（本地硬指标）');
+    lines.push('');
+    lines.push(`- 句长：均值 ${sm.sentenceLength?.mean ?? 0} 字 · 中位 ${sm.sentenceLength?.median ?? 0} · 标准差 ${sm.sentenceLength?.std ?? 0}；短句(≤10字) ${pct(sm.sentenceLength?.shortRatio)}，长句(≥30字) ${pct(sm.sentenceLength?.longRatio)}`);
+    lines.push(`- 对话占比：${pct(sm.dialogueRatio)}；段落均长约 ${sm.paragraphLength?.mean ?? 0} 字；比喻词 ${sm.simile?.perK ?? 0} 次/千字；成语/文言比例 ${((sm.idiom?.ratio || 0) * 100).toFixed(2)}%`);
+    lines.push(`- 标点密度：${sm.punctuation?.densityPerK ?? 0} 次/千字（？${sm.punctuation?.counts?.['？'] ?? 0} · ！${sm.punctuation?.counts?.['！'] ?? 0} · ……${sm.punctuation?.counts?.['…'] ?? 0} · ——${sm.punctuation?.counts?.['—'] ?? 0}）`);
+    lines.push(`- 人称频率：${sm.pronouns?.perK ?? 0} 次/千字；章末钩子：${sm.hook?.label || '陈述'}`);
+    lines.push(`- 高频意象：${(sm.imagery || []).slice(0, 8).map((i) => `${i.word}(${i.count})`).join('、') || '（无）'}`);
+    lines.push('');
+  }
+
+  // S2 文风打分卡
+  if (Array.isArray(p.styleScores) && p.styleScores.length > 0) {
+    lines.push('## 文风打分');
+    lines.push('');
+    for (const s of p.styleScores) {
+      lines.push(`- **${s.dimension}**：${s.score}/10${s.weight && s.weight !== 1 ? `（权重 ×${s.weight}）` : ''}${s.evidence ? ` —— ${s.evidence}` : ''}`);
+      for (const q of s.quotes || []) lines.push(`  > “${q.text}”${q.source ? ` —— ${q.source}` : ''}`);
+    }
+    lines.push('');
+  }
+
+  // S6 视角 / 角色口吻
+  if (Array.isArray(p.povStyles) && p.povStyles.length > 0) {
+    lines.push('## 视角 / 角色口吻');
+    lines.push('');
+    for (const v of p.povStyles) {
+      lines.push(`### ${v.name}（${v.type === 'pov' ? '叙述视角' : '角色口吻'}）`);
+      lines.push('');
+      lines.push(v.description || '');
+      lines.push('');
+      for (const q of v.examples || []) lines.push(`> “${q.text}”${q.source ? ` —— ${q.source}` : ''}`, '');
+    }
+    lines.push('');
+  }
+
   const section = (heading, entries, { labelKey, textKey = 'conclusion', avoid = false } = {}) => {
     lines.push(`## ${heading}`);
     lines.push('');
@@ -88,6 +127,9 @@ export function buildReportMarkdown(profile, meta = {}) {
   lines.push('## 分析说明');
   lines.push('');
   const st = p.stats || {};
+  if (p.mode === 'chapter' || st.mode === 'chapter') {
+    lines.push(`- 分析方式：逐章分析（总评基于 ${st.basedOnChapters ?? '—'} / ${st.totalChapters ?? '—'} 章${st.basedOnChapters < st.totalChapters ? '，仅基于已完成章节' : ''}）`);
+  }
   if (st.blocks) lines.push(`- 分块：${st.blocks} 块（成功 ${st.blocksOk ?? '-'}，失败/降级 ${st.blocksFailed ?? 0}）`);
   if (st.quotesKept !== undefined) lines.push(`- 引文校验：保留 ${st.quotesKept} 条，丢弃 ${st.quotesDropped ?? 0} 条；条目保留 ${st.entriesKept ?? '-'}，丢弃 ${st.entriesDropped ?? 0}`);
   if (p.degraded && (p.degraded.map || p.degraded.reduce || p.degraded.blocksFailed > 0)) lines.push('- 本报告存在降级：部分引文或条目未通过原文校验已被丢弃。');

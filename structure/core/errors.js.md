@@ -50,3 +50,7 @@ new AppError(ErrorCodes.VALIDATION_ERROR, '设置项无效', { status: 400, deta
 ### 增补（v0.2.0）
 - `ErrorCodes` 新增：`MODEL_TASK_NOT_FOUND`、`MODEL_CHANNEL_NOT_FOUND`、`MODEL_NOT_FOUND`、`MODEL_CAPABILITY_MISMATCH`（均为 400；通道测试指定不存在 channelId 时用 404）。`toErrorResponse`/`AppError` 语义不变。
 
+---
+
+## v0.2.0 阶段 2 增补（错误码）
+- 新增：'ANALYSIS_NOTHING_TO_DO'（409：逐章模式非 reset 且全部章节已完成）、'NO_CHAPTER_ANALYSES'（400：立即总评时无已完成章节）。'CHAPTER_NOT_FOUND'（既有）被单章/批量分析复用。其余错误码与 'toErrorResponse' 行为不变。

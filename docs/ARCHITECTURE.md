@@ -592,3 +592,46 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 新增 `tests/model-channels.test.mjs`（5 用例：迁移、通道 CRUD/Key/主题、任务路由/思考映射/override/参数剥离、Image/Embedding 路由与备用、通道测试/拉取/目录 API）。
 - 更新 `tests/ui/real-ui.mjs`（设置页新 UI/通道增删测/任务分配/主题三卡片/override UI 与请求断言）；新增 `tests/ui/desktop-dev.mjs`（Electron 开发窗口圆角/标题栏/最大化/主题持久化/截图）。
 - 新增 `docs/MODELS.md`；更新 `docs/API.md §16`、`docs/FRONTEND.md §11`、`docs/DEVELOPMENT.md §17`、`docs/DESKTOP.md §11`、README/CHANGELOG。
+
+---
+
+## 22. v0.2.0 阶段 2：逐章分析 v2 · 立即总评 · 断点续跑 · 文笔增强（S1–S6）
+
+### 22.1 分析模式与数据文件
+
+- `settings.analysis`：`defaultMode`（`chapter` 默认 / `whole`）、`shortMerge {enabled:true, threshold:1500, maxBatchChars:6000}`、`concurrency`（1–4，默认 3）、`styleMetrics`（S1，默认 true）、`styleFit`（S5，默认 false）、`clicheWords`（S4，默认内置 96 词）。校验在 `config/settings.js`（`analysis.*`，`threshold ≤ maxBatchChars` 交叉校验）；`shortMerge` 在 `update()` 中做嵌套部分更新，切换 `enabled` 不丢已保存阈值。
+- 逐章检查点 `data/books/<id>/chapter-analyses.json`：`{schemaVersion, bookId, updatedAt, chapters:{"<index>": record}}`；`record.status ∈ done|failed`（pending 不落盘）。`BookStore.getChapterAnalyses/saveChapterAnalyses` 读写。
+- S1 指标 `data/books/<id>/styleMetrics.json`：`{schemaVersion, bookId, updatedAt, mode, overall, chapters:{"<index>": metrics}}`（`BookStore.getStyleMetrics/saveStyleMetrics`）；开启时汇总写入 `profile.styleMetrics`。
+- 整本模式仍只用 `extractions.json`，不触碰 `chapter-analyses.json`；两种模式都写 `profile.json` / `report.md` / 例句库 / `vectors.json`。
+
+### 22.2 BookAnalyzer v2（`src/taste/analyzer.js`）
+
+- `startAnalysis(bookId, {supplement, updateGlobal, override, mode, reset})`：mode 缺省取默认；chapter = 逐章全量（`reset:false` 续跑只处理未完成章节；`reset:true` 清空检查点从头来）；whole = 原 01/02 流程（`_runWhole`）。`startChapterAnalysis`（单章/批量 `chapter_analysis` 任务）与 `startSummarize`（`book_analysis` 且 `meta.mode='summarize'`）独立入口；三者都用 `lock.run('analyze:'+bookId)` + `tasks.activeForBook` 互斥。
+- 分组 `buildChapterUnits(chapters, {shortMerge, onlyIndexes})`：相邻短章（≤threshold）合并为一批且 ≤maxBatchChars；长章独立；关闭合并则每章一批；`onlyIndexes` 在指定章节内按同规则合并（阶段 3 选章复用）。
+- 逐章执行 `_runChapter`：worker 池（`min(concurrency, units.length)`）；每批一次 `taste.map` 调用（`buildChapterAnalysisMessages`），要求按章分别输出；结果按 `index` 归位，逐章用 `makeChapterValidator(该章正文)` 做逐字校验（`sanitizeChapterAnalysisResult`）；降级/缺章按 `analysis.maxMapRetries` 重试并保留最优候选；单章失败不影响其他章（`failed` 记录 + error）；鉴权/未配置为致命错误，其余上游错误由 LLMAdapter 重试 + 分析级重试。每章完成立即写检查点（串行写盘队列 `persistChain`）并 `ctrl.progress(...,'extracting',...)`；并发下 `finishedForProgress` 计数保证进度单调；取消时 `throwIfCancelled` 在安全点检查，fetch 由 `ctrl.signal` abort。
+- 批次回填：`batchWith` 记录同批其他章节；单独重分析（selective）先删除选中 index 的旧记录再分析（不带旧 batchWith）；全部章节完成（`chapterProgress.allDone`）且非 selective 时自动调用 `_summarize`，否则收尾为 `partial/completed` 并保留检查点。
+- 总评 `_summarize`：取全部 `done` 章节记录（>60 均匀抽样 `selectEvenly`，`stats.basedOnChapters` 为全部完成章节数、`reduceSampledChapters` 为实际送入数）；`buildChapterReduceMessages`（逐章来源适配提示词；可选 S1 摘要）；`sanitizeBookProfile` 复用 02 清洗并新增 `cleanStyleScores` / `cleanPovStyles`（逐字引文校验）；档案 `mode:'chapter'`，`stats.mode/basedOnChapters/totalChapters/...`，`degraded.map = 有失败或降级章节`。
+- 收尾 `_finalizeProfile`（两种模式共用）：口吻包装（personaReport）→ 保存 `profile.json` / `report.md` → 提前写 `meta.analysis.lastAnalyzedAt` → S3 例句（`extractExamplesFromProfile(profile, meta, {chapterAnalyses})`，逐章引文 + 档案引文按去重合并，每条带 `sceneType`）→ embedding（记录 `embeddingCalls/embeddingTokens`）→ 可选 03 全局更新 → 最终保存 + `meta.analysis` 写 `lastRun {taskId, mode, autoSummarized, status, startedAt, finishedAt, durationMs, usage, chaptersDone, chaptersFailed, chaptersTotal, basedOnChapters}`、`profileStale:false`、`progress`。
+- 取消 `_markCancelled`：保留章节检查点；有旧档案 → `status:'analyzed'` 且 `profileStale:true`（章节被触碰时）；无档案 → `status:'pending'`；清 `activeTaskId/lastError`，写 `lastRun.status='cancelled'` 与用量；不写半成品总档案。`_markFailure` 语义同旧版。
+- `chapterProgress(chapters, analyses)`：`{done, failed, analyzing, pending, skipped, total, need, percent, allDone, anyDone}`，空正文章节为 skipped 且不计入分母。
+- 用量：`newUsage()` → `{calls, promptTokens, completionTokens, retries, embeddingCalls, embeddingTokens}`；`_chatForStage` 每次成功调用累加 LLM usage（`promptTokens/completionTokens`），分析级重试累加 `retries`；Embedding `embed()` 聚合每批 usage。
+- 任务进度写盘节流 `TaskManager`：`progress()` 内存与 SSE 每次更新，磁盘写入最多每 `progressPersistIntervalMs`（默认 1000ms）一次；首次进度、阶段变化、`extra.forcePersist` 立即写；`complete/fail/cancel` 终态必写；`flush()` 落盘所有脏进度（优雅关闭/测试清理调用）。`CANCELLABLE_TASK_TYPES` 增加 `chapter_analysis`。
+
+### 22.3 文笔增强
+
+- **S1 `src/taste/styleMetrics.js`**：`computeStyleMetrics(text)`（句长均值/中位/标准差、短句 ≤10 字与长句 ≥30 字占比、对话占比（中文引号/直角引号/英文双引号内非空白字符）、段落均长、人称频率（我你他她它 + 我们你们他们她们咱们自己）、标点密度（？！…—；）、比喻词频（SIMILE_WORDS）、成语/文言比例（IDIOM_WORDS 命中×4 + CLASSICAL_WORDS）、高频意象 top8（2 字汉字串去停用词、频次 ≥2）、章末钩子 `classifyHook`：疑问/感叹/省略/动作/陈述）；`aggregateStyleMetrics` 按字数加权；`styleMetricsDigest` 生成 reduce 提示词摘要。纯本地确定性。
+- **S2 文风打分**：提示词 `STYLE_DIMENSIONS`（10 维）+ `REDUCE_SCHEMA_HINT` / `CHAPTER_REDUCE_SCHEMA_HINT` 增加 `style_scores`；`validate.cleanStyleScores`（score 0–10、weight 0.2–3、evidence、quotes 逐字校验、同名去重、已知维度按标准顺序）；`report.js` 输出「## 文风打分」；`profileEditor.js` 支持手动改 `styleScores`（引文按维度继承）。
+- **S3 场景化例句**：`src/taste/sceneTypes.js` 枚举 11 种（开篇/对话/心理/打斗/环境/氛围/转折/冲突/章末钩子/爽点/其他）+ `normalizeSceneType` + `inferSceneTypeFromText`。章节记录里 `result.quotes[].tag` 可为角色 tag（情节/人物/文笔/结构/雷点）或场景枚举；`extractExamplesFromProfile` 为每条例句赋 `sceneType`（逐章记录：tag 为场景直接使用、文笔→氛围、结构→转折、情节/人物→该章 sceneType；档案层：style→氛围、structure→转折、其余→其他）。`examplesStore` 存 `sceneType`、`list()` 支持过滤、`stats().sceneTypes`；`exampleSearch.search({sceneType})` 过滤；`context.retrieveExamples({sceneType})` 优先同场景、≥2 条即止、不足用通用补齐不重复；`chapterService._buildContexts` 由本章标题/目标/关键事件/用户要求推断场景并传入；`formatExamplesForPrompt` 前缀「（场景·kind）」。
+- **S4 套路词**：`src/taste/clicheWords.js`（`DEFAULT_CLICHE_WORDS` 96 词、`normalizeClicheWords`、`scanClicheWords` 长词优先非重叠、上下文片段、`avoidWordsForText` 命中词+词表常用项、`clicheConstraintText`）。逐章记录写 `cliche` 扫描结果；`chapterService._generateText/_editText` 把 `avoidWords` 传入 `buildChapterMessages/buildEditMessages`（提示词末尾「【避免套路词 / AI 腔】」段；仅文本，不影响校验）。API：参考书章节 `/books/:id/chapters/:index/cliches`、创作台章节 `/projects/:id/chapters/:cid/cliches`；设置项 `clicheWords` + 默认词表端点。
+- **S5 文风贴合度**：`src/taste/styleFit.js`：`buildStyleFitMessages`（STYLE_FIT_SYSTEM 含「文风审校」标记）、`sanitizeStyleFitLlm`、`localStyleFit(metrics, target)`（句长/对话占比/段落长度/比喻密度/节奏五项偏差评分，`score = 100·max(0, 1 − dev/(tol·2.5))`，tol 取目标值比例并设下限）、`resolveStyleTarget`（引用档案 `profile.styleMetrics` → 本作品其他章节汇总 → 默认目标）、`evaluateStyleFit`（本地 + 可选 `style.fit` LLM 评审，各占 50%，失败只记 `llmError`）。`chapterService.generate()` 在提交新版本后若 `analysis.styleFit` 为真调用 `_evaluateAndStoreStyleFit`（只写 `chapter.styleFit`，不改正文/版本；`_commit` 先清空旧 styleFit）；手动 `evaluateStyleFitForChapter`（加章节锁，不依赖开关）。新任务 id `style.fit`（`tasteCatalog`，16 个任务）。
+- **S6 视角/角色口吻**：reduce 输出 `pov_styles` → `cleanPovStyles`（逐字校验 examples，要求 name/description/≥1 例句，最多 8 项）；`profile.povStyles`；报告「## 视角 / 角色口吻」；`context.buildPovStylesContext` 在章节标题/目标/关键事件/笔记/用户要求/作品视角 含某个 `name` 时注入该口吻描述与最多 2 条例句（≤900 字）到 `tasteText`；`chapterService._buildContexts` 调用；无匹配/无引用档案时为空。`profileEditor` 支持编辑 description/type/name（例句按同名同类型继承）。`extractExamplesFromProfile` 另把 povStyles 例句纳入例句库（kind `pov`，场景「氛围」）。
+- **报告**：`report.js` 新增「文笔指纹（本地硬指标）」「文风打分」「视角 / 角色口吻」与「分析方式：逐章分析（总评基于 x / y 章…）」；旧档案（无新字段）不输出这些区块。
+
+### 22.4 取舍与边界
+
+- 单章/批量重分析完成后**不自动重算总评**（用户已选 5A），只把已有档案标记 `profileStale` 并记录 `profileStaleAt`；无档案时 `profileStale=false`（仍可「立即总评」）。
+- 已有档案时「重新开始 / 继续分析」不删除旧 `profile.json`；仅新总评成功才覆盖；取消/失败时旧档案保留并标记过期。
+- 逐章模式空正文章节记为 skipped（无法分析）；批量/单章分析直接指定空章返回 `400 VALIDATION_ERROR`。
+- 总评在取消时同样不写半成品档案；章节检查点保留。
+- 全量逐章分析仅在 `done == need` 时自动总评；部分章节失败时任务仍 `completed`（`incomplete:true`），可继续（只补未完成/失败章节）或立即总评。
+- 历史场景：整本模式结果 `profile.mode='whole'`，`stats.mode='whole'`，不写 `styleScores/povStyles` 以外的新结构差异（S2/S6 由模型可选输出）。

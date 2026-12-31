@@ -13,8 +13,11 @@ import { buildChapterTxt } from './exporter.js';
 import {
   buildTasteProfileText, projectUsesSampleTaste, buildRecap, formatStoryBibleText, buildOnstageCharactersText,
   buildRelevantForeshadowingText, buildWorldRulesText, retrieveExamples, formatExamplesForPrompt,
-  loadSourceBook, buildFanficChapterSourceRefs, chapterBriefText,
+  loadSourceBook, buildFanficChapterSourceRefs, chapterBriefText, buildPovStylesContext,
 } from './context.js';
+import { inferSceneTypeFromText } from '../taste/sceneTypes.js';
+import { scanClicheWords, avoidWordsForText } from '../taste/clicheWords.js';
+import { evaluateStyleFit } from '../taste/styleFit.js';
 
 const EDIT_ACTIONS = ['generate', 'continue', 'rewrite', 'expand', 'polish'];
 
@@ -120,15 +123,20 @@ export class ChapterService {
     const query = `${chapter.title} ${chapter.goal || ''} ${chapter.keyEvent || ''} ${userRequest || ''}`.trim();
     const includeSample = await projectUsesSampleTaste({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
     const limit = clamp(Number(this.settings.getEffective().retrieval?.exampleLimit) || 4, 2, 4);
-    const ex = await retrieveExamples({ exampleSearch: this.exampleSearch, query, limit, includeSample });
+    // S3：按当前章大纲/场景优先检索同场景例句（无匹配自动回退通用检索）
+    const sceneType = inferSceneTypeFromText(`${chapter.title || ''} ${chapter.goal || ''} ${chapter.keyEvent || ''} ${userRequest || ''}`);
+    const ex = await retrieveExamples({ exampleSearch: this.exampleSearch, query, limit, includeSample, sceneType });
     const examplesText = formatExamplesForPrompt(ex.items);
+    // S6：当前章/大纲/视角提到某视角或角色名时注入其口吻特征与例句
+    const povText = await buildPovStylesContext({ project, chapter, userRequest, bookStore: this.bookStore }).catch(() => '');
     let sourceRefs = '';
     if (project.writingMode === 'fanfic' && project.fanficSourceBookId) {
       const sourceBook = await loadSourceBook({ bookStore: this.bookStore, bookId: project.fanficSourceBookId });
       if (sourceBook) sourceRefs = buildFanficChapterSourceRefs({ sourceBook, query, maxChars: forEdit ? 1200 : 1700 });
     }
     return {
-      tasteText: taste.text + (taste.warnings.length ? `\n（档案提示：${taste.warnings.join('；')}）` : ''),
+      tasteText: taste.text + (taste.warnings.length ? `\n（档案提示：${taste.warnings.join('；')}）` : '') + (povText ? `\n\n${povText}` : ''),
+      povText, sceneType: sceneType || null,
       tasteWarnings: taste.warnings,
       recap, bibleText, examples: ex, examplesText, sourceRefs,
       onstageCharacters: buildOnstageCharactersText(bible, chapter, userRequest),
@@ -145,6 +153,8 @@ export class ChapterService {
   async _generateText({ project, chapter, chapters, bible, summary, instructions, signal, override = null }) {
     const ctx = await this._buildContexts(project, chapter, chapters, bible, summary, instructions, { forEdit: false });
     const targetWords = chapter.targetWords || project.chapterLength || 2500;
+    const anCfg = this.settings.getEffective().analysis || {};
+    const avoidWords = avoidWordsForText([chapter.goal || '', chapter.keyEvent || '', chapter.title || ''].join('\n'), anCfg.clicheWords, { max: 20 });
     const messages = buildChapterMessages({
       userRequest: instructions || '按本章大纲完成本章正文，并自然衔接前情。',
       modeLabel: MODE_LABELS[project.writingMode] || '原创参照',
@@ -159,6 +169,7 @@ export class ChapterService {
       sourceRefs: ctx.sourceRefs,
       perspective: project.perspective || '',
       rating: project.rating || '',
+      avoidWords,
     });
     // deepseek-flash 为思考型模型：max_tokens 含 reasoning，按目标字数 ×3 + 2000 估算并保底 4096（实测 3200 只写出约一半字数）
     const res = await this._chatText(messages, {
@@ -173,7 +184,10 @@ export class ChapterService {
     if (!content) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回章节正文', { status: 502 });
     return {
       content, actualAction: 'generate', model: res.model,
-      meta: { examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings },
+      meta: {
+        examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings,
+        sceneType: ctx.sceneType || null, examplesSceneTypeMatched: ctx.examples.sceneTypeMatched ?? 0, povStylesInjected: Boolean(ctx.povText),
+      },
     };
   }
 
@@ -209,6 +223,8 @@ export class ChapterService {
       lengthHint = parsedLen ? `约 ${parsedLen} 字` : `与原文字数相近（约 ${countWords(oldContent)} 字）`;
       maxTokens = clamp((parsedLen || countWords(oldContent)) * 3 + 1500, 4096, 8192);
     }
+    // S4：本次待处理正文命中的套路词 + 词表常用项 → 自动附带「避免使用」约束（仅文本，不影响正文校验）
+    const avoidWords = avoidWordsForText(oldContent, this.settings.getEffective().analysis?.clicheWords, { max: 28 });
     const messages = buildEditMessages({
       operationKey: operation,
       userRequest: instructions || `请对正文执行「${operationLabel}」`,
@@ -218,6 +234,7 @@ export class ChapterService {
       tasteProfile: ctx.tasteText,
       lengthHint,
       sourceRefs: ctx.sourceRefs,
+      avoidWords,
     });
     const res = await this._chatText(messages, {
       maxTokens, temperature: operation === 'polish' ? 0.5 : 0.75, signal, label: `章节编辑（${operationLabel}）`,
@@ -246,7 +263,11 @@ export class ChapterService {
     }
     return {
       content, actualAction: operation, model: res.model, warnings,
-      meta: { examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings },
+      meta: {
+        examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings,
+        sceneType: ctx.sceneType || null, examplesSceneTypeMatched: ctx.examples.sceneTypeMatched ?? 0, povStylesInjected: Boolean(ctx.povText),
+        avoidWords: avoidWords.length,
+      },
     };
   }
 
@@ -284,6 +305,7 @@ export class ChapterService {
       ch.status = 'draft';
       ch.currentVersionId = version.versionId;
       ch.consistency = null;
+      ch.styleFit = null; // 正文已变化：旧贴合度评分失效（开启 S5 时生成后会重新评估）
       ch.updatedAt = nowIso;
       ch.generatedAt = ch.generatedAt || nowIso;
       updatedChapter = { ...ch };
@@ -341,9 +363,61 @@ export class ChapterService {
         project, chapterId, content: result.content, action: actualAction, instructions, model: result.model,
         versionMeta: { meta: result.meta },
       });
+      // S5：开启 analysis.styleFit 时，每次章节生成/改写后自动评估文风贴合度（只写 chapter.styleFit，不改正文/版本）
+      let styleFit = null; let styleFitError = null;
+      if (this.settings.getEffective().analysis?.styleFit) {
+        try {
+          const latestChapters = await this.store.getChapters(projectId);
+          styleFit = await this._evaluateAndStoreStyleFit({ project, chapter: committed.chapter, chapters: latestChapters, override });
+        } catch (err) {
+          styleFitError = { code: err?.code || 'STYLE_FIT_FAILED', message: String(err?.message || err).slice(0, 200) };
+          this.logger?.warn?.('文风贴合度自动评估失败（不影响正文生成）', { projectId, chapterId, code: styleFitError.code, message: styleFitError.message });
+        }
+      }
       this.logger?.info?.('章节已生成新版本', { projectId, chapterId, action: actualAction, wordCount: committed.version.wordCount, versionId: committed.version.versionId });
-      return { ...committed, action: actualAction, warnings: result.warnings || [], meta: result.meta || {}, model: result.model };
+      return {
+        ...committed, action: actualAction, warnings: result.warnings || [], meta: result.meta || {}, model: result.model,
+        ...(styleFit ? { styleFit } : {}), ...(styleFitError ? { styleFitError } : {}),
+      };
     });
+  }
+
+  /** S5（内部）：评估并写入 chapter.styleFit（不修改 updatedAt / 正文 / 版本）。 */
+  async _evaluateAndStoreStyleFit({ project, chapter, chapters, override = null }) {
+    const fit = await evaluateStyleFit({
+      llm: this.llm, bookStore: this.bookStore, project, chapter, chapters, override: override || null, now: this.now,
+    });
+    await this.store.mutateChapters(project.id, (list) => {
+      const ch = list.find((c) => c.id === chapter.id);
+      if (ch) ch.styleFit = fit;
+    });
+    return fit;
+  }
+
+  /**
+   * S5：手动「文风贴合度评估 / 重评」。始终做本地指标对比；LLM 评审走任务 style.fit（未配置/失败时只保留本地评分并记录 llmError）。
+   * @returns {Promise<{styleFit:object, chapter:object}>}
+   */
+  async evaluateStyleFitForChapter(projectId, chapterId, { override = null } = {}) {
+    return this.lock.run(`chapter:${projectId}:${chapterId}`, async () => {
+      const project = await this.store.getProject(projectId);
+      const chapters = await this.store.getChapters(projectId);
+      const chapter = await this.getChapter(projectId, chapterId);
+      const plain = extractPlainText(chapter.content || '');
+      if (!plain.trim()) throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节还没有正文，无法评估文风贴合度；请先生成或手动填写正文', { status: 400, details: { field: 'chapterId' } });
+      const fit = await this._evaluateAndStoreStyleFit({ project, chapter, chapters, override });
+      return { styleFit: fit, chapter: { ...chapter, styleFit: fit } };
+    });
+  }
+
+  /** S4：确定性扫描本章正文中的套路词 / AI 腔（按当前 settings.analysis.clicheWords）。 */
+  async scanChapterCliches(projectId, chapterId) {
+    const chapter = await this.getChapter(projectId, chapterId);
+    const cfg = this.settings.getEffective();
+    const words = cfg.analysis?.clicheWords || [];
+    const plain = extractPlainText(chapter.content || '');
+    const scan = scanClicheWords(plain, words);
+    return { chapterId, total: scan.total, distinct: scan.distinct, hits: scan.hits, wordCount: Array.isArray(words) ? words.length : 0 };
   }
 
   /**

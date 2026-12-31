@@ -73,3 +73,12 @@ const override = chatOverridePayload(); // 例如 {channelId:'ch_text', model:'d
 await api.post(`/projects/${pid}/chat`, { message, action:'auto', ...(override?{override}:{}) });
 ```
 
+---
+
+## v0.2.0 阶段 2 增补（章节视图 S4 套路词 / S5 文风贴合度）
+- 新函数：'fitEnabled()'（'st.modelSettings?.analysis?.styleFit'）；'refreshChapterCliches(chapterId,{render=true})'（GET '/projects/:id/chapters/:cid/cliches' → 'st.chapterView.cliches' → 可选 'renderCenter()'；失败静默）；'applyFitBars()'（把 '[data-fit-bar]' 映射为 DOM 'style.width'，CSP 无内联 style）；'runStyleFit()'（'cv.fitBusy' 防重入 → 'POST /style-fit' → 更新 'chapter.styleFit' 与 'st.chapters[idx]' → toast「文风贴合度评估完成：N 分（本地指标；LLM 评审不可用）」；失败 'cv.error' + toast）；'chapterInsightsHtml(cv)'。
+- 'chapterInsightsHtml(cv)' 输出 '.chapter-insights'：① S4 'details.cliche-box'（仅 'cv.cliches' 存在且非生成中）：摘要「套路词检测：N 处（M 个词）· 按设置里的 AI 腔词表（X 个词）确定性扫描」，有命中时列出词 ×次数 + 上下文 '…before<mark>text</mark>after…'；无命中提示仍会附带约束；② S5 'section.stylefit-panel'（仅 'fitEnabled()' 为真或 'cv.chapter.styleFit' 已存在且非生成中）：分数 tag（≥75 ok / ≥50 warn / 否则 danger）、本地/LLM 分、baseline 文案（book/chapters/default）、时间/模型；按钮 'data-studio-action="chapter-style-fit"'（无正文/生成中/自检中禁用）；已评估时显示理由列表与五项分项条（'data-fit-bar'）、'llmError' 时提示仅本地评分。
+- 'renderChapterInto'：阅读视图顺序改为 '${consistencyHtml()}${chapterInsightsHtml(cv)}${readHtml}'；末尾调用 'applyProgressBars(); applyFitBars();'。
+- 刷新时机：'openChapter' 成功后 'refreshChapterCliches(chapterId)'；'chapterGenerate' 把响应 'data.styleFit' 合并进 'ch' 并更新 'st.chapterView.chapter'/'st.chapters[idx]'，toast 分数或 'styleFitError'，随后 'refreshChapterCliches'；'saveChapter'、版本恢复后也刷新套路词；'data-studio-action="chapter-style-fit"' → 'runStyleFit()'。
+- 'st.modelSettings' 仍来自页面加载时的 'GET /settings'；S5 关闭且无 'styleFit' 时不渲染面板（无 UI/调用）。
+- 测试：'tests/ui/real-ui.mjs'（「创作台章节视图：S4/S5」步骤断言 cliches API 与视图一致、手动评估写 'chapter.styleFit'、重评调用 +1；截图 '{light,dark}-studio-read.png' 含面板）。

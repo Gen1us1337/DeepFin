@@ -112,3 +112,18 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 ### 限制/备注
 - 草稿通道测试不会写入 settings；`/models/test` 与 `/models` 旧端点保留不变（仍走默认任务/旧调用）；新 UI 使用 /channels/*。
 
+---
+
+## v0.2.0 阶段 2 增补（逐章分析 / 立即总评 / 套路词 / 场景过滤）
+- 导入 'chapterProgress'、'scanClicheWords, DEFAULT_CLICHE_WORDS'、'extractPlainText'；新增内部 helpers：'plainChaptersFor(services, bookId)'（纯文本章节）、'bookProgressFor(services, bookId, meta)'、'mapOverrideFromBody(raw)'（直接 '{channelId,model,thinking}' 或 '{map}' → '{map}'）、'reduceOverrideFromBody(raw)'（直接或 '{reduce}' → '{reduce}'），未知字段 400。
+- 'POST /api/v1/books/:id/analyze'：允许字段扩展为 'supplement, updateGlobal, override, mode, reset'，透传 'mode/reset'。
+- 'GET /api/v1/books/:id/analysis'：新增 'mode, profileStale, profileStaleAt, basedOnChapters, profileTotalChapters, chapterProgress, canSummarize, canResume, lastRun'（原字段保留）。
+- 新路由（注册在 'registerBookRoutes'）：
+  - 'GET /api/v1/books/:id/chapter-analyses?status=&q=&limit=&offset=' → '{bookId,total,allTotal,offset,limit,items[],hasMore,counts,stale,profileStale}'（item：index,title,charCount,status,degraded,analyzedAt,model,batchWith,error,summary,plotTypes,characters,sceneType,clicheTotal；limit 1–500 默认 100；'status' 精确匹配 done/failed/pending/skipped）。
+  - 'GET /api/v1/books/:id/chapters/:index/analysis' → '{bookId,index,chapter:{index,title,charCount},record|null,status,cliches:{total,distinct,hits},profileStale}'（实时扫描用当前词表；越界 404 CHAPTER_NOT_FOUND）。
+  - 'POST /api/v1/books/:id/chapters/:index/analyze'（单章）与 'POST /api/v1/books/:id/chapters/analyze'（批量 '{indexes, override?}'）→ 202 '{taskId,status,task,indexes}'；调用 'analyzer.startChapterAnalysis'。
+  - 'POST /api/v1/books/:id/summarize'（'{updateGlobal?, override?, supplement?}'）→ 202；调用 'analyzer.startSummarize'，override 经 'reduceOverrideFromBody'。
+  - 'GET /api/v1/books/:id/chapters/:index/cliches' → '{bookId,index,total,distinct,hits,wordCount}'。
+  - 'GET /api/v1/taste/cliche-words/default' → '{clicheWords, count}'（内置默认词表）。
+- 既有路由扩展：'GET /taste/examples/search' 与 'GET /taste/examples' 透传 'sceneType'。
+- 测试：'tests/chapter-analysis-v2.test.mjs'、'tests/style-enhance.test.mjs'、'tests/ui/real-ui.mjs'、真实冒烟。

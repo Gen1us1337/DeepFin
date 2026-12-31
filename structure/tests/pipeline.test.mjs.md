@@ -28,3 +28,8 @@ const ctx = await startTestApp({ env: modelEnv(upstream) });
 
 ## 限制 / 备注
 mock 模型的 01/02/03 输出是脚本化的，不能代表真实模型质量/长度波动；真实模型行为由 `tests/smoke/real-api.mjs` 验证。部分断言会随提示词/降级策略调整而更新（例如 02 的条目统计）。测试中 `assert` 较多，失败时先看 `node --test --test-name-pattern` 定位用例。
+
+---
+
+## v0.2.0 阶段 2 增补
+- 旧整本流程用例的 'POST /books/:id/analyze' 请求体显式加 'mode:'whole''（逐章已成为默认模式）；断言与 mock 输出未变。整本模式回归（01 分块 → 02 汇总 → 03 全局、补充优先、无效引文降级、Embedding 失败降级、未配置）全部保持通过。

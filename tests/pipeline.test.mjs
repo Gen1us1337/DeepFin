@@ -275,7 +275,7 @@ test('端到端：导入 → 分析（01 分块 / 02 汇总 / 03 全局）→ �
     assert.equal(noProfile.body.error.code, 'PROFILE_NOT_FOUND');
     assert.equal((await ctx.api(`/api/v1/books/${bookId}/report`)).status, 404);
 
-    const started = await ctx.api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: {} });
+    const started = await ctx.api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { mode: 'whole' } });
     assert.equal(started.status, 202);
     assert.ok(['queued', 'running'].includes(started.body.data.status));
     const taskId = started.body.data.taskId;
@@ -391,7 +391,7 @@ test('端到端：导入 → 分析（01 分块 / 02 汇总 / 03 全局）→ �
     assert.equal(tasks.body.data.items[0].id, taskId);
 
     // 重新分析：允许再次发起；整体替换档案/例句（不累计重复）；updateGlobal=false 不再调用 03
-    const re = await ctx.api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const re = await ctx.api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     assert.equal(re.status, 202);
     const reTask = await waitForTask(ctx.api, re.body.data.taskId);
     assert.equal(reTask.status, 'completed', JSON.stringify(reTask.error));
@@ -440,7 +440,7 @@ test('端到端：本书补充优先、updateGlobal=false、全局重建与已�
     const badPatch2 = await ctx.api(`/api/v1/books/${book1}`, { method: 'PATCH', body: { nope: 1 } });
     assert.equal(badPatch2.status, 400);
 
-    const a1 = await ctx.api(`/api/v1/books/${book1}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const a1 = await ctx.api(`/api/v1/books/${book1}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     assert.equal(a1.status, 202);
     const t1 = await waitForTask(ctx.api, a1.body.data.taskId);
     assert.equal(t1.status, 'completed', JSON.stringify(t1.error));
@@ -477,7 +477,7 @@ test('端到端：本书补充优先、updateGlobal=false、全局重建与已�
       method: 'POST', body: Buffer.from(TEXT2, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' },
     });
     const book2 = imp2.body.data.book.id;
-    const a2 = await ctx.api(`/api/v1/books/${book2}/analyze`, { method: 'POST', body: {} });
+    const a2 = await ctx.api(`/api/v1/books/${book2}/analyze`, { method: 'POST', body: { mode: 'whole' } });
     assert.equal(a2.status, 202);
     const t2 = await waitForTask(ctx.api, a2.body.data.taskId);
     assert.equal(t2.status, 'completed', JSON.stringify(t2.error));
@@ -532,7 +532,7 @@ test('端到端：无效引文重试、持续无效降级、全部分块失败�
   try {
     const imp = await ctx.api('/api/v1/books/import?filename=a.txt', { method: 'POST', body: Buffer.from(SAMPLE_TXT, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' } });
     const id = imp.body.data.book.id;
-    const a = await ctx.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const a = await ctx.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     const task = await waitForTask(ctx.api, a.body.data.taskId);
     assert.equal(task.status, 'completed', JSON.stringify(task.error));
     assert.equal(stateA.mapCalls, 2, '首次无效引文应触发一次重试');
@@ -551,7 +551,7 @@ test('端到端：无效引文重试、持续无效降级、全部分块失败�
     upstream.setHandler(mockB.handler);
     const imp2 = await ctx.api('/api/v1/books/import?filename=b.txt', { method: 'POST', body: Buffer.from(SAMPLE_TXT, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' } });
     const id2 = imp2.body.data.book.id;
-    const a2 = await ctx.api(`/api/v1/books/${id2}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const a2 = await ctx.api(`/api/v1/books/${id2}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     const task2 = await waitForTask(ctx.api, a2.body.data.taskId);
     assert.equal(task2.status, 'completed', JSON.stringify(task2.error));
     assert.equal(stateB.mapCalls, 2, '每块重试 1 次');
@@ -570,7 +570,7 @@ test('端到端：无效引文重试、持续无效降级、全部分块失败�
     });
     const imp3 = await ctx.api('/api/v1/books/import?filename=c.txt', { method: 'POST', body: Buffer.from(SAMPLE_TXT, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' } });
     const id3 = imp3.body.data.book.id;
-    const a3 = await ctx.api(`/api/v1/books/${id3}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const a3 = await ctx.api(`/api/v1/books/${id3}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     assert.equal(a3.status, 202);
     const task3 = await waitForTask(ctx.api, a3.body.data.taskId);
     assert.equal(task3.status, 'failed');
@@ -596,7 +596,7 @@ test('端到端：无效引文重试、持续无效降级、全部分块失败�
   try {
     const imp = await bare.api('/api/v1/books/import?filename=a.txt', { method: 'POST', body: Buffer.from(SAMPLE_TXT, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' } });
     const id = imp.body.data.book.id;
-    const a = await bare.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: {} });
+    const a = await bare.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { mode: 'whole' } });
     assert.equal(a.status, 400);
     assert.equal(a.body.ok, false);
     assert.equal(a.body.error.code, 'MODEL_NOT_CONFIGURED');
@@ -620,7 +620,7 @@ test('端到端：Embedding 失败时分析仍完成（降级），/taste/embed 
   try {
     const imp = await ctx.api('/api/v1/books/import?filename=雾港来信.txt', { method: 'POST', body: Buffer.from(SAMPLE_TXT, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' } });
     const id = imp.body.data.book.id;
-    const a = await ctx.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const a = await ctx.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     const task = await waitForTask(ctx.api, a.body.data.taskId);
     assert.equal(task.status, 'completed', JSON.stringify(task.error));
     assert.equal(task.result.degraded, true);
@@ -691,7 +691,7 @@ test('Taste pipeline：未配置 embedding 时 auto 检索走本地，嵌入请�
     await ctx.api('/api/v1/settings', { method: 'PUT', body: { embedding: { provider: 'local' } } });
     const imp = await ctx.api('/api/v1/books/import?filename=x.txt', { method: 'POST', body: Buffer.from(SAMPLE_TXT, 'utf8'), raw: true, headers: { 'Content-Type': 'text/plain' } });
     const id = imp.body.data.book.id;
-    const a = await ctx.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    const a = await ctx.api(`/api/v1/books/${id}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     const task = await waitForTask(ctx.api, a.body.data.taskId);
     assert.equal(task.status, 'completed', JSON.stringify(task.error));
     assert.equal(state.embedCalls, 0);

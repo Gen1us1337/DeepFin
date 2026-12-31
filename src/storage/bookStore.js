@@ -273,6 +273,34 @@ export class BookStore {
     return readJson(path.join(this._dir(id), 'extractions.json'), null);
   }
 
+  /**
+   * 逐章分析检查点：data/books/<id>/chapter-analyses.json
+   * 结构：{schemaVersion:1, bookId, updatedAt, chapters:{ "<index>": {index, status, analyzedAt, model, batchWith?, result?, error?, cliche?} }}
+   * 文件不存在返回空结构；损坏时抛错由调用方处理（不静默覆盖）。
+   */
+  async getChapterAnalyses(id) {
+    const empty = { schemaVersion: 1, bookId: id, updatedAt: null, chapters: {} };
+    const data = await readJson(path.join(this._dir(id), 'chapter-analyses.json'), null);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return empty;
+    return { ...empty, ...data, chapters: data.chapters && typeof data.chapters === 'object' && !Array.isArray(data.chapters) ? data.chapters : {} };
+  }
+
+  async saveChapterAnalyses(id, data) {
+    const payload = { schemaVersion: 1, ...(data || {}), bookId: id, chapters: data?.chapters || {} };
+    await writeJson(path.join(this._dir(id), 'chapter-analyses.json'), payload);
+    return payload;
+  }
+
+  /** S1 文笔硬指标：data/books/<id>/styleMetrics.json（{schemaVersion, updatedAt, mode, overall, chapters:{index:metrics}}）。 */
+  async getStyleMetrics(id) {
+    return readJson(path.join(this._dir(id), 'styleMetrics.json'), null);
+  }
+
+  async saveStyleMetrics(id, data) {
+    await writeJson(path.join(this._dir(id), 'styleMetrics.json'), { schemaVersion: 1, ...(data || {}), bookId: id });
+    return data;
+  }
+
   async saveReport(id, markdown) {
     await atomicWriteFile(path.join(this._dir(id), 'report.md'), markdown);
   }

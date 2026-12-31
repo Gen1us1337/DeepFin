@@ -238,32 +238,83 @@ export function buildRecap({ chapters = [], summary = null, currentIndex = 0, re
 
 /**
  * 检索口味例句（auto 模式：有向量走混合，否则本地 BM25；失败回退 local，再失败返回空）。
- * @returns {Promise<{items:object[], mode:string|null, warning?:object, error?:string}>}
+ * S3：传入 sceneType 时优先检索同场景例句（达到 2 条即止）；不足 2 条时用通用检索补齐（不重复）。
+ * @returns {Promise<{items:object[], mode:string|null, warning?:object, error?:string, sceneTypeApplied?:string|null, sceneTypeMatched?:number}>}
  */
-export async function retrieveExamples({ exampleSearch, query, limit = 4, includeSample = false }) {
+export async function retrieveExamples({ exampleSearch, query, limit = 4, includeSample = false, sceneType = null }) {
   const q = String(query || '').trim().slice(0, 500);
-  if (!exampleSearch || !q) return { items: [], mode: null };
-  try {
-    const res = await exampleSearch.search({ q, mode: 'auto', limit, includeSample });
-    return { items: res.items || [], mode: res.mode, warning: res.warning };
-  } catch (firstErr) {
+  if (!exampleSearch || !q) return { items: [], mode: null, sceneTypeApplied: sceneType || null, sceneTypeMatched: 0 };
+  const tryModes = async (extra) => {
     try {
-      const res = await exampleSearch.search({ q, mode: 'local', limit, includeSample });
-      return { items: res.items || [], mode: res.mode, error: String(firstErr?.message || firstErr) };
-    } catch (err) {
-      return { items: [], mode: null, error: String(err?.message || err) };
+      const res = await exampleSearch.search({ q, mode: 'auto', limit, includeSample, ...extra });
+      return { items: res.items || [], mode: res.mode, warning: res.warning };
+    } catch (firstErr) {
+      try {
+        const res = await exampleSearch.search({ q, mode: 'local', limit, includeSample, ...extra });
+        return { items: res.items || [], mode: res.mode, error: String(firstErr?.message || firstErr) };
+      } catch (err) {
+        return { items: [], mode: null, error: String(err?.message || err) };
+      }
     }
+  };
+  if (sceneType) {
+    const same = await tryModes({ sceneType });
+    const sameItems = same.items || [];
+    if (sameItems.length >= Math.min(limit, 2)) {
+      return { items: sameItems.slice(0, limit), mode: same.mode, warning: same.warning, sceneTypeApplied: sceneType, sceneTypeMatched: sameItems.length };
+    }
+    const general = await tryModes({});
+    const merged = [...sameItems];
+    const seen = new Set(merged.map((i) => i.id || i.text));
+    for (const it of general.items || []) {
+      if (seen.has(it.id || it.text)) continue;
+      merged.push(it); seen.add(it.id || it.text);
+      if (merged.length >= limit) break;
+    }
+    return {
+      items: merged.slice(0, limit), mode: general.mode || same.mode, warning: general.warning || same.warning,
+      error: general.error || same.error, sceneTypeApplied: sceneType, sceneTypeMatched: sameItems.length,
+    };
   }
+  const res = await tryModes({});
+  return { items: res.items, mode: res.mode, warning: res.warning, error: res.error, sceneTypeApplied: null, sceneTypeMatched: 0 };
 }
 
 /** 把检索到的例句整理为「仅风格参照」文本（2~4 条，最多 maxChars）。 */
 export function formatExamplesForPrompt(items = [], { maxChars = 700 } = {}) {
   const lines = [];
   for (const it of items.slice(0, 4)) {
+    const scene = it.sceneType && it.sceneType !== '其他' ? `${it.sceneType}·` : '';
     const kind = it.kind === 'plot_type' ? `情节·${it.type}` : `${it.kind || '文风'}·${it.type || ''}`;
-    lines.push(`- （${kind}）${clip(strip(it.bookTitle, 30) ? `${strip(it.text, 140)}「${strip(it.bookTitle, 20)}」` : strip(it.text, 160), 170)}`);
+    lines.push(`- （${scene}${kind}）${clip(strip(it.bookTitle, 30) ? `${strip(it.text, 140)}「${strip(it.bookTitle, 20)}」` : strip(it.text, 160), 170)}`);
   }
   return clip(lines.join('\n'), maxChars);
+}
+
+/**
+ * S6：若当前章 / 大纲 / 视角设定提到某个「视角或角色口吻」档案的 name，则注入其口吻特征与例句。
+ * 只读取作品引用（profileIds，不含 global）的口味档案；无匹配返回 ''。
+ * @returns {Promise<string>} ≤ maxChars 的文本块
+ */
+export async function buildPovStylesContext({ project, chapter, userRequest = '', bookStore, maxChars = 900 }) {
+  const ids = Array.isArray(project?.profileIds) ? project.profileIds.filter((x) => x && x !== 'global') : [];
+  if (ids.length === 0 || !bookStore) return '';
+  const haystack = [chapter?.title, chapter?.goal, chapter?.keyEvent, chapter?.notes, project?.perspective, userRequest].filter(Boolean).join('\n');
+  if (!haystack.trim()) return '';
+  const lines = [];
+  for (const id of ids) {
+    let profile = null;
+    try { profile = await bookStore.getProfile(id); } catch { profile = null; }
+    for (const v of Array.isArray(profile?.povStyles) ? profile.povStyles : []) {
+      if (!v?.name || !haystack.includes(v.name)) continue;
+      lines.push(`【${v.type === 'pov' ? '叙述视角' : '角色口吻'}·${v.name}】${strip(v.description, 120)}`);
+      for (const q of (v.examples || []).slice(0, 2)) lines.push(`- 例句：“${strip(q.text, 90)}”${q.source ? ` —— ${strip(q.source, 20)}` : ''}`);
+      if (lines.length >= 8) break;
+    }
+    if (lines.length >= 8) break;
+  }
+  if (lines.length === 0) return '';
+  return clip(`【视角 / 角色口吻参照（来自口味档案；仅用于对齐人称与语气，勿照抄）】\n${lines.join('\n')}`, maxChars);
 }
 
 /** 读取同人来源书（meta、chapters、可选 profile）；不存在返回 null。 */

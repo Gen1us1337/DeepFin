@@ -234,6 +234,22 @@ export function registerProjectRoutes(router, services) {
     sendOk(res, { chapter });
   });
 
+  // S4：本章套路词 / AI 腔确定性扫描（按当前 settings.analysis.clicheWords）
+  router.get('/api/v1/projects/:id/chapters/:cid/cliches', async ({ res, params }) => {
+    const result = await services.chapterService.scanChapterCliches(params.id, params.cid);
+    sendOk(res, result);
+  });
+
+  // S5：手动文风贴合度评估 / 重评（本地指标对比 + 可选 LLM 评审；结果写入 chapter.styleFit）
+  router.post('/api/v1/projects/:id/chapters/:cid/style-fit', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (key !== 'override') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const result = await services.chapterService.evaluateStyleFitForChapter(params.id, params.cid, { override: body.override || null });
+    sendOk(res, result);
+  });
+
   // 单章 TXT 导出（文件名带序号+标题，如 第003章-标题.txt；插图位置输出「[插图：图注]」占位；不调用 AI）
   router.get('/api/v1/projects/:id/chapters/:cid/export', async ({ res, params, query }) => {
     const format = (queryStr(query, 'format') || 'txt').toLowerCase();
@@ -272,6 +288,8 @@ export function registerProjectRoutes(router, services) {
     sendOk(res, {
       chapter: result.chapter, version: result.version, action: result.action,
       warnings: result.warnings || [], meta: result.meta || {},
+      ...(result.styleFit ? { styleFit: result.styleFit } : {}),
+      ...(result.styleFitError ? { styleFitError: result.styleFitError } : {}),
     });
   });
 

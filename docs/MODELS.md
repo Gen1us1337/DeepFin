@@ -48,7 +48,7 @@
 
 ---
 
-## 2. 任务列表（taskModels，共 15 个，预留关键词任务）
+## 2. 任务列表（taskModels，共 16 个，预留关键词任务与 S5 文风贴合度评估）
 
 默认全部为「自动」：`{ channelId: null, model: null, thinking: "auto", fallbackModel: null }`。修改后立即保存；`taskModels` 支持局部补丁 `{ taskModels: { "outline": {...} } }`（未涉及的任务保持不变）。
 
@@ -58,6 +58,7 @@
 | 口味分析 | `taste.reduce` | 口味分析·汇总/总评 | text | 02 单书汇总 |
 | 口味分析 | `taste.global` | 我的口味·全局画像/重新归纳 | text | 03 全局归纳 |
 | 口味分析 | `keywords.suggest` | AI 关键词建议（预留） | text | 后续阶段使用，本轮仅可分配 |
+| 口味分析 | `style.fit` | 文风贴合度评估（S5） | text | v0.2.0 阶段 2 新增：章节生成/改写后自动评估或手动重评（默认关闭 `analysis.styleFit`）；只写 `chapter.styleFit`，不改正文 |
 | 创作写作 | `outline` | 故事设定与分章大纲 | text | 04 大纲 |
 | 创作写作 | `chapter.write` | 逐章正文生成 | text | 05 整章生成/全自动连写 |
 | 创作写作 | `chapter.revise` | 续写/重写/扩写/润色/对话改写 | text | 08 编辑 |
@@ -199,3 +200,36 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 - 通道模型的 `thinking` 布尔字段目前仅作展示/元数据，不影响是否发送思考参数（由任务 `thinking` 决定）。
 - 拉取模型列表只从 `GET /models` 获取，接口不提供时需手动添加模型 id。
 - 测试连接中的文本项会真实发送一条极短对话（消耗极少 token）；画图项只列模型，不生成图片。
+
+---
+
+## 9. v0.2.0 阶段 2 增补：逐章分析的任务路由与 `style.fit`
+
+### 9.1 分析任务如何取模型 / 思考强度
+
+| 场景 | 任务 id | 说明 |
+|---|---|---|
+| 整本分析 01 分块抽取 | `taste.map` | override `map` 可临时覆盖（通道/模型/思考档），不落盘 |
+| 整本分析 02 汇总 | `taste.reduce` | override `reduce` |
+| 逐章分析 / 单章重分析 / 批量分析（单章或短章合并批次一次调用） | `taste.map` | 本次 override 沿用单书页「分析选项」里的抽取模型与思考档；每章结果写入 `chapter-analyses.json` 检查点 |
+| 逐章总评（全部章节完成后的自动总评 / 「立即总评」） | `taste.reduce` | 本次 override 来自「分析选项」里的总评模型与思考档 |
+| 全局画像更新（03） | `taste.global` | 与阶段 1 相同 |
+| S5 文风贴合度评估（自动/手动） | `style.fit` | 使用 `taskModels["style.fit"]`；`chapterService.generate({ override })` 可透传本次覆盖（用于单章生成链路已有 override）。评估失败只记录 `llmError`，不影响正文 |
+
+- 默认全部自动；`style.fit` 加入 `taskModels` 默认集合与旧设置迁移（`getEffective()` 缺少该任务时自动补默认 `{channelId:null,model:null,thinking:'auto',fallbackModel:null}`）。`GET /api/v1/model-catalog` 的 `tasks` 现为 16 项。
+- 逐章分析不会调用 `taste.map` 以外的新任务 id；短章合并批次仍是一次 `taste.map` 调用（批次内的每一章分别逐字校验、分别回填）。
+- 分析选项（`settings.analysis`）：`defaultMode`（`chapter` 默认 / `whole`）、`shortMerge {enabled, threshold, maxBatchChars}`、`concurrency`（1–4，默认 3）、`styleMetrics`（S1，默认 true）、`styleFit`（S5，默认 false）、`clicheWords`（S4，默认内置 50–100 词）。这些设置与模型分配无关，不改变上述路由。
+
+### 9.2 S5 `style.fit` 的组成
+
+1. **本地指标对比**（恒有）：用 S1 `computeStyleMetrics` 计算本章硬指标，与「本书文风目标」对比句长均值、对话占比、段落均长、比喻密度、长短句节奏（每项 0–100，总分为五项均值）。
+   - 目标来源优先级：作品 `profileIds` 引用的单书档案 `profile.styleMetrics`（`baseline:'book'`）→ 本作品其他已写章节汇总指标（`baseline:'chapters'`）→ 内置通用目标（`baseline:'default'`）。
+2. **LLM 评审**（可选）：`style.fit` 任务发送一段简短提示（文风目标 + 本章正文前 5000 字），期望返回 `{score:0–100, subScores:[{dimension,score,comment}], reasons:[1–3 条]}`；`temperature 0.2`、`maxTokens 700`、`retries 0`。
+3. **合并**：LLM 可用时 `score = round(localScore*0.5 + llmScore*0.5)`；LLM 不可用/返回无效时 `score = localScore` 并记录 `llmError`。结果 `{score, localScore, llmScore, reasons[], subScores, baseline, at, model, llmError?}` 写入 `chapter.styleFit`。
+4. **触发**：`analysis.styleFit=true` 时每次 `chapterService.generate()`（生成/续写/重写/扩写/润色/对话改写/自动连写内部调用）在提交新版本后自动评估；关闭时无调用、无 UI。手动 `POST /api/v1/projects/:id/chapters/:cid/style-fit` 始终可用（关闭开关时也可评估）。评估永不修改正文与版本；正文改写会先清空旧 `styleFit`。
+
+### 9.3 已知限制（阶段 2）
+
+- S5 的 LLM 评审没有单独的思考强度 override 入口：使用 `taskModels["style.fit"]` 的思考档；自动评估时沿用本次章节生成/改写的 override（如有）。
+- 一次逐章合并批次只计 1 次模型调用（`usage.calls` 按模型调用次数统计，不按章节数）；`usage.retries` 只统计分析级重试次数（如引文校验降级后的再次尝试），不含 LLMAdapter 内部对 429/5xx/超时的瞬时重试。
+- `usage.embeddingTokens` 来自 Embedding 响应 `usage.prompt_tokens`；个别兼容服务不返回 usage 时为 0。

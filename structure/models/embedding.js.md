@@ -49,3 +49,8 @@ catch (e) { if (e.code === 'EMBEDDING_NOT_CONFIGURED') { /* 改用本地 BM25 */
 ### 依赖
 - 新增 `./modelResolver.js`（resolveTaskModel）；输出多 `channelId` 字段。
 
+---
+
+## v0.2.0 阶段 2 增补（usage 聚合）
+- 'embed()' 改为在批循环中累加各批响应 'usage'（'prompt_tokens'/'promptTokens'、'total_tokens'/'totalTokens'），返回对象新增 'usage: { promptTokens, totalTokens }'（无 usage 的兼容服务为 0）；空输入返回无 usage 字段（旧行为），调用方以 'Number(emb.usage?.promptTokens) || 0' 兼容。
+- 向量、批次、重试、维度校验逻辑不变；analyzer 用 'emb.batches' 计 'usage.embeddingCalls'、'emb.usage.promptTokens' 计 'usage.embeddingTokens'。

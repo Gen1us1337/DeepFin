@@ -978,7 +978,7 @@ test('人设 CRUD 与口吻开关：chat 包装 reply 不改正文；report 只�
     assert.equal(imp.status, 201, JSON.stringify(imp.body));
     const bookId = imp.body.data.book.id;
     // 1) personaReport 关
-    let a = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    let a = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     assert.equal(a.status, 202, JSON.stringify(a.body));
     let t = await waitForTask(api, a.body.data.taskId);
     assert.equal(t.status, 'completed', JSON.stringify(t.error));
@@ -990,7 +990,7 @@ test('人设 CRUD 与口吻开关：chat 包装 reply 不改正文；report 只�
     // 2) 打开 personaReport 并重新分析
     r = await api('/api/v1/settings', { method: 'PUT', body: { personaReport: { enabled: true, personaId: persona.id } } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    a = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    a = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false, mode: 'whole' } });
     assert.equal(a.status, 202);
     t = await waitForTask(api, a.body.data.taskId);
     assert.equal(t.status, 'completed', JSON.stringify(t.error));

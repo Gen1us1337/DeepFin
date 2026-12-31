@@ -1,4 +1,6 @@
 import { AppError, ErrorCodes } from '../core/errors.js';
+import { normalizeSceneType, SCENE_TYPES } from './sceneTypes.js';
+import { STYLE_DIMENSIONS } from './prompts.js';
 
 /**
  * 引文校验与 01/02/03 输出清洗。
@@ -137,6 +139,144 @@ function normalizeFrequency(v, maxFrequency) {
   return Math.max(1, Math.min(Math.max(1, maxFrequency || 1), i));
 }
 
+function addStats(target, src) {
+  for (const k of Object.keys(src || {})) target[k] = (target[k] || 0) + (Number(src[k]) || 0);
+}
+
+/** 单章引文校验器：只允许本章正文的逐字子串（去空白后比较，4~1200 字）。 */
+export function makeChapterValidator(chapterText) {
+  const norm = stripWhitespace(chapterText);
+  return function validateChapterQuote(text) {
+    if (typeof text !== 'string') return { ok: false, reason: 'not_string' };
+    const n = stripWhitespace(text);
+    if (n.length < 4) return { ok: false, reason: 'too_short' };
+    if (n.length > 1200) return { ok: false, reason: 'too_long' };
+    return norm.includes(n) ? { ok: true } : { ok: false, reason: 'not_found' };
+  };
+}
+
+/**
+ * 清洗 S2 文风打分（0~10 分 + 证据 + 可选权重/引文）。
+ * @returns {{list:Array<{dimension:string, score:number, weight:number, evidence:string, quotes:Array}>, stats:object}}
+ */
+export function cleanStyleScores(raw, validator, { max = 12 } = {}) {
+  const stats = { quotesTotal: 0, quotesKept: 0, quotesDropped: 0, entriesTotal: 0, entriesKept: 0, entriesDropped: 0 };
+  const list = [];
+  for (const e of Array.isArray(raw) ? raw : []) {
+    if (!e || typeof e !== 'object') { stats.entriesTotal++; stats.entriesDropped++; continue; }
+    stats.entriesTotal++;
+    if (list.length >= max) { stats.entriesDropped++; continue; }
+    const dimension = cleanStr(e.dimension, 40);
+    const scoreNum = Number(e.score);
+    if (!dimension || !Number.isFinite(scoreNum)) { stats.entriesDropped++; continue; }
+    const score = Math.max(0, Math.min(10, Math.round(scoreNum * 10) / 10));
+    const wNum = Number(e.weight);
+    const weight = Number.isFinite(wNum) && wNum > 0 ? Math.max(0.2, Math.min(3, Math.round(wNum * 100) / 100)) : 1;
+    const evidence = cleanStr(e.evidence, 160);
+    const q = sanitizeQuotes(e.quotes, validator, { max: 2 });
+    stats.quotesTotal += q.total; stats.quotesKept += q.quotes.length; stats.quotesDropped += q.dropped.length;
+    if (!evidence && q.quotes.length === 0) { stats.entriesDropped++; continue; }
+    // 同名维度只保留第一条
+    if (list.some((x) => x.dimension === dimension)) { stats.entriesDropped++; continue; }
+    list.push({ dimension, score, weight, evidence, quotes: q.quotes });
+    stats.entriesKept++;
+  }
+  // 已知维度按标准顺序排前；自定义维度排后
+  const order = new Map(STYLE_DIMENSIONS.map((d, i) => [d, i]));
+  list.sort((a, b) => (order.has(a.dimension) ? order.get(a.dimension) : 99) - (order.has(b.dimension) ? order.get(b.dimension) : 99));
+  return { list, stats };
+}
+
+/**
+ * 清洗 S6 视角/角色口吻档案：{name, type:'pov'|'character', description, examples(逐字引文)}。
+ * @returns {{list:Array<object>, stats:object}}
+ */
+export function cleanPovStyles(raw, validator, { max = 8 } = {}) {
+  const stats = { quotesTotal: 0, quotesKept: 0, quotesDropped: 0, entriesTotal: 0, entriesKept: 0, entriesDropped: 0 };
+  const list = [];
+  for (const e of Array.isArray(raw) ? raw : []) {
+    if (!e || typeof e !== 'object') { stats.entriesTotal++; stats.entriesDropped++; continue; }
+    stats.entriesTotal++;
+    if (list.length >= max) { stats.entriesDropped++; continue; }
+    const name = cleanStr(e.name, 40);
+    const description = cleanStr(e.description, 200);
+    const type = e.type === 'pov' ? 'pov' : 'character';
+    const q = sanitizeQuotes(e.examples, validator, { max: 2 });
+    stats.quotesTotal += q.total; stats.quotesKept += q.quotes.length; stats.quotesDropped += q.dropped.length;
+    if (!name || !description || q.quotes.length === 0) { stats.entriesDropped++; continue; }
+    if (list.some((x) => x.name === name && x.type === type)) { stats.entriesDropped++; continue; }
+    list.push({ name, type, description, examples: q.quotes });
+    stats.entriesKept++;
+  }
+  return { list, stats };
+}
+
+const QUOTE_TAG_ROLES = ['情节', '人物', '文笔', '结构', '雷点'];
+function normalizeQuoteTag(tag) {
+  const s = String(tag ?? '').trim();
+  if (QUOTE_TAG_ROLES.includes(s)) return s;
+  if (SCENE_TYPES.includes(s)) return s;
+  const mapped = normalizeSceneType(s);
+  return mapped === '其他' && s ? '其他' : (s ? mapped : '情节');
+}
+
+/**
+ * 清洗「逐章分析」单章结果（逐字引文只允许来自本章正文）。
+ * @param {any} raw 模型输出的该章对象
+ * @param {{validator:Function, chapterIndex:number, chapterTitle?:string}} opts
+ * @returns {{result:object, stats:object, degraded:boolean, droppedQuotes:Array}}
+ */
+export function sanitizeChapterAnalysisResult(raw, { validator, chapterIndex = 0, chapterTitle = '' } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '逐章分析结果不是 JSON 对象', { status: 502 });
+  }
+  const stats = { quotesTotal: 0, quotesKept: 0, quotesDropped: 0 };
+  const droppedQuotes = [];
+  const source = `第 ${chapterIndex + 1} 章`;
+  const takeQuotes = (list, max) => {
+    const q = sanitizeQuotes(list, validator, { max });
+    stats.quotesTotal += q.total; stats.quotesKept += q.quotes.length; stats.quotesDropped += q.dropped.length;
+    for (const d of q.dropped) if (droppedQuotes.length < 20) droppedQuotes.push(d);
+    return q.quotes;
+  };
+  const strList = (v, { maxItems = 8, maxLen = 100 } = {}) => (Array.isArray(v) ? v : []).map((x) => (typeof x === 'string' ? cleanStr(x, maxLen) : '')).filter(Boolean).slice(0, maxItems);
+  const pairs = (v, labelKey, { maxItems = 6, maxLen = 100 } = {}) => (Array.isArray(v) ? v : []).map((x) => {
+    if (typeof x === 'string') return { [labelKey]: '观察', observation: cleanStr(x, maxLen) };
+    if (!x || typeof x !== 'object') return null;
+    const observation = cleanStr(x.observation ?? x.conclusion ?? x.description, maxLen);
+    if (!observation) return null;
+    return { [labelKey]: cleanStr(x[labelKey] ?? x.aspect ?? x.dimension, 30) || '观察', observation };
+  }).filter(Boolean).slice(0, maxItems);
+
+  const sceneType = normalizeSceneType(raw.sceneType);
+  const quotes = takeQuotes(raw.quotes, 5).map((q, i) => {
+    const src = Array.isArray(raw.quotes) ? raw.quotes.find((x) => x && typeof x === 'object' && stripWhitespace(x.text) === stripWhitespace(q.text)) : null;
+    return { text: q.text, source, tag: normalizeQuoteTag(src?.tag), ...(i === 0 ? {} : {}) };
+  });
+  let anchor = null;
+  const anchorText = typeof raw.anchor === 'string' ? raw.anchor : raw.anchor?.text;
+  if (typeof anchorText === 'string' && anchorText.trim()) {
+    const a = sanitizeQuotes([{ text: anchorText }], validator, { max: 1 });
+    stats.quotesTotal += a.total; stats.quotesKept += a.quotes.length; stats.quotesDropped += a.dropped.length;
+    for (const d of a.dropped) if (droppedQuotes.length < 20) droppedQuotes.push(d);
+    if (a.quotes.length) anchor = { text: a.quotes[0].text, source };
+  }
+  const result = {
+    summary: cleanStr(raw.summary, 120),
+    sceneType,
+    plotPoints: strList(raw.plotPoints ?? raw.plot_points, { maxItems: 8, maxLen: 120 }),
+    characters: strList(raw.characters, { maxItems: 12, maxLen: 40 }),
+    plotTypes: strList(raw.plotTypes ?? raw.plot_types, { maxItems: 6, maxLen: 40 }),
+    style: pairs(raw.style, 'aspect', { maxItems: 6, maxLen: 120 }),
+    structure: pairs(raw.structure, 'aspect', { maxItems: 5, maxLen: 120 }),
+    cautions: strList(raw.cautions, { maxItems: 5, maxLen: 120 }),
+    quotes,
+    anchor,
+  };
+  const degraded = stats.quotesDropped > 0;
+  return { result, stats, degraded, droppedQuotes };
+}
+
 /**
  * 清洗 02 汇总结果（单书档案）。
  * @param {any} raw
@@ -208,6 +348,12 @@ export function sanitizeBookProfile(raw, { bookTitle, validator, userSupplement 
     stats.entriesKept++;
   }
 
+  // S2 结构化文风打分（可选；旧输出没有则空数组）+ S6 视角/角色口吻档案（可选）
+  const ss = cleanStyleScores(raw.style_scores, validator, { max: 12 });
+  addStats(stats, ss.stats);
+  const pv = cleanPovStyles(raw.pov_styles, validator, { max: 8 });
+  addStats(stats, pv.stats);
+
   const profile = {
     book: cleanStr(raw.book, 120) || bookTitle,
     overall,
@@ -216,6 +362,8 @@ export function sanitizeBookProfile(raw, { bookTitle, validator, userSupplement 
     content,
     avoids,
     plot_type_profiles,
+    styleScores: ss.list,
+    povStyles: pv.list,
     user_supplement_applied: Boolean(raw.user_supplement_applied) || Boolean(String(userSupplement || '').trim()),
     userSupplement: String(userSupplement || '').trim(),
   };

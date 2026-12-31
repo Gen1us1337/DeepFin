@@ -32,3 +32,12 @@ extractExamplesFromProfile(profile)[0];
 
 ## 限制 / 备注
 只依赖 `profile` 中已校验的引文（不再跑原文校验器）；`plot_type_profiles` 与其它层重复的同一句只保留一条（更早的 plot_type 类型优先）；过短（去空白 <6 字）的引文不进例句库；`limit` 为硬上限（超出直接忽略）；不保留“来源条目”的其它字段（结论/频次）。
+
+---
+
+## v0.2.0 阶段 2 增补（S3：每条例句带 sceneType + 纳入逐章引文/口吻例句）
+- 签名：'extractExamplesFromProfile(profile, meta = {}, {limit = 150, chapterAnalyses = []} = {}) -> Array<{kind,type,text,source,sceneType,bookTitle}>'。
+- 顺序：逐章分析引文（'kind:'chapter''，含 'anchor'）→ plot_type → style → structure → content → avoid → pov（'kind:'pov''，type=口吻名，sceneType='氛围'）。去重键为去空白文本，<6 字跳过，每本最多 limit。
+- sceneType：逐章引文按 tag（场景枚举直接用；文笔→氛围；结构→转折；情节/人物→该章 'result.sceneType'；雷点→其他；anchor→该章 sceneType）；档案层默认 'plot_type→其他, style→氛围, structure→转折, content/avoid→其他'；统一 'normalizeSceneType'。
+- 'chapterAnalyses' 由 analyzer 传入（done 章节记录数组）；整本模式不传 → 行为与原版一致（仅多出 sceneType 字段）。'examplesStore.replaceForBook' 持久化 'sceneType'。
+- 测试：'tests/chapter-analysis-v2.test.mjs'（例句带 sceneType、过滤、types.sceneTypes）、真实冒烟（15 条例句 sceneType 齐全）。

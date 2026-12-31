@@ -44,3 +44,6 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 ### 增补（v0.2.0）
 - 新增忽略：`tests/smoke/last-desktop-dev-result.json`、`docs/screenshots/_desktop-dev-fail.png`。其余规则不变（`.env.local`、`data/`、`dist/`、`tests/.tmp/`、`last-*` 等继续忽略）。
 
+
+## v0.2.0 阶段 2 增补
+- 新增忽略 `tests/smoke/last-chapter-analysis-result.json`（真实逐章分析冒烟的脱敏结果，含用量与档案摘要，不入库）。

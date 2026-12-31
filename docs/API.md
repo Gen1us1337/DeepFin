@@ -1470,3 +1470,99 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 - 以下业务错误码由统一解析层产生并在调用时返回：`MODEL_NOT_CONFIGURED`（400）、`EMBEDDING_NOT_CONFIGURED`（400）、`IMAGE_MODEL_NOT_CONFIGURED`（400，画图业务入口的友好包装）。
 - `/api/v1/health` 版本 `version` 随 package.json 升至 `0.2.0`。
 - 模型调用 `LLMAdapter.chat/chatJson` 返回新增可选 `taskId/channelId/thinking/reasoningContent`；`image` 结果 `requestedModel/fallbackUsed` 语义不变。
+
+---
+
+## 17. v0.2.0 阶段 2：逐章分析 v2、立即总评、断点续跑、文笔增强（S1–S6）与文风贴合度（style.fit）
+
+所有接口仍为同源 `GET/POST/PUT/PATCH/DELETE /api/v1/*`，响应信封 `{ok:true,data}` 或 `{ok:false,error:{code,message,details?}}`。分析类长任务异步执行，返回 `202 { taskId, status, task }`；进度通过 `GET /tasks/:id`、`GET /tasks/:id/events`（SSE）或 `book:<id>` 频道获取。
+
+### 17.1 设置项（ `PUT /settings` 的 `analysis` 补丁，`GET /settings` 可读）
+
+| 字段 | 默认 | 校验 | 说明 |
+|---|---|---|---|
+| `analysis.defaultMode` | `"chapter"` | `chapter` / `whole` | 单书页「开始分析」未显式传 `mode` 时的默认方式；页面仍可临时切换 |
+| `analysis.shortMerge.enabled` | `true` | 布尔 | 短章合并开关：相邻短章（字数 ≤ threshold）合并为一批，一次模型调用后按章回填 |
+| `analysis.shortMerge.threshold` | `1500` | 整数 200–10000 | 短章阈值（纯文本字数，去空白） |
+| `analysis.shortMerge.maxBatchChars` | `6000` | 整数 1000–30000，且 ≥ threshold | 单批上限；长章独立成批 |
+| `analysis.concurrency` | `3` | 整数 1–4 | 逐章分析并发 worker 数（同时进行的批次/章节调用数） |
+| `analysis.styleMetrics` | `true` | 布尔 | S1 文笔硬指标（纯本地；关闭时不计算、不写 `styleMetrics.json`、报告不展示「文笔指纹」） |
+| `analysis.styleFit` | `false` | 布尔 | S5 文风贴合度自评：开启后每次章节生成/改写自动评估（`style.fit` 任务） |
+| `analysis.clicheWords` | 内置 96 词 | 字符串数组（≤300 条、每条 ≤30 字、去空白去重；空数组合法但建议用默认词表） | S4 AI 腔/套路词表 |
+
+- 嵌套的 `shortMerge` 支持部分更新：`PUT {analysis:{shortMerge:{enabled:false}}}` 只改 enabled，保留已保存的 threshold / maxBatchChars。
+- 另有 `GET /api/v1/taste/cliche-words/default` → `{clicheWords:[…], count}`（内置默认词表，用于「恢复默认词表」）。
+- 校验失败返回 `400 VALIDATION_ERROR`（`details.field` 如 `analysis.concurrency`、`analysis.shortMerge.threshold`）。
+
+### 17.2 发起分析（扩展）`POST /books/:id/analyze`
+
+请求体：`{ mode?: "chapter"|"whole", reset?: boolean, supplement?: string, updateGlobal?: boolean, override?: { map?: {channelId?,model?,thinking?}, reduce?: {…} } }`
+
+- `mode` 省略取 `settings.analysis.defaultMode`（默认 `chapter`）。非法值 400；`whole + reset:true` 400。
+- **逐章分析（chapter）**：
+  - `reset` 省略或 `false` = **开始 / 继续**：只处理「未完成」章节（无记录或 `status !== 'done'`），已完成章节不重做；全部章节都已完成时返回 `409 ANALYSIS_NOTHING_TO_DO`。
+  - `reset:true` = **重新开始**：清空 `chapter-analyses.json` 进度后从头逐章分析（旧 `profile.json` 暂保留，直到新总评完成）。
+  - 任务类型 `book_analysis`（`meta.mode='chapter'`）；阶段：`preparing` → `extracting`（逐章/批次并发）→（全部章节完成后）`summarizing` → `saving` → `examples` → `embedding` →（可选）`updating_global` → `finalizing`。
+  - 只有**全部章节完成**（done == 非空章节数）时才自动执行一次逐章总评；部分章节失败/取消时任务以 completed/cancelled 结束但不生成总评，可继续分析未完成章节或直接「立即总评」（≥1 章完成即可）。
+  - 任务结果：`{ bookId, mode:"chapter", autoSummarized, analyzed, failedThisRun, profile:null|摘要, basedOnChapters, totalChapters, incomplete, chaptersDone, chaptersFailed, chaptersTotal, batches, batchMerged, warnings, profileStale, usage, durationMs }`。
+  - 取消：`POST /tasks/:id/cancel`（沿用）；已完成章节检查点保留、在途请求 abort；不写半成品总档案；旧档案保留并把 `profileStale=true`（若已有档案）；`meta.status` 回到 `analyzed`（有档案）或 `pending`（无档案）。
+- **整本分析（whole）**：原 01 分块抽取 → 02 汇总流程不变（兼容旧测试/旧档案）；成功后 `profile.mode='whole'`、`profileStale=false`；`reset` 不允许。
+- 两种模式都要求对应任务已配置（`llm.ensureConfigured('taste.map' / 'taste.reduce', override)`），未配置/能力不匹配返回 `MODEL_*` 错误且不创建任务。
+
+### 17.3 分析状态 `GET /books/:id/analysis`（扩展字段）
+
+原字段保留：`bookId, status, running, latestTask, lastAnalyzedAt, profileAvailable, lastError, degraded`。新增：
+
+- `mode`：`chapter` / `whole` / `summarize`（`meta.analysis.mode`）；`lastRun`：最近一次运行（含取消/失败/完成）的记录。
+- `profileStale`、`profileStaleAt`：已有总评是否因章节记录变化而过期（无档案时恒 `false`）。
+- `basedOnChapters`（来自 profile.stats）、`profileTotalChapters`。
+- `chapterProgress`：`{done, failed, analyzing, pending, skipped, total, need, percent, allDone, anyDone}`（`need = total - skipped` 为空正文章节；空章不计入分母）。
+- `canSummarize = chapterProgress.anyDone`；`canResume = !allDone && (pending+analyzing+failed) > 0`。
+- `lastRun = { taskId, mode, selective, autoSummarized, status: 'completed'|'partial'|'cancelled', startedAt, finishedAt, durationMs, usage:{calls,promptTokens,completionTokens,retries,embeddingCalls,embeddingTokens}, chaptersDone, chaptersFailed, chaptersTotal, basedOnChapters, examples?, embedded? }`（纯本地持久化，刷新后仍在）。
+
+### 17.4 章节分析记录
+
+- 文件：`data/books/<id>/chapter-analyses.json`：`{ schemaVersion:1, bookId, updatedAt, chapters: { "<index>": record } }`。
+- `record = { index, title, status:'done'|'failed', analyzedAt, model, batchWith?:[index…], degraded?:bool, result?:{ summary, sceneType, plotPoints[], characters[], plotTypes[], style:[{aspect,observation}], structure:[{aspect,observation}], cautions[], quotes:[{text, source, tag}], anchor?:{text, source} }, stats?:{quotesTotal,quotesKept,quotesDropped}, attempts, cliche?:{total,distinct,hits:[{word,count,contexts:[{before,text,after}]}]}, error?:{code,message,at} }`。
+- 未落盘 / 状态为 pending 的章节不在文件中；接口列表中状态为 `pending`（或空正文 `skipped`）。`analyzing` 仅用于遗留状态展示。
+- 短章合并批次：`batchWith` 为同批其余章节 index；每章引文只能用该章正文逐字校验（去空白后比较，4–1200 字），失败只影响该章（`degraded=true`，按 `analysis.maxMapRetries` 重试，保留最优候选）。
+- `sceneType` 取值：`开篇 / 对话 / 心理 / 打斗 / 环境 / 氛围 / 转折 / 冲突 / 章末钩子 / 爽点 / 其他`（未知归一为「其他」）。
+- S1：`data/books/<id>/styleMetrics.json`：`{ schemaVersion, bookId, updatedAt, mode, overall: <指标>, chapters: { "<index>": <指标> } }`；`overall` 为已分析章节按字数加权汇总，并写入 `profile.styleMetrics`。
+- 单章时间线：每章完成即写盘（并发下通过串行写盘队列）；进度写盘节流不影响检查点。
+
+### 17.5 章节分析接口
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /books/:id/chapter-analyses?status=&q=&limit=&offset=` | 章节分析列表（轻量，不含完整引文/要点）。`status` ∈ `done / failed / pending / skipped`（可省略）；`q` 匹配「序号/标题/摘要/人物/情节类型」；`limit` 1–500（默认 100）。返回 `{ bookId, total, allTotal, offset, limit, items:[{index,title,charCount,status,degraded,analyzedAt,model,batchWith,error,summary,plotTypes,characters,sceneType,clicheTotal}], hasMore, counts: chapterProgress, stale, profileStale }`（`total` 为筛选后总数，`allTotal` 为全书章节数） |
+| `GET /books/:id/chapters/:index/analysis` | 单章详情：`{ bookId, index, chapter:{index,title,charCount}, record \| null, status, cliches:{total,distinct,hits}, profileStale }`；`cliches` 为按**当前** `clicheWords` 的实时确定性扫描 |
+| `POST /books/:id/chapters/:index/analyze` | 单章分析/重分析：body `{ override?: {channelId?,model?,thinking?} \| {map?:{…}} }`；只分析该章、不自动总评，完成后若已有档案则 `profileStale=true` |
+| `POST /books/:id/chapters/analyze` | 批量分析指定章节：body `{ indexes:number[], override? }`（非空、去重、按 index 升序，≤500；越界 `404 CHAPTER_NOT_FOUND`，空正文章节 `400 VALIDATION_ERROR`）。所选章节内相邻短章仍按短章规则合并；不自动总评；任务类型 `chapter_analysis`（可取消），结果同逐章分析（`selective:true`、`profile:null`） |
+| `GET /books/:id/chapters/:index/cliches` | 参考书单章套路词扫描（当前词表）：`{ bookId, index, total, distinct, hits, wordCount }` |
+| `POST /books/:id/summarize` | **立即总评**：body `{ updateGlobal?, supplement?, override?: {channelId?,model?,thinking?} \| {reduce?:{…}} }`；要求 ≥1 章 `done`（否则 `400 NO_CHAPTER_ANALYSES`）；任务类型 `book_analysis`（`meta.mode='summarize'`）；完成后清除 `profileStale`、更新 `lastAnalyzedAt` 与 `lastRun`（`autoSummarized:false`）。基于**所有已完成章节**（>60 章均匀抽样进入 reduce，统计 `stats.basedOnChapters` 与 `stats.reduceSampledChapters`） |
+| `GET /projects/:id/chapters/:cid/cliches` | 创作台章节套路词扫描：`{chapterId,total,distinct,hits,wordCount}` |
+| `POST /projects/:id/chapters/:cid/style-fit` | 手动文风贴合度评估/重评（body 仅允许 `override?`）：始终做本地指标对比；LLM 评审走 `style.fit` 任务（失败时 `llmError`，仍返回评分）。返回 `{styleFit, chapter}`；空正文 `400 VALIDATION_ERROR` |
+| `GET /taste/examples?sceneType=…`、`GET /taste/examples/search?sceneType=…` | S3 场景过滤（旧例句无 sceneType 视为「其他」）；`/taste/examples/types` 的 `sceneTypes` 给出场景分布 |
+
+### 17.6 档案结构扩展（`GET /books/:id/profile`）
+
+新增顶层字段（旧档案缺省时按空数组/缺省兼容）：
+- `mode`: `"chapter" | "whole"`；`stats.mode`、`stats.basedOnChapters`、`stats.totalChapters`、`stats.reduceSampledChapters`、`stats.chaptersFailed`、`stats.chaptersDegraded`、`stats.chapterQuotesKept/chapterQuotesDropped`（逐章模式）。
+- `styleScores: [{dimension, score(0–10), weight(0.2–3), evidence, quotes:[{text,source}]}]`（S2；10 个推荐维度：叙事人称与视角 / 叙述速度 / 句法节奏 / 词汇层 / 修辞偏好 / 描写配比 / 对话风格 / 情绪基调 / 留白程度 / 感官偏好）。
+- `povStyles: [{name, type:'pov'|'character', description, examples:[{text,source}]}]`（S6；逐字校验，无有效例句的条目不保留）。
+- `styleMetrics: <S1 汇总指标>`（仅在 `analysis.styleMetrics=true` 时出现）。
+- `promptSources` 增加 `chapter` / `chapterReduce`（`builtin:chapter-analysis-v2`、`builtin:chapter-reduce-v2`，仅逐章模式）。
+- `PUT /books/:id/profile` 手动编辑新增允许字段：`styleScores`（维度名必填、score 0–10、weight 0.2–3、evidence ≤160；`quotes` 省略时按同维度继承旧引文）与 `povStyles`（name/type/description 必填；`examples` 省略时按同名同类型继承旧例句）。其余既有字段与行为不变。
+
+### 17.7 错误码（阶段 2 新增）
+
+| 错误码 | HTTP | 触发 |
+|---|---|---|
+| `ANALYSIS_NOTHING_TO_DO` | 409 | 逐章模式 `POST /analyze`（非 reset）时所有章节均已完成 |
+| `NO_CHAPTER_ANALYSES` | 400 | `POST /summarize` 时没有任何 `done` 章节 |
+| `CHAPTER_NOT_FOUND` | 404 | 单章/批量分析指定的 index 越界（既有错误码，新接口复用） |
+
+### 17.8 用量与耗时
+
+- 每次任务运行（逐章全量 / 单章批量 / 立即总评 / 整本）都会在任务 `result.usage` 与 `meta.analysis.lastRun.usage` 记录：`{calls, promptTokens, completionTokens, retries, embeddingCalls, embeddingTokens}`，以及 `durationMs`；`retries` 为分析级重试次数（不含 LLMAdapter 内部瞬时重试）。`embeddingCalls` 为 Embedding 批次数；`embeddingTokens` 来自 Embedding 响应 usage（可能为 0）。
+- 书页头部显示「上次运行：… · N 次调用 · 输入 X / 输出 Y tokens · 用时 Z 秒」。

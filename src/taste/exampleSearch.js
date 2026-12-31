@@ -45,10 +45,11 @@ export class ExampleSearch {
    * @param {'auto'|'local'|'vector'} [p.mode] 默认取设置 retrieval.mode
    * @param {number} [p.limit=10] 1~50
    * @param {string} [p.bookId] 限定某本书
+   * @param {string} [p.sceneType] 按场景过滤（S3：开篇/对话/心理/…；旧例句无 sceneType 视为「其他」）
    * @param {boolean} [p.includeSample=false] 是否包含示例数据
    * @returns {Promise<{query:string, requestedMode:string, mode:string, total:number, items:Array<object>, warning?:object, embeddingModel?:string}>}
    */
-  async search({ q, type, kind, mode, limit = 10, bookId, includeSample = false } = {}) {
+  async search({ q, type, kind, mode, limit = 10, bookId, includeSample = false, sceneType } = {}) {
     const query = String(q ?? '').trim();
     if (!query) throw new AppError(ErrorCodes.VALIDATION_ERROR, '查询参数 q 不能为空', { status: 400, details: { field: 'q' } });
     if (query.length > 500) throw new AppError(ErrorCodes.VALIDATION_ERROR, '查询参数 q 不能超过 500 字', { status: 400, details: { field: 'q' } });
@@ -66,6 +67,7 @@ export class ExampleSearch {
       if (bookId && e.bookId !== bookId) return false;
       if (type && e.type !== type) return false;
       if (kind && e.kind !== kind) return false;
+      if (sceneType && (e.sceneType || '其他') !== sceneType) return false;
       return true;
     });
 

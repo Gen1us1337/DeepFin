@@ -72,3 +72,14 @@ const up = await startMockUpstream(handler);
 - `createCreativeMockHandler` state 新增：`sceneCalls`（画面情节描述调用次数）、`lastScenePrompts`（`{sys,user}` 列表）、`lastImagePrompts`（`{prompt,negative,model,size}` 列表；在 `/v1/images/generations` 分支记录）。
 - 新增场景描述 mock 分支（在 OK 探活之后、04 大纲之前）：`sys.includes('你是一位小说插画分镜策划')` → `sceneCalls++`；根据 user 中 `【用户当前的画面描述（最高优先）】`（自由创作）或 `姓名/定位：` + `【用户补充想法…】`（人物模式）拼出 100~160 字中文画面描述（保留用户想法/描述核心、含人物名或动作/服饰/环境/光线/构图），以纯文本 `chatBody(text)` 返回（不是 JSON）。
 - 既有分支/计数（outlineCalls/chapterCalls/editCalls/editOps/consistencyCalls/characterExtractCalls/bibleUpdateCalls/chatReplyCalls/imageCalls/imageSizes/imageRejectSizes/imageFail）不变；`tests/projects-api.test.mjs` 中对 mock 生图字节数的断言改为 `> PNG_1X1.length`。
+
+---
+
+## v0.2.0 阶段 2 增补（mock 上游：逐章 / 逐章总评 / style.fit）
+- 'createTasteMockHandler' 初始 state 新增 'chapterCalls, chapterReduceCalls, styleFitCalls, chapterInflight, chapterMaxInflight'（保留外部预设的 chapterDelayMs / chapterFailCounts / chapterInvalidCounts 等）；Embedding mock 响应加 'usage.prompt_tokens = inputs.length*8'。
+- 新分支（位于 OK 握手之后）：
+  - '文风审校'（style.fit）：可选 'state.styleFitFail'（500）；'lastStyleFitPrompts' 记录；返回 '{score: state.styleFitScore ?? 76, subScores:[{dimension:'句法节奏',score:78,comment},{dimension:'对话风格',score:74,comment}], reasons:[2 条]}'。
+  - '你是一位严谨的小说逐章分析师'：'chapterCalls++'、并发计数（'chapterInflight/chapterMaxInflight'）、'chapterDelayMs' 延迟；解析 user 的 '=== 章节 index=N | label ===' 块；'chapterFailCounts[index]' 递减并返回 500；'chapterInvalidCounts[index]' 递减时该章首条引文换成无效文本（触发降级/重试）；每章返回 '{index,title:'<label>',summary,sceneType:/引号/→对话否则氛围,plotPoints 3 条,characters:[林晚,周叙白],plotTypes:[克制留白],style 2 条,structure 1 条,cautions 1 条,quotes 3 条(文笔/情节/场景 tag),anchor}'；'lastChapterPrompts' 记录。
+  - '逐章分析记录' + '小说口味分析师'：'chapterReduceCalls++'、'lastChapterReducePrompts'；'chapterReduceFailCount' 可返回 500；解析 user 中 JSON 数组；从所有记录 quotes/anchor 收集有效原句（source 归到对应章），返回完整档案（overall/style×2/structure/content/avoids/plot_type_profiles + 'style_scores' 10 维（第 3 维 weight 1.5、evidence、quotes）+ 'pov_styles' 林晚(character) 与 第三人称限知(pov)，examples 过滤为有中文且非「未找到可用引文」）。
+- 'createCreativeMockHandler' 未识别提示词仍回退内部 taste mock（其 state 在 'state.tasteState'），所以创作 E2E 的逐章/style.fit 计数需读 'state.tasteState'。
+- 旧整本 mock（01 分块/02 汇总/03 全局）与创作 mock（04–09、圣经、画图、场景描述等）输出未改。

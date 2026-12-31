@@ -441,7 +441,7 @@ test('EPUB 原书插图导入：正文保留插图标记、assets 落盘与受�
     assert.ok(raw.buffer.length > PNG_1X1.length);
 
     // 口味分析（mock）只用纯文字：成功且 map 提示词不含插图标记/图注
-    const analysisTask = await api(`/api/v1/books/${book.id}/analyze`, { method: 'POST', body: {} });
+    const analysisTask = await api(`/api/v1/books/${book.id}/analyze`, { method: 'POST', body: { mode: 'whole' } });
     assert.ok([200, 202].includes(analysisTask.status), JSON.stringify(analysisTask.body));
     const taskId = analysisTask.body.data.taskId || analysisTask.body.data.task?.id;
     const done = await waitForTask(api, taskId);

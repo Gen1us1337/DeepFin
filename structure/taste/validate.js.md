@@ -56,3 +56,15 @@ v('编造的引文');                     // { ok:false, reason:'too_short' }
 - 无有效引文的条目一律丢弃（包括 `avoids`；草案允许“未见此类写法”的无引文说明，但按当前决策为保证证据可验证统一要求引文——后续里程碑可评估放宽）。
 - `overall` 超 60 字是截断而非报错；`frequency` 超界夹取；被丢弃的引文不进入档案（只计数量，droppedQuotes 仅供调试/测试，不持久化）。
 - 清洗不改写模型给出的结论文本语义（只 trim/截断长度）；条目过多时直接丢弃超出部分并计入 entriesDropped（触发降级）。
+
+---
+
+## v0.2.0 阶段 2 增补（逐章结果清洗 / S2 打分 / S6 口吻 / 逐章引文校验）
+- 新增导入：'normalizeSceneType, SCENE_TYPES'（sceneTypes.js）、'STYLE_DIMENSIONS'（prompts.js）。
+- 'makeChapterValidator(chapterText) -> (text) => {ok:true}|{ok:false, reason}'：去空白后必须是**该章**正文子串（4–1200 字）。
+- 'sanitizeChapterAnalysisResult(raw, {validator, chapterIndex, chapterTitle}) -> {result, stats:{quotesTotal,quotesKept,quotesDropped}, degraded, droppedQuotes}'：非对象抛 'MODEL_BAD_RESPONSE'；'result = {summary, sceneType(normalizeSceneType), plotPoints≤8, characters≤12, plotTypes≤6, style≤6[{aspect,observation}], structure≤5, cautions≤5, quotes≤5[{text, source:'第 N 章', tag}], anchor|null}'；引文/锚点逐条逐字校验并计数；'tag' 合法角色 tag（情节/人物/文笔/结构/雷点）或场景枚举，否则归一；'degraded = quotesDropped>0'。
+- 'cleanStyleScores(raw, validator, {max:12}) -> {list, stats}'：每项 '{dimension(≤40), score 0–10(1 位小数), weight 0.2–3(默认1), evidence(≤160), quotes≤2}'；score 非有限/无 dimension 丢弃；evidence 与有效 quotes 都为空丢弃；同名维度只保留第一条；已知维度按 'STYLE_DIMENSIONS' 顺序排前。
+- 'cleanPovStyles(raw, validator, {max:8}) -> {list, stats}'：每项 '{name(≤40), type:'pov'|'character', description(≤200), examples≤2(逐字校验)}'；name/description/≥1 有效例句 缺一丢弃；同 name+type 去重。
+- 'sanitizeBookProfile'：新增 'styleScores = cleanStyleScores(raw.style_scores, …)'、'povStyles = cleanPovStyles(raw.pov_styles, …)'，其引文/条目统计合并进 'stats'（使降级判定包含 S2/S6 丢弃）；返回 profile 增加 'styleScores'、'povStyles'（旧输出缺失 → '[]'）。
+- 辅助 'addStats(target, src)'；'normalizeQuoteTag' 内部函数。
+- 测试：'tests/chapter-analysis-v2.test.mjs'、'tests/style-enhance.test.mjs'、旧 'pipeline.test.mjs' validate 用例保持通过。

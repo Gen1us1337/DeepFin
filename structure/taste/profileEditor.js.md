@@ -56,3 +56,12 @@ await saveManualBookProfile({ bookStore, bookId, patch: { overall: '新的一句
 - `plot_type_profiles` 不参与引文继承；`avoids` 同名类型沿用旧 `strength`（旧类型非法值同样回落规则）。
 - 无 archive/历史版本（重新分析或再次手动编辑直接覆盖）；`manualEditCount` 累计。
 - 测试：`tests/frontend-api.test.mjs`（字段校验、引文按标签继承、`[]` 清空、`personaReport` 手动覆盖、雷点 strength 回落、无变化不写盘、重建报告/meta 同步、重新分析覆盖手动修改）。
+
+---
+
+## v0.2.0 阶段 2 增补（编辑 S2 文风打分 / S6 视角口吻）
+- 'applyManualProfileEdit' 允许字段新增 'styleScores'、'povStyles'。
+- 'styleScores'：数组 ≤12；每项 '{dimension(必填 ≤60), score(数字 0–10，四舍五入 1 位), weight(0.2–3，缺省/空取旧值或 1), evidence(≤160，缺省取旧值), quotes}'；同名维度重复 → 400；'quotes' 省略时按同维度继承旧引文（'sanitizeQuotes(item.quotes, old?.quotes, …)'，最多 3 条）；变化记入 'changes {section:'styleScores'}'。
+- 'povStyles'：数组 ≤8；每项 '{name(必填 ≤40), type:'pov'|'character'(默认 character), description(必填 ≤400), examples}'；'examples' 省略时按「同名同类型」继承旧例句（最多 3 条，可为空数组）；重复 name+type → 400；变化记入 'changes {section:'povStyles'}'。
+- 其余字段/未知字段校验与旧行为一致；'saveManualBookProfile' 保存后重建 'report.md'（包含新报告区块），'meta.analysis.overall' 同步不变。
+- 测试：'tests/style-enhance.test.mjs' 经由浏览器 E2E 验证分值 9.5 保存与引文继承；'tests/frontend-api.test.mjs' 既有编辑用例保持通过（未提供新字段时不改动现有 styleScores/povStyles）。

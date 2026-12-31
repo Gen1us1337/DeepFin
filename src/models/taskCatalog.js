@@ -45,6 +45,7 @@ export const TASKS = Object.freeze([
   { id: 'taste.reduce', label: '口味分析·汇总/总评', capability: 'text', group: 'taste', description: '单书分析 02：把分块观察汇总成单本口味报告与总评。' },
   { id: 'taste.global', label: '我的口味·全局画像/重新归纳', capability: 'text', group: 'taste', description: '03：由已分析书籍归纳全局口味画像。' },
   { id: 'keywords.suggest', label: 'AI 关键词建议（预留）', capability: 'text', group: 'taste', description: '后续阶段：关键词检索与分章相关度使用，当前仅预留任务分配。' },
+  { id: 'style.fit', label: '文风贴合度评估（S5）', capability: 'text', group: 'taste', description: 'S5：逐章生成/改写后自动评估或手动重评，对比本书文风目标给出 0–100 分与理由（默认关闭）。' },
   { id: 'outline', label: '故事设定与分章大纲', capability: 'text', group: 'writing', description: '04：生成故事核心、人物、世界、主线、伏笔与分章大纲。' },
   { id: 'chapter.write', label: '逐章正文生成', capability: 'text', group: 'writing', description: '05：按大纲与上下文生成整章正文（含全自动连写）。' },
   { id: 'chapter.revise', label: '续写 / 重写 / 扩写 / 润色 / 对话改写', capability: 'text', group: 'writing', description: '08：编辑已有章节正文。' },

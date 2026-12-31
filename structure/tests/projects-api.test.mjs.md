@@ -38,3 +38,7 @@ npm.cmd test
 ### 增补（v0.2.0）
 - 更新检查 User-Agent 正则更新为 `/^DeepFin\/0\.2\.0/`；其余生图/自检/圣经等断言保持不变（旧 imageModel 字段兼容通过迁移通道继续有效；新通道/任务测试见 tests/model-channels.test.mjs）。
 
+---
+
+## v0.2.0 阶段 2 增补
+- 两处 '/books/:id/analyze' 调用加 'mode:'whole''（保留人设口吻开关等旧断言）；其余不变并通过。

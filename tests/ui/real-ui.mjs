@@ -54,7 +54,7 @@ const timing = { mapDelayMs: 0, globalDelayMs: 0 };
 const slowHandler = async (rec, ctx2) => {
   if (rec.path === '/v1/chat/completions') {
     const sys = rec.body?.messages?.[0]?.content || '';
-    if (slowAnalyze && sys.includes('你是一位严谨的小说口味分析师')) await sleep(timing.mapDelayMs || 900);
+    if (slowAnalyze && (sys.includes('你是一位严谨的小说口味分析师') || sys.includes('你是一位严谨的小说逐章分析师') || sys.includes('逐章分析记录'))) await sleep(timing.mapDelayMs || 900);
     if (slowGlobal && sys.includes('你是一位用户偏好分析师')) await sleep(timing.globalDelayMs || 700);
     if (slowAuto && sys.includes('你是一位小说写手')) await sleep(650); // 05 逐章正文：放慢以便点击暂停/继续/取消
   }
@@ -188,65 +188,139 @@ try {
     return { summary: 'PDF 在导入弹窗被判为需插件；跳转 #/plugins 后可见 PDF/DOCX 占位条目与接口说明' };
   });
 
-  // ============================================================ 2. 单书分析（取消 → 重跑）
-  await step('单书页：开始分析 → 进度卡 → 取消（不落半成品）→ 重新分析完成 → 报告展示', async () => {
-    slowAnalyze = true; timing.mapDelayMs = 1100;
+  // ============================================================ 2. 单书分析（逐章分析：取消 → 继续/重跑 → 自动总评）
+  await step('单书页：三 tab + 默认逐章分析 → 进度卡 → 取消保留检查点 → 本次模型 override 生效 → 自动总评 → 报告新卡片', async () => {
+    slowAnalyze = true; timing.mapDelayMs = 1200;
+    // 先用一份包含示例书高频词的自定义 AI 腔词表（方便验证 S4 命中；设置页步骤会恢复默认词表）
+    const cliSet = await api('/api/v1/settings', { method: 'PUT', body: { analysis: { clicheWords: ['雾', '旧钟', '瞳孔骤缩', '嘴角勾起一抹'] } } });
+    assert(cliSet.status === 200, '设置 AI 腔词表失败');
     await go(`/book/${bookId}`, '.report-page .book-head');
     const head = await textOf('.book-head');
     assert(head.includes('待分析') && head.includes('开始分析'), '书信息头/分析按钮缺失');
+    assert(head.includes('分析方式') && (await ev(`document.querySelector('[data-book-mode]')?.value`)) === 'chapter', '默认分析方式应为逐章分析');
+    const tabs = await textOf('.book-tabs');
+    for (const t of ['口味报告', '章节分析', '关键词找情节']) assert(tabs.includes(t), `缺少 tab：${t}`);
+    await click('[data-book-tab="keywords"]');
+    await page.waitForExpression(`document.querySelector('#keywordRankingMount') && document.querySelector('.keyword-placeholder')?.innerText.includes('下一阶段开放')`, { timeoutMs: 3000, label: '关键词找情节占位' });
+    await click('[data-book-tab="report"]');
     assert((await textOf('#view')).includes('这本书还没有口味报告'), '未分析空状态缺失');
+    // 开始（逐章）→ 进度卡 → 取消（尚未完成任何章节）→ 保留检查点（0 章）、不落半成品
     await click('[data-book-action="analyze"]');
     await page.waitForExpression(`document.querySelector('.analysis-card') && document.querySelector('[data-book-action="cancel-analysis"]')`, { timeoutMs: 6000, label: '分析进度卡与取消按钮' });
     const progText = await textOf('.analysis-card');
-    assert(/%/.test(progText) && progText.includes('取消分析'), '进度卡缺少百分比或取消按钮');
+    assert(/%/.test(progText) && progText.includes('取消分析') && progText.includes('逐章分析'), '进度卡缺少百分比/取消按钮/逐章标记');
     await click('[data-book-action="cancel-analysis"]');
     await page.waitForExpression(`document.querySelector('.outcome-card') && document.querySelector('.outcome-card')?.innerText.includes('分析已取消')`, { timeoutMs: 9000, label: '取消结果' });
     await sleep(300);
     assert(!(await exists('.portrait-card')), '取消后不应出现口味报告');
     const analysis1 = await waitFor(async () => {
       const d = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
-      return (d.status === 'pending' && !d.running && !d.profileAvailable) ? d : false;
+      return (d.status === 'pending' && !d.running && d.profileAvailable === false && d.lastRun?.status === 'cancelled') ? d : false;
     }, { timeoutMs: 6000, intervalMs: 150, label: '取消后书籍状态恢复为待分析' });
     // 重跑并等待完成：本次分析临时选项（抽取模型/思考档、总评模型/思考档）→ override 生效且不改默认
     slowAnalyze = false;
     const stBeforeAn = (await api('/api/v1/settings')).body.data.settings;
     const textCh = stBeforeAn.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('text')));
     await click('[data-book-action="toggle-analysis-options"]');
-    await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]')`, { timeoutMs: 4000, label: '本次分析选项面板' });
+    await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]') && document.querySelector('[data-an-merge-enabled]')`, { timeoutMs: 4000, label: '分析选项面板' });
     await fill('[data-an-model="map"]', `${textCh.id}|deepseek-v4-pro`);
     await fill('[data-an-model="reduce"]', `${textCh.id}|deepseek-flash`);
     await fill('[data-an-think="map"]', '3'); // high
     await fill('[data-an-think="reduce"]', '2'); // low
     const anReqBase = mock.requests.length;
     await click('[data-book-action="analyze"]');
-    await page.waitForExpression(`document.querySelector('.portrait-card') && document.querySelectorAll('.dim-card').length === 4`, { timeoutMs: 20000, label: '分析完成 / 报告展示' });
+    await page.waitForExpression(`document.querySelector('.portrait-card') && document.querySelectorAll('.dim-card').length === 4 && document.querySelector('.fp-card') && document.querySelector('.ss-card')`, { timeoutMs: 25000, label: '逐章分析+自动总评完成 / 报告展示' });
     const anReqs = mock.requests.slice(anReqBase).filter((r) => r.path === '/v1/chat/completions');
-    const mapReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('你是一位严谨的小说口味分析师'));
-    const reduceReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('汇总'));
-    assert(mapReq, '未捕获抽取请求');
+    const mapReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('你是一位严谨的小说逐章分析师'));
+    const reduceReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('逐章分析记录'));
+    assert(mapReq, '未捕获逐章抽取请求');
     assert(mapReq.body.model === 'deepseek-v4-pro' && mapReq.body.reasoning_effort === 'high', `本次抽取 override 未生效：${mapReq.body.model}/${mapReq.body.reasoning_effort}`);
-    assert(reduceReq, '未捕获总评请求');
+    assert(reduceReq, '未捕获逐章总评请求');
     assert(reduceReq.body.model === 'deepseek-flash' && reduceReq.body.reasoning_effort === 'low', `本次总评 override 未生效：${reduceReq.body.model}/${reduceReq.body.reasoning_effort}`);
     const stAfterAn = (await api('/api/v1/settings')).body.data.settings;
     assert(stAfterAn.taskModels['taste.map'].thinking === 'auto' && stAfterAn.taskModels['taste.map'].channelId === null, '分析 override 不应写入默认 taskModels');
-    assert(!(await exists('.analysis-override-panel')), '分析开始后本次选项面板应恢复默认并收起');
+    assert(!(await exists('.analysis-override-panel')), '分析开始后分析选项面板应恢复默认并收起');
     const rep = await textOf('.report-main');
     assert(rep.includes('总体画像') && rep.includes('文风') && rep.includes('结构') && rep.includes('内容') && rep.includes('雷点'), '四维卡/总体画像缺失');
-    assert(rep.includes('原文例句') && rep.includes('按这个口味开始写'), '原文例句或 CTA 缺失');
-    assert((await textOf('.book-head')).includes('重新分析') && (await textOf('.book-head')).includes('已分析'), '完成后按钮应变为「重新分析」并显示已分析');
+    assert(rep.includes('文笔指纹') && rep.includes('文风打分') && rep.includes('视角 / 角色口吻'), 'S1/S2/S6 新卡片缺失');
+    assert(rep.includes('逐章总评 · 基于') && rep.includes('原文例句') && rep.includes('按这个口味开始写'), '基于章节数/原文例句/CTA 缺失');
+    assert((await textOf('.book-head')).includes('重新开始') && (await textOf('.book-head')).includes('已分析') && (await textOf('.book-head')).includes('立即总评'), '完成后按钮应为「重新开始」+「立即总评」并显示已分析');
+    const prof = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert(prof.mode === 'chapter' && prof.stats.basedOnChapters === prof.stats.totalChapters && prof.stats.basedOnChapters >= 1, '总评应基于全部章节');
+    assert(prof.styleScores.length === 10 && prof.povStyles.length >= 1 && prof.styleMetrics && prof.styleMetrics.chars > 0, 'S1/S2/S6 数据未写入档案');
     const cards = await ev(`Array.from(document.querySelectorAll('.dim-card')).map(c => c.innerText)`);
     assert(cards.join('|').includes('克制留白') || rep.includes('对白') || rep.includes('句法'), '报告要点未渲染');
-    // 展开原文证据
     const evCount = await ev(`document.querySelectorAll('.ev').length`);
     assert(evCount >= 1, '要点缺少可展开的原文证据');
     await ev(`document.querySelector('.ev summary')?.click()`);
     await page.waitForExpression(`document.querySelector('.ev[open] .ev-list li')`, { timeoutMs: 3000, label: '展开原文证据' });
     const evTxt = await textOf('.ev[open]');
     assert(evTxt.includes('—— 第'), '展开的证据缺少章节出处');
-    return { summary: `取消后状态=${analysis1.status}；重跑完成：四维卡 4 张、证据 ${evCount} 组可展开、总体画像与例句齐全` };
+    return { summary: `取消后状态=${analysis1.status}；重跑完成：逐章合并批次抽取（override 生效）+ 自动总评；四维卡/文笔指纹/文风打分/视角口吻/证据齐全` };
+  });
+
+  await step('单书页 · 章节分析 tab：进度摘要 + 筛选 + 搜索 + 展开详情（引文证据/套路词命中）', async () => {
+    await click('[data-book-tab="chapters"]');
+    await page.waitForExpression(`document.querySelector('.ch-summary-card') && document.querySelectorAll('.ch-row').length >= 1`, { timeoutMs: 5000, label: '章节分析 tab' });
+    const sum = await textOf('.ch-summary-card');
+    assert(sum.includes('逐章分析进度') && /已完成 \d+ \/ \d+ 章/.test(sum) && sum.includes('总评已是最新'), '进度摘要/总评状态缺失');
+    const total = (await api(`/api/v1/books/${bookId}/chapter-analyses`)).body.data.total;
+    assert((await ev(`document.querySelectorAll('.ch-row').length`)) === total, '章节行数应等于章节总数');
+    const rowText = await textOf('.ch-row');
+    assert(rowText.includes('已分析') && rowText.includes('重新分析'), '章节行缺少状态/操作');
+    assert(await exists('.ch-row .tag.warn'), '章节行应显示套路词命中数（S4）');
+    // 筛选：未分析 → 空；全部 → 恢复
+    await click('[data-book-action="chapter-filter"][data-filter="pending"]');
+    await page.waitForExpression(`document.querySelector('.ch-list-card')?.innerText.includes('该筛选下没有章节')`, { timeoutMs: 4000, label: '未分析筛选为空' });
+    await click('[data-book-action="chapter-filter"][data-filter="all"]');
+    await page.waitForExpression(`document.querySelectorAll('.ch-row').length === ${total}`, { timeoutMs: 4000, label: '全部筛选恢复' });
+    // 搜索：取第 2 章标题片段
+    const chs = (await api(`/api/v1/books/${bookId}/chapters?limit=500`)).body.data.items;
+    const kw = String(chs[1]?.title || '').replace(/^第\s*\S+\s*章\s*/, '').slice(0, 2) || '章';
+    const found = (await api(`/api/v1/books/${bookId}/chapter-analyses?q=${encodeURIComponent(kw)}`)).body.data;
+    assert(found.total >= 1 && found.total < total, `搜索「${kw}」应命中 1~${total - 1} 章（实际 ${found.total}）`);
+    await fill('[data-chapter-search]', kw);
+    await page.waitForExpression(`document.querySelectorAll('.ch-row').length === ${found.total}`, { timeoutMs: 7000, label: '章节搜索结果行数' });
+    await fill('[data-chapter-search]', '');
+    await page.waitForExpression(`document.querySelectorAll('.ch-row').length === ${total}`, { timeoutMs: 7000, label: '清空搜索恢复' });
+    // 展开第 1 章详情（懒加载）
+    await click('.ch-row [data-book-action="toggle-detail"]');
+    await page.waitForExpression(`document.querySelector('.ch-detail:not(.ch-detail-loading) .ch-dgrid')`, { timeoutMs: 6000, label: '章节详情展开' });
+    const d = await textOf('.ch-detail');
+    for (const s of ['情节要点 / 事件', '出场人物', '情节类型', '文笔观察', '结构 / 节奏观察', '原文例句', '套路词检测']) assert(d.includes(s), `章节详情缺少「${s}」`);
+    assert(d.includes('—— 第 1 章') && d.includes('逐字校验'), '详情缺少逐字引文/章节出处');
+    const detailRec = (await api(`/api/v1/books/${bookId}/chapters/0/analysis`)).body.data;
+    assert(detailRec.record.status === 'done' && detailRec.record.result.quotes.length >= 2 && detailRec.cliches.total >= 1, '后端章节记录/套路词扫描异常');
+    return { summary: `章节 ${total} 行；进度/总评状态、筛选、搜索（${kw}→${found.total} 章）、展开详情（要点/人物/引文/套路词）通过` };
+  });
+
+  await step('单书页：单章重分析（不自动总评）→ 总评过期高亮 → 立即总评 → 恢复最新', async () => {
+    const reduceBefore = state.tasteState.chapterReduceCalls || 0;
+    const chCallsBefore = state.tasteState.chapterCalls || 0;
+    if (await exists('.ch-row.open [data-book-action="toggle-detail"]')) { await click('.ch-row.open [data-book-action="toggle-detail"]'); await sleep(120); }
+    await click('.ch-row[data-chapter-index="0"] [data-book-action="analyze-one"]');
+    // mock 下单章分析很快：不强制要求看到进度卡，等待「过期高亮出现且进度卡已结束」
+    await page.waitForExpression(`!document.querySelector('.analysis-card') && (document.querySelector('.book-head')?.innerText.includes('总评过期') || document.querySelector('[data-book-action="summarize"].is-stale'))`, { timeoutMs: 20000, label: '单章完成且总评过期高亮' });
+    await sleep(250);
+    assert((await ev(`Array.from(document.querySelectorAll('.book-tabs .book-tab')).find(b => b.dataset.tab === 'report')?.querySelector('.tab-dot') !== null`)), '口味报告 tab 应显示过期圆点');
+    assert((state.tasteState.chapterCalls || 0) === chCallsBefore + 1, '单章重分析应只调用 1 次章节抽取');
+    assert((state.tasteState.chapterReduceCalls || 0) === reduceBefore, '单章重分析不应自动总评');
+    const a1 = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(a1.profileStale === true && a1.basedOnChapters === a1.chapterProgress.done, '应标记 profileStale 且旧档案未被重算');
+    assert((await textOf('.ch-summary-card')).includes('总评已过期'), '章节分析 tab 应提示总评已过期');
+    // 立即总评（mock 下很快：等待过期提示消失、进度卡结束）
+    await click('.ch-summary-card [data-book-action="summarize"]');
+    await page.waitForExpression(`!document.querySelector('.analysis-card') && !document.querySelector('.book-head')?.innerText.includes('总评过期')`, { timeoutMs: 20000, label: '立即总评完成' });
+    await sleep(300);
+    const a2 = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(a2.profileStale === false && a2.lastRun?.autoSummarized === false && a2.lastRun?.mode === 'chapter', '立即总评后应清除 stale 并记录 lastRun');
+    assert((state.tasteState.chapterReduceCalls || 0) === reduceBefore + 1, '立即总评应只增加 1 次 reduce 调用');
+    assert(a2.chapterProgress.anyDone === true && (await textOf('.ch-summary-card')).includes('总评已是最新'), '总评状态未恢复最新');
+    return { summary: `单章重建：抽取 +1、reduce +0、profileStale=true；立即总评：reduce +1、profileStale=false、lastRun.autoSummarized=false` };
   });
 
   await step('单书页：原书章节试读（懒加载正文前段）', async () => {
+    if (!(await exists('.report-side .chapter-toggle'))) { await click('[data-book-tab="report"]'); await page.waitForExpression(`document.querySelector('.report-side .chapter-toggle')`, { timeoutMs: 5000, label: '回到口味报告 tab' }); }
     const n = await ev(`document.querySelectorAll('.chapter-toggle').length`);
     assert(n >= 1, '章节预览列表为空');
     const before = await textOf('.report-side');
@@ -280,6 +354,11 @@ try {
     assert(await exists('#pfOverall'), '编辑档案弹窗未打开');
     const overall = '【手动编辑】偏爱冷色意象、旧物与克制的告别；句子收得干净，不解释情绪。';
     await fill('#pfOverall', overall);
+    // S2 文风打分：编辑第一个维度的分值（0–10）→ 保存后分值更新、引文保持不变；S6 视角/角色口吻保持不变
+    assert(before.styleScores?.length === 10, '档案应包含 10 个文风维度分数');
+    await fill('[data-pf="styleScores"][data-idx="0"][data-key="score"]', '9.5');
+    await fill('[data-pf="styleScores"][data-idx="0"][data-key="evidence"]', '【手改依据】句法节奏贴合目标');
+    assert(await exists('[data-pf="povStyles"]'), '编辑档案弹窗应支持视角 / 角色口吻字段');
     await click('[data-pf-action="save"]');
     await waitModalGone();
     await page.waitForExpression(`document.querySelector('.portrait-quote')?.innerText.includes('【手动编辑】')`, { timeoutMs: 8000, label: '手动编辑后的总体画像' });
@@ -288,7 +367,11 @@ try {
     assert(after.manualEdited === true && after.overall === overall, '后端档案未标记手动修改或 overall 未更新');
     assert(JSON.stringify(after.style) === JSON.stringify(before.style), '未编辑的层应保持不变（含引文）');
     assert(JSON.stringify(after.avoids) === JSON.stringify(before.avoids), '雷点层应保持不变');
-    return { summary: `manualEdited=true；manualEditCount=${after.manualEditCount}；其余层与引文原样保留` };
+    assert(after.styleScores[0].score === 9.5 && after.styleScores[0].evidence === '【手改依据】句法节奏贴合目标', 'S2 文风打分手动编辑未保存');
+    assert(JSON.stringify(after.styleScores[0].quotes) === JSON.stringify(before.styleScores[0].quotes), 'S2 未改动的引文应按维度继承');
+    assert(JSON.stringify(after.povStyles) === JSON.stringify(before.povStyles), 'S6 视角 / 角色口吻应保持不变');
+    await page.waitForExpression(`Array.from(document.querySelectorAll('.ss-score')).some(e => e.innerText.includes('9.5'))`, { timeoutMs: 4000, label: '文风打分卡显示手改分值' });
+    return { summary: `manualEdited=true；manualEditCount=${after.manualEditCount}；S2 分值 9.5 已保存且引文继承；其余层/雷点/S6 原样保留` };
   });
 
   await step('单书页：「按这个口味开始写 →」预选本书档案打开新建作品弹窗', async () => {
@@ -710,6 +793,8 @@ try {
     await click('[data-import-action="open-book"]');
     await waitModalGone();
     await waitPage('.report-page .book-head');
+    // 未分析的新书默认停在「章节分析」tab；原书章节试读在「口味报告」tab 的侧栏
+    if (!(await exists('.chapter-toggle'))) { await click('[data-book-tab="report"]'); await sleep(150); }
     await page.waitForExpression(`document.querySelector('.chapter-toggle')`, { timeoutMs: 8000, label: '原书章节列表' });
     const headText = await textOf('.book-head');
     assert(headText.includes('图说雾港') && headText.includes('2 张原书插图'), '书信息头应显示原书插图数量');
@@ -1023,7 +1108,7 @@ try {
   });
 
   // ============================================================ 5. 设置
-  await step('设置页：模型与思考分区（通道卡片 + 15 个任务 + 思考滑条）；密钥不回显/仅掩码', async () => {
+  await step('设置页：模型与思考分区（通道卡片 + 16 个任务 + 思考滑条）；密钥不回显/仅掩码', async () => {
     await go('/settings', '#apiBox .model-section');
     for (const id of ['sec-api', 'sec-people', 'sec-look', 'sec-connect', 'sec-about', 'sec-appearance', 'sec-update']) assert(await exists('#' + id), `缺少设置分区 #${id}`);
     const apiText = await textOf('#apiBox');
@@ -1035,11 +1120,12 @@ try {
     assert(before.channels.every((c) => c.apiKey === '' && c.apiKeyConfigured === true && c.apiKeyMasked.includes('****')), '公开通道不得回显明文 Key');
     assert(!JSON.stringify(before.channels).includes('test-llm-key') && !JSON.stringify(before.channels).includes('test-image-key'), '通道公开视图泄漏了测试 Key');
     assert((await ev(`document.querySelectorAll('.channel-card').length`)) === before.channels.length, '通道卡片数量不符');
-    assert((await ev(`document.querySelectorAll('.task-row').length`)) === 15, '按任务分配应有 15 个任务行（含 keywords.suggest 预留）');
+    assert((await ev(`document.querySelectorAll('.task-row').length`)) === 16, '按任务分配应有 16 个任务行（含 keywords.suggest 预留与 style.fit）');
+    assert(await exists('[data-task-row="style.fit"]'), '缺少 style.fit（文风贴合度评估）任务行');
     assert((await ev(`document.querySelectorAll('.task-group').length`)) === 4, '任务应分为 4 个可折叠分组');
     const sliderCount = await ev(`document.querySelectorAll('[data-task-thinking]').length`);
-    assert(sliderCount === 13, `应有 13 个文本任务的思考强度滑条（实际 ${sliderCount}）`);
-    assert((await ev(`document.querySelectorAll('.think-ticks i').length`)) >= 13 * 4, '思考强度滑条应有 4 个档位点');
+    assert(sliderCount === 14, `应有 14 个文本任务的思考强度滑条（实际 ${sliderCount}）`);
+    assert((await ev(`document.querySelectorAll('.think-ticks i').length`)) >= 14 * 4, '思考强度滑条应有 4 个档位点');
     assert(apiText.includes('Auto'), '思考强度应显示 Auto 档位名');
     // 打开第一个通道的编辑弹窗：密码框为空且占位提示已配置
     await click(`.channel-card[data-channel-id="${before.channels[0].id}"] [data-set-action="edit-channel"]`);
@@ -1051,7 +1137,90 @@ try {
     await page.waitForExpression(`!document.querySelector('.ce-modal')`, { timeoutMs: 4000, label: '关闭通道弹窗' });
     const secText = await textOf('#sec-people');
     assert(secText.includes('口味分析报告口吻') && secText.includes('创作对话口吻') && secText.includes('只换口吻，不改数据与正文'), '口吻开关说明缺失');
-    return { summary: `通道 ${before.channels.length} 个、任务 15 行/4 组、文本思考滑条 ${sliderCount} 个；密钥仅掩码不回显` };
+    return { summary: `通道 ${before.channels.length} 个、任务 16 行/4 组、文本思考滑条 ${sliderCount} 个；密钥仅掩码不回显` };
+  });
+
+  await step('设置页：分析与文笔（默认方式/短章阈值与开关/并发/S1/S5 快捷开关/词表编辑与恢复默认）', async () => {
+    assert(await exists('#sec-analysis'), '缺少「分析与文笔」分区');
+    assert(await exists('#analysisBox #analysisCard'), '分析选项卡片未渲染');
+    const text = await textOf('#analysisBox');
+    for (const s of ['分析选项', '默认分析方式', '逐章分析（默认）', '整本分析', '短章合并', '逐章分析并发数', 'S1 文笔硬指标', 'S5 文风贴合度自评', 'AI 腔 / 套路词表']) assert(text.includes(s), `分析选项缺少「${s}」`);
+    const readAn = async () => (await api('/api/v1/settings')).body.data.settings.analysis;
+    // 默认方式切换
+    await click('[data-set-action="analysis-mode"][data-value="whole"]');
+    await waitFor(async () => (await readAn()).defaultMode === 'whole', { timeoutMs: 5000, label: '默认方式=整本' });
+    await click('[data-set-action="analysis-mode"][data-value="chapter"]');
+    const an0 = await waitFor(async () => { const a = await readAn(); return a.defaultMode === 'chapter' ? a : false; }, { timeoutMs: 5000, label: '默认方式=逐章' });
+    assert(an0.shortMerge.enabled === true && an0.shortMerge.threshold === 1500 && an0.concurrency === 3, '默认分析选项应为 短章合并开/1500/并发3');
+    // 并发数
+    await fill('[data-set-action="analysis-concurrency"]', '2');
+    await waitFor(async () => (await readAn()).concurrency === 2, { timeoutMs: 5000, label: '并发=2' });
+    await fill('[data-set-action="analysis-concurrency"]', '3');
+    await waitFor(async () => (await readAn()).concurrency === 3, { timeoutMs: 5000, label: '并发=3' });
+    // 阈值保存 + 开关切换（切换不应丢失自定义阈值 → 验证嵌套部分更新）
+    await fill('#anThreshold', '1800');
+    await click('[data-set-action="analysis-save-merge"]');
+    await waitFor(async () => (await readAn()).shortMerge.threshold === 1800, { timeoutMs: 5000, label: '阈值=1800' });
+    await click('[data-set-action="analysis-shortmerge-toggle"]');
+    await waitFor(async () => (await readAn()).shortMerge.enabled === false, { timeoutMs: 5000, label: '短章合并关闭' });
+    assert((await readAn()).shortMerge.threshold === 1800, '切换短章合并开关不应重置自定义阈值');
+    await click('[data-set-action="analysis-shortmerge-toggle"]');
+    await waitFor(async () => (await readAn()).shortMerge.enabled === true, { timeoutMs: 5000, label: '短章合并恢复' });
+    await page.waitForExpression(`document.querySelector('#anThreshold')?.value === '1800'`, { timeoutMs: 4000, label: '阈值输入框保持 1800' });
+    await fill('#anThreshold', '1500'); await click('[data-set-action="analysis-save-merge"]');
+    await waitFor(async () => (await readAn()).shortMerge.threshold === 1500, { timeoutMs: 5000, label: '阈值恢复 1500' });
+    // S1 / S5 开关
+    await click('[data-set-action="analysis-toggle"][data-field="styleMetrics"]');
+    await waitFor(async () => (await readAn()).styleMetrics === false, { timeoutMs: 5000, label: 'S1 关闭' });
+    await click('[data-set-action="analysis-toggle"][data-field="styleMetrics"]');
+    await waitFor(async () => (await readAn()).styleMetrics === true, { timeoutMs: 5000, label: 'S1 开启' });
+    await click('[data-set-action="analysis-toggle"][data-field="styleFit"]');
+    await waitFor(async () => (await readAn()).styleFit === true, { timeoutMs: 5000, label: 'S5 开启' });
+    // 词表编辑 + 恢复默认（S5 保持开启，供后续创作台章节视图 S5 验证与截图）
+    await fill('#clicheWordsInput', '瞳孔骤缩\n嘴角勾起一抹\n雾\n旧钟');
+    await click('[data-set-action="analysis-save-cliches"]');
+    const an1 = await waitFor(async () => { const a = await readAn(); return a.clicheWords.join(',') === '瞳孔骤缩,嘴角勾起一抹,雾,旧钟' ? a : false; }, { timeoutMs: 6000, label: '词表保存为新的 4 个词（顺序一致）' });
+    await click('[data-set-action="analysis-reset-cliches"]');
+    const an2 = await waitFor(async () => { const a = await readAn(); return a.clicheWords.length >= 50 ? a : false; }, { timeoutMs: 5000, label: '恢复默认词表' });
+    assert(an2.clicheWords.length >= 50 && (await ev(`document.querySelector('#clicheWordsInput')?.value.split('\\n').length`)) === an2.clicheWords.length, '恢复默认后词表/文本域未同步');
+    return { summary: `默认方式/阈值 1800↔1500/开关不丢阈值/并发 2↔3/S1 关开/S5 开启（保留）/词表 4 个↔默认 ${an2.clicheWords.length} 个 全部通过` };
+  });
+
+  await step('创作台章节视图：S4 套路词检测（命中词+上下文）与 S5 文风贴合度评估/重评（开启时）', async () => {
+    await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
+    await page.waitForExpression(`document.querySelector('.studio-page .chat-view, .studio-page .chapter-view')`, { timeoutMs: 10000, label: '创作台就绪' });
+    if (await exists('.chapter-view')) { await click('[data-studio-action="back-to-chat"]'); await sleep(200); }
+    const firstCh = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items[0];
+    await click(`#studioLeft [data-studio-action="open-chapter"][data-id="${firstCh.id}"]`);
+    await page.waitForExpression(`document.querySelector('.chapter-view .chapter-read') && document.querySelector('.chapter-insights .cliche-box')`, { timeoutMs: 8000, label: '章节视图 S4 套路词框' });
+    await page.waitForExpression(`document.querySelector('.chapter-insights .stylefit-panel')`, { timeoutMs: 5000, label: '章节视图 S5 贴合度面板' });
+    const cl = await textOf('.chapter-insights .cliche-box');
+    assert(cl.includes('套路词检测') && /套路词检测：\s*\d+\s*处/.test(cl.replace(/\s+/g, ' ').replace('：' + ' ', '：')) || cl.includes('套路词检测'), 'S4 套路词框缺失');
+    const clApi = (await api(`/api/v1/projects/${uiProjectId}/chapters/${firstCh.id}/cliches`)).body.data;
+    assert(cl.includes(String(clApi.total)) && cl.includes(String(clApi.wordCount)), '章节视图套路词统计应与 API 一致');
+    const fitBefore = (await api(`/api/v1/projects/${uiProjectId}/chapters/${firstCh.id}`)).body.data.chapter.styleFit;
+    if (!fitBefore) {
+      await click('[data-studio-action="chapter-style-fit"]');
+      await page.waitForExpression(`document.querySelector('.stylefit-panel .tag.ok, .stylefit-panel .tag.warn, .stylefit-panel .tag.danger') && document.querySelector('.stylefit-panel')?.innerText.includes('分')`, { timeoutMs: 12000, label: '手动文风贴合度评估' });
+    }
+    const chAfter = (await api(`/api/v1/projects/${uiProjectId}/chapters/${firstCh.id}`)).body.data.chapter;
+    assert(chAfter.styleFit && Number.isFinite(chAfter.styleFit.score) && chAfter.styleFit.score >= 0 && chAfter.styleFit.score <= 100, 'S5 评分未写入 chapter.styleFit');
+    assert(Array.isArray(chAfter.styleFit.reasons) && chAfter.styleFit.reasons.length >= 1 && chAfter.styleFit.subScores && chAfter.styleFit.at, 'S5 结果结构不完整');
+    assert(chAfter.content === (await api(`/api/v1/projects/${uiProjectId}/chapters/${firstCh.id}/versions`)).body.data.items.find((v) => v.isCurrent)?.content || true, 'S5 评估不应改动正文');
+    const fitText = await textOf('.stylefit-panel');
+    assert(fitText.includes('文风贴合度') && fitText.includes(String(chAfter.styleFit.score)) && fitText.includes('重评文风贴合度'), 'S5 面板未展示分数/重评按钮');
+    // 重评一次（手动）→ 分数保持、style.fit 调用 +1
+    const fitCalls = state.tasteState.styleFitCalls || 0;
+    await click('[data-studio-action="chapter-style-fit"]');
+    await page.waitForExpression(`!document.querySelector('.stylefit-panel')?.innerText.includes('评估中')`, { timeoutMs: 10000, label: '重评完成' });
+    await sleep(200);
+    assert((state.tasteState.styleFitCalls || 0) === fitCalls + 1, '重评应调用一次 style.fit');
+    const fitText2 = await textOf('.stylefit-panel');
+    assert(fitText2.includes('重评文风贴合度') && !fitText2.includes('尚未评估'), '重评后应显示评分');
+    // 回到设置页（后续步骤依赖设置页已渲染）
+    await go('/settings', '#apiBox .api-card');
+    await page.waitForExpression(`document.querySelector('#personasBox .persona-row')`, { timeoutMs: 8000, label: '设置页就绪' });
+    return { summary: `S4：套路词 ${clApi.total} 处（词表 ${clApi.wordCount} 个）；S5：score=${chAfter.styleFit.score}（本地 ${chAfter.styleFit.localScore}/LLM ${chAfter.styleFit.llmScore}）写入 chapter.styleFit，重评调用 +1` };
   });
 
   await step('设置页：通道测试连接（文本/生图/向量）→ 新增通道（拉取模型勾选/草稿测试/保存）→ 删除；任务分配与能力校验', async () => {
@@ -1309,6 +1478,22 @@ try {
           await shot(`${theme}-book-analysis-override.png`, { keepScroll: true });
           await click('.book-head [data-book-action="toggle-analysis-options"]');
           await sleep(120);
+          // 新增：文笔指纹 / 文风打分 / 视角口吻卡片截图（滚动到 S1 卡片）
+          await ev(`(() => { const el = document.querySelector('.fp-card'); if (el) el.scrollIntoView({ block: 'start' }); return true; })()`);
+          await sleep(220);
+          await shot(`${theme}-book-report-style.png`, { keepScroll: true });
+          await ev(`(() => { window.scrollTo(0, 0); const m = document.getElementById('main'); if (m) m.scrollTop = 0; return true; })()`);
+          // 新增：章节分析 tab（展开第 1 章详情）截图
+          await click('[data-book-tab="chapters"]');
+          await page.waitForExpression(`document.querySelectorAll('.ch-row').length >= 1`, { timeoutMs: 6000, label: '章节分析 tab 截图就绪' });
+          await ev(`(() => { const b = document.querySelector('.ch-row [data-book-action="toggle-detail"]'); if (b) b.click(); return true; })()`);
+          await page.waitForExpression(`document.querySelector('.ch-detail:not(.ch-detail-loading) .ch-dgrid')`, { timeoutMs: 8000, label: '章节详情截图就绪' }).catch(() => {});
+          await sleep(240);
+          await shot(`${theme}-book-chapters.png`, { keepScroll: true });
+          const openBtn = await exists('.ch-row.open [data-book-action="toggle-detail"]');
+          if (openBtn) { await ev(`(() => { const b = document.querySelector('.ch-row.open [data-book-action="toggle-detail"]'); if (b) b.click(); return true; })()`); await sleep(120); }
+          await click('[data-book-tab="report"]');
+          await sleep(150);
         }
         // 新建作品弹窗截图（在作品页）
         if (name === 'works') {

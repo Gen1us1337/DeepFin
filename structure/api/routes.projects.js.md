@@ -63,3 +63,9 @@ registerProjectRoutes(router, services);
   - `POST /projects/:id/images/generate` / `POST /projects/:id/scene-description`：body 交 `artService`（其字段白名单已含 override）
 - 未知字段仍 400 VALIDATION_ERROR；所有既有响应结构不变。
 
+---
+
+## v0.2.0 阶段 2 增补（章节套路词 / 文风贴合度 / 生成响应 styleFit）
+- 新路由（章节区，'GET /chapters/:cid' 之后）：'GET /api/v1/projects/:id/chapters/:cid/cliches' → 'chapterService.scanChapterCliches'（'{chapterId,total,distinct,hits,wordCount}'，当前 settings.analysis.clicheWords 实时扫描）；'POST /api/v1/projects/:id/chapters/:cid/style-fit'（body 仅允许 'override?'）→ 'chapterService.evaluateStyleFitForChapter' → '{styleFit, chapter}'。
+- 'POST /api/v1/projects/:id/chapters/:cid/generate' 响应新增可选 'styleFit'（自动评估结果，S5 开启时）与 'styleFitError'（自动评估失败但不影响正文）；其余字段不变。
+- 测试：'tests/style-enhance.test.mjs'、'tests/ui/real-ui.mjs'（创作台章节视图 S4/S5 步骤）。

@@ -384,6 +384,61 @@ export async function renderWork(container, ctx) {
     return `<div class="chat-welcome"><div class="empty-ic">${icon('file')}</div><h3>这一章还没有正文</h3><p>点击上方「生成本章」让 AI 按大纲写这一章；也可以点「编辑」自己写，或回到对话里让知鱼根据你的要求写。</p></div>`;
   }
 
+  // ------------------------------------------------------------------ S4 套路词 / S5 文风贴合度（v0.2.0 阶段 2）
+  const fitEnabled = () => Boolean(st.modelSettings?.analysis?.styleFit);
+  async function refreshChapterCliches(chapterId, { render = true } = {}) {
+    if (!chapterId) return;
+    try {
+      const cl = await api.get(`${base}/chapters/${encodeURIComponent(chapterId)}/cliches`);
+      if (!isActive() || st.chapterView?.chapterId !== chapterId) return;
+      st.chapterView = { ...st.chapterView, cliches: cl };
+      if (render) renderCenter();
+    } catch { /* 扫描失败不影响阅读 */ }
+  }
+  function applyFitBars() {
+    for (const el of container.querySelectorAll('[data-fit-bar]')) el.style.width = `${Math.max(0, Math.min(100, Number(el.dataset.fitBar) || 0))}%`;
+  }
+  async function runStyleFit() {
+    const cv = st.chapterView; if (!cv || cv.fitBusy) return;
+    cv.fitBusy = true; cv.error = ''; renderCenter();
+    try {
+      const data = await api.post(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/style-fit`, {});
+      if (!isActive()) return;
+      const fit = data.styleFit;
+      if (st.chapterView?.chapterId === cv.chapterId) st.chapterView = { ...st.chapterView, chapter: { ...st.chapterView.chapter, styleFit: fit }, fitBusy: false };
+      const idx = st.chapters.findIndex((c) => c.id === cv.chapterId);
+      if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], styleFit: fit };
+      renderCenter();
+      toast(`文风贴合度评估完成：${fit.score} 分${fit.llmError ? '（本地指标；LLM 评审不可用）' : ''}`, 'success');
+    } catch (e) {
+      if (!isActive()) return;
+      cv.fitBusy = false; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error');
+    }
+  }
+  function chapterInsightsHtml(cv) {
+    const cl = cv.cliches;
+    const clichePart = cl && !cv.generating ? `<details class="cliche-box" ${cl.total > 0 ? 'open' : ''}>
+        <summary>${icon('info')} 套路词检测：<b>${Number(cl.total) || 0}</b> 处${cl.distinct ? `（${cl.distinct} 个词）` : ''}<span class="tiny muted"> · 按设置里的 AI 腔词表（${cl.wordCount ?? 0} 个词）确定性扫描</span></summary>
+        ${cl.total > 0 ? `<ul class="cliche-list">${(cl.hits || []).map((h) => `<li><span class="tag warn">${esc(h.word)} ×${h.count}</span>${(h.contexts || []).map((x) => `<div class="cliche-ctx tiny muted">…${esc(x.before)}<mark>${esc(x.text)}</mark>${esc(x.after)}…</div>`).join('')}</li>`).join('')}</ul>` : '<div class="tiny muted">未发现套路词。润色/重写时仍会自动附带「避免使用这些套路词」的约束。</div>'}
+        <div class="tiny muted">可在 设置 → 分析与文笔 修改词表；润色/重写/生成提示词自动附带「避免套路词」约束。</div>
+      </details>` : '';
+    const showFit = fitEnabled() || cv.chapter?.styleFit;
+    const fit = cv.chapter?.styleFit;
+    const fitPart = !showFit || cv.generating ? '' : `<section class="stylefit-panel" aria-label="文风贴合度">
+        <div class="row between wrap gap-8">
+          <div class="row gap-8 wrap"><b>${icon('sliders')} 文风贴合度</b>${fit ? `<span class="tag ${fit.score >= 75 ? 'ok' : fit.score >= 50 ? 'warn' : 'danger'}">${fit.score} 分</span><span class="tiny muted">本地 ${fit.localScore}${fit.llmScore !== null && fit.llmScore !== undefined ? ` · LLM ${fit.llmScore}` : ''} · ${{ book: '对比本书文风目标', chapters: '对比本作品其他章节', default: '对比通用目标' }[fit.baseline] || fit.baseline || ''}${fit.at ? ` · ${esc(timeAgo(fit.at))}` : ''}${fit.model ? ` · ${esc(fit.model)}` : ''}</span>` : '<span class="tag">尚未评估</span><span class="tiny muted">开启 S5 后每次生成/改写会自动评估，也可手动评估</span>'}</div>
+          <button type="button" class="btn secondary sm" data-studio-action="chapter-style-fit" ${cv.fitBusy || cv.checking || !String(cv.chapter?.content || '').trim() ? 'disabled' : ''}>${cv.fitBusy ? '<span class="spinner sm"></span> 评估中…' : `${icon('refresh')} ${fit ? '重评文风贴合度' : '评估文风贴合度'}`}</button>
+        </div>
+        ${fit ? `<div class="stylefit-body">
+          ${(fit.reasons || []).length ? `<ul class="stylefit-reasons">${fit.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+          ${fit.subScores ? `<div class="stylefit-subs">${Object.entries(fit.subScores).map(([k, v]) => `<div class="stylefit-sub"><span class="fp-label">${esc(v.label || k)}</span><span class="fp-track"><i data-fit-bar="${Math.max(0, Math.min(100, Number(v.score) || 0))}"></i></span><span class="fp-val">${Number(v.score) || 0}</span></div>`).join('')}</div>` : ''}
+          ${fit.llmError ? `<div class="tiny muted">LLM 评审不可用（${esc(fit.llmError.code || '')}），当前仅本地指标评分。</div>` : ''}
+        </div>` : ''}
+      </section>`;
+    if (!clichePart && !fitPart) return '';
+    return `<div class="chapter-insights" aria-label="文笔与套路词">${clichePart}${fitPart}</div>`;
+  }
+
   function consistencyHtml() {
     const cv = st.chapterView; const c = cv?.check;
     if (!c) return '';
@@ -454,10 +509,11 @@ export async function renderWork(container, ctx) {
       ${cv.generating ? `<div class="ce-busy"><span class="spinner"></span> AI 正在${esc(CHAPTER_ACTION_LABEL[cv.generating] || '处理')}…（可能需要数十秒，请稍候）</div>` : ''}
       ${editing
       ? `<div class="chapter-editor" id="chapterEditor"><h2 class="chapter-read-title">第 ${(Number(chapter.index) || 0) + 1} 章 ${esc(chapter.title || '')}</h2><div class="ce-blocks">${editorBlocksHtml()}</div></div>`
-      : `${consistencyHtml()}${readHtml}`}
+      : `${consistencyHtml()}${chapterInsightsHtml(cv)}${readHtml}`}
     </div>`;
     if (editing) { resizeEditors(); const list = cv.blocks && cv.blocks.length ? cv.blocks : [{ type: 'text', text: '' }]; if (!cv.blocks || cv.blocks.length === 0) cv.blocks = list; }
     applyProgressBars();
+    applyFitBars();
   }
 
   // ------------------------------------------------------------------ 右侧 tabs
@@ -963,6 +1019,7 @@ export async function renderWork(container, ctx) {
       else { const idx = st.chapters.findIndex((c) => c.id === chapterId); if (idx >= 0) st.chapters[idx] = { ...st.chapters[idx], ...ch }; }
       if (mode === 'edit') enterEditState();
       renderCenter();
+      refreshChapterCliches(chapterId);
     } catch (err) {
       if (!isActive()) return;
       const cv = st.chapterView;
@@ -1014,6 +1071,7 @@ export async function renderWork(container, ctx) {
       st.chapterView = { ...cv, chapter: ch, mode: 'read', blocks: [], dirty: false, saving: false, check: null, error: '', versionsDirty: true };
       renderLeft(); renderCenter();
       toast(version ? `已保存并生成新版本（${fmtNum(version.wordCount)} 字，插图不计字数）` : '已保存（内容没有变化，未生成新版本）', 'success');
+      refreshChapterCliches(cv.chapterId);
     } catch (e) {
       if (!isActive()) return;
       cv.saving = false; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error');
@@ -1050,7 +1108,7 @@ export async function renderWork(container, ctx) {
     try {
       const data = await api.post(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/generate`, { action, ...(instructions ? { instructions } : {}) });
       if (!isActive()) return;
-      const ch = data.chapter;
+      const ch = { ...data.chapter, ...(data.styleFit ? { styleFit: data.styleFit } : {}) };
       if (st.chapterView?.chapterId === cv.chapterId) {
         st.chapterView = { ...st.chapterView, chapter: ch, mode: 'read', blocks: [], dirty: false, generating: null, check: null, error: '', activeBlock: -1 };
       }
@@ -1058,7 +1116,10 @@ export async function renderWork(container, ctx) {
       renderLeft(); renderCenter();
       const warns = asArray(data.warnings);
       toast(`已${CHAPTER_ACTION_LABEL[data.action] || data.action || action}并保存为新版本（${fmtNum(Number(ch.wordCount) || 0)} 字）`, 'success');
+      if (data.styleFit) toast(`文风贴合度：${data.styleFit.score} 分${data.styleFit.llmError ? '（LLM 评审不可用，仅本地指标）' : ''}`, 'info');
+      else if (data.styleFitError) toast(`文风贴合度评估失败（不影响正文）：${data.styleFitError.message || data.styleFitError.code}`, 'info');
       if (warns.length) toast(`模型提示：${warns[0]}`, 'info');
+      refreshChapterCliches(cv.chapterId);
     } catch (e) {
       if (!isActive()) return;
       cv.generating = null; cv.error = errorText(e); renderCenter(); toast(cv.error, 'error');
@@ -1158,6 +1219,7 @@ export async function renderWork(container, ctx) {
               if (st.chapterView?.chapterId === cv.chapterId) st.chapterView = { ...st.chapterView, chapter: data.chapter, mode: 'read', blocks: [], dirty: false, check: null, error: '' };
               renderLeft(); renderCenter();
               toast(`已恢复为所选版本的内容并生成新版本（旧历史保留）`, 'success');
+              refreshChapterCliches(cv.chapterId);
             } catch (e) { busy = false; err = errorText(e); paint(); toast(err, 'error'); }
           }
         });
@@ -1314,6 +1376,7 @@ export async function renderWork(container, ctx) {
     }
     if (action === 'chapter-versions') { await openVersionsModal(); return; }
     if (action === 'chapter-check') { await runConsistencyCheck(); return; }
+    if (action === 'chapter-style-fit') { await runStyleFit(); return; }
     if (action === 'consistency-fix') { await fixByConsistency(); return; }
     if (action === 'chapter-generate') { openActionPrompt(btn.dataset.value); return; }
     if (action === 'export-chapter') { await exportChapter(); return; }

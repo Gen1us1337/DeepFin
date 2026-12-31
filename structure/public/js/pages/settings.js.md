@@ -64,3 +64,12 @@ api.setToken(token);
 ### 限制
 - 旧版直连表单与检索方式仅保留在折叠的「高级选项」中（DOM 存在但不可见），新模型配置以 channels+taskModels 为准；切通道删除被任务引用的通道时 UI 自动重置相关任务；编辑通道中移除被引用模型会被后端拒绝并显示在弹窗。
 
+---
+
+## v0.2.0 阶段 2 增补（「分析与文笔」分区）
+- 新分区 '#sec-analysis'（位于「模型与思考」之后、「人设与口吻」之前）→ '#analysisBox'；'analysisHtml()' 渲染 '#analysisCard'：默认分析方式分段按钮（'data-set-action="analysis-mode"' data-value chapter|whole）、并发下拉 '[data-set-action="analysis-concurrency"]'（onChange 保存）、短章合并开关（'analysis-shortmerge-toggle'，仅提交 '{enabled}'）、阈值输入 '#anThreshold' +「保存阈值」（'analysis-save-merge'，提交 '{enabled, threshold, maxBatchChars:max(threshold,旧值)}'）、S1/S5 开关（'analysis-toggle' data-field styleMetrics|styleFit；'aria-label' 使用纯文本，标题 HTML 不放进属性）、词表 textarea '#clicheWordsInput' +「保存词表」（'analysis-save-cliches' → 每行一个、去空去重、≤300 且每条 ≤30、非空校验）+「恢复默认词表」（'analysis-reset-cliches' → 'GET /taste/cliche-words/default' 后 PUT 并回填 textarea）。
+- 辅助：'analysisSave(patch, okMsg)' → 'PUT /settings' → 'applySettings(data.settings)' → 'renderAnalysisBox()'；'saveClicheWords()'；'resetClicheWords()'；'renderAnalysisBox = () => $box('#analysisBox').innerHTML = analysisHtml()'（初始渲染调用；'paint'/事件后局部重绘）。
+- 事件：'onClick' 新增 'analysis-mode / analysis-toggle / analysis-shortmerge-toggle / analysis-save-merge / analysis-save-cliches / analysis-reset-cliches' 分支（置于 new-channel 之前）；'onChange' 顶部处理 '[data-set-action="analysis-concurrency"]'。
+- 阈值输入用 '.an-threshold-input'（CSS 宽 110px，无内联 style，满足 CSP 'style-src 'self''）。
+- 其它分区（模型与思考、人设与口吻、外观、自动更新、连接、关于）逻辑不变；任务列表现 16 行（style.fit 在「口味分析」组），文本思考滑条 14 个。
+- 测试：'tests/ui/real-ui.mjs'（设置页 16 任务断言 + 新「分析与文笔」步骤：默认方式切换、并发 2↔3、阈值 1800↔1500、开关不丢阈值、S1/S5 开关、词表 4 词↔恢复默认 99 词；S5 保持开启供后续章节视图验证）。

@@ -377,6 +377,12 @@ export function createTasteMockHandler({ state = {} } = {}) {
   state.embedCalls = 0;
   state.failEmbedding = Boolean(state.failEmbedding);
   state.lastMapPrompts = [];
+  // v0.2.0 阶段 2：逐章 / 总评 / 贴合度计数（保留外部预设的 chapterDelayMs / chapterInvalidCounts 等）
+  state.chapterCalls = 0;
+  state.chapterReduceCalls = 0;
+  state.styleFitCalls = 0;
+  state.chapterInflight = 0;
+  state.chapterMaxInflight = 0;
   const handler = async (rec) => {
     if (rec.path === '/v1/embeddings') {
       if (state.failEmbedding) return { status: 500, body: { error: { message: 'mock embedding unavailable' } } };
@@ -384,7 +390,11 @@ export function createTasteMockHandler({ state = {} } = {}) {
       const inputs = Array.isArray(rec.body?.input) ? rec.body.input : [rec.body?.input];
       return {
         status: 200,
-        body: { object: 'list', model: rec.body?.model || 'bge-m3-mock', data: inputs.map((t, i) => ({ object: 'embedding', index: i, embedding: mockEmbeddingVector(t) })) },
+        body: {
+          object: 'list', model: rec.body?.model || 'bge-m3-mock',
+          data: inputs.map((t, i) => ({ object: 'embedding', index: i, embedding: mockEmbeddingVector(t) })),
+          usage: { prompt_tokens: inputs.length * 8, total_tokens: inputs.length * 8 },
+        },
       };
     }
     if (rec.path !== '/v1/chat/completions') return { status: 404, body: { error: { message: 'not found' } } };
@@ -394,6 +404,115 @@ export function createTasteMockHandler({ state = {} } = {}) {
     const model = rec.body?.model || 'mock-model';
 
     if (user.includes('请只回复两个字符：OK')) return { status: 200, body: chatBody('OK', { model }) };
+
+    // v0.2.0 阶段 2：S5 文风贴合度 LLM 评审（style.fit）
+    if (sys.includes('文风审校')) {
+      state.styleFitCalls = (state.styleFitCalls || 0) + 1;
+      state.lastStyleFitPrompts = state.lastStyleFitPrompts || [];
+      state.lastStyleFitPrompts.push({ sys, user });
+      if (state.styleFitFail) return { status: 500, body: { error: { message: 'mock style.fit unavailable' } } };
+      return {
+        status: 200,
+        body: chatBody(JSON.stringify({
+          score: state.styleFitScore ?? 76,
+          subScores: [{ dimension: '句法节奏', score: 78, comment: '长短句有起伏' }, { dimension: '对话风格', score: 74, comment: '对白克制' }],
+          reasons: ['句法与本书档案接近', '对话占比略低于目标'],
+        }), { model }),
+      };
+    }
+
+    // v0.2.0 阶段 2：逐章分析（单章或短章合并批次）
+    if (sys.includes('你是一位严谨的小说逐章分析师')) {
+      state.chapterCalls = (state.chapterCalls || 0) + 1;
+      state.lastChapterPrompts = state.lastChapterPrompts || [];
+      state.lastChapterPrompts.push({ sys, user });
+      state.chapterInflight = (state.chapterInflight || 0) + 1;
+      state.chapterMaxInflight = Math.max(state.chapterMaxInflight || 0, state.chapterInflight);
+      try {
+        if (state.chapterDelayMs) await sleep(state.chapterDelayMs);
+        const re = /=== 章节 index=(\d+) \| ([^\n]*?) ===\n([\s\S]*?)\n=== 章节结束 index=\1 ===/g;
+        const blocks = [];
+        for (const m of user.matchAll(re)) blocks.push({ index: Number(m[1]), label: m[2], text: m[3] });
+        // 可配置失败/无效引文（按章节 index；测试重试、降级、并发）
+        for (const b of blocks) {
+          if (state.chapterFailCounts && state.chapterFailCounts[b.index] > 0) {
+            state.chapterFailCounts[b.index]--;
+            return { status: 500, body: { error: { message: `mock chapter ${b.index} failure` } } };
+          }
+        }
+        const chapters = blocks.map((b) => {
+          const [q1, q2, q3, q4] = firstSentences(b.text, 4);
+          const bad = state.chapterInvalidCounts && state.chapterInvalidCounts[b.index] > 0;
+          if (bad) state.chapterInvalidCounts[b.index]--;
+          const badText = '这句话并不存在于本章正文之中';
+          const quoteText = (i) => (bad && i === 0 ? badText : [q1, q2, q3, q4][i % 4]);
+          const scene = /“|「/.test(b.text) ? '对话' : '氛围';
+          return {
+            index: b.index,
+            title: b.label,
+            summary: `第 ${b.index + 1} 章：${String(q1 || '').slice(0, 30)}`,
+            sceneType: scene,
+            plotPoints: [`事件一：${String(q1 || '').slice(0, 36)}`, `事件二：${String(q2 || '').slice(0, 36)}`, `事件三：${String(q3 || '').slice(0, 36)}`],
+            characters: ['林晚', '周叙白'],
+            plotTypes: ['克制留白'],
+            style: [{ aspect: '句法', observation: '长短句交错，收束干净。' }, { aspect: '修辞', observation: '用物件与光影承载情绪。' }],
+            structure: [{ aspect: '钩子', observation: '章末以物件或对白留白收束。' }],
+            cautions: ['避免直白抒情'],
+            quotes: [
+              { text: quoteText(0), tag: '文笔' },
+              { text: quoteText(1), tag: '情节' },
+              { text: quoteText(2), tag: scene },
+            ],
+            anchor: { text: quoteText(1) },
+          };
+        });
+        const payload = { chapters };
+        if (state.chapterIncludeExtra === false) payload.chapters = chapters;
+        return { status: 200, body: chatBody(JSON.stringify(payload), { model }) };
+      } finally {
+        state.chapterInflight = Math.max(0, (state.chapterInflight || 1) - 1);
+      }
+    }
+
+    // v0.2.0 阶段 2：逐章总评（reduce）
+    if (sys.includes('逐章分析记录') && sys.includes('小说口味分析师')) {
+      state.chapterReduceCalls = (state.chapterReduceCalls || 0) + 1;
+      state.lastChapterReducePrompts = state.lastChapterReducePrompts || [];
+      state.lastChapterReducePrompts.push({ sys, user });
+      if (state.chapterReduceFailCount > 0) { state.chapterReduceFailCount--; return { status: 500, body: { error: { message: 'mock chapter reduce failure' } } }; }
+      const start = user.indexOf('逐章分析记录（JSON 数组）：\n');
+      const end = user.indexOf('\n\n请汇总成单书口味报告');
+      let records = [];
+      try { records = JSON.parse(user.slice(start + '逐章分析记录（JSON 数组）：\n'.length, end)); } catch { records = []; }
+      const allQuotes = [];
+      for (const r of records) {
+        for (const q of r.quotes || []) if (q && q.text) allQuotes.push({ text: q.text, source: `第 ${Number(r.index) + 1} 章` });
+        if (r.anchor && r.anchor.text) allQuotes.push({ text: r.anchor.text, source: `第 ${Number(r.index) + 1} 章` });
+      }
+      const pick = (n = 0) => allQuotes[n % Math.max(1, allQuotes.length)] || { text: '未找到可用引文', source: '第 1 章' };
+      const nCh = records.length || 1;
+      const dims = ['叙事人称与视角', '叙述速度', '句法节奏', '词汇层', '修辞偏好', '描写配比', '对话风格', '情绪基调', '留白程度', '感官偏好'];
+      const quoted = Array.from(new Set(allQuotes.map((q) => `${q.text}|${q.source}`))).map((k) => { const [text, source] = k.split('|'); return { text, source }; });
+      const data = {
+        book: (/书名：(.+)/.exec(user) || [])[1] || '书',
+        overall: '你偏爱克制留白的叙事，把情绪藏在物件与停顿里。',
+        style: [
+          { dimension: '句法', conclusion: '长短句交错，收束干净，很少解释人物情绪。', frequency: nCh, quotes: [pick(0), pick(1)] },
+          { dimension: '修辞', conclusion: '冷色意象承载情绪，比喻轻而克制。', frequency: Math.max(1, nCh - 1), quotes: [pick(1)] },
+        ],
+        structure: [{ aspect: '推进方式', conclusion: '以物件带出场景，用留白和回声收束章节。', frequency: nCh, quotes: [pick(2)] }],
+        content: [{ aspect: '主题', conclusion: '等待、迟到的回信与体面的告别。', frequency: nCh, quotes: [pick(3)] }],
+        avoids: [{ type: '直白抒情', conclusion: '不直接表白，情绪借景物与动作带出。', strength: '强', quotes: [pick(4)] }],
+        plot_type_profiles: [{ type: '克制留白', how_it_is_written: '用信物、停摆旧钟和对白停顿代替直接抒情。', quotes: [pick(5)] }],
+        style_scores: dims.map((dimension, i) => ({ dimension, score: 6 + (i % 4) + 0.5, weight: i === 2 ? 1.5 : 1, evidence: `基于 ${nCh} 章逐章记录的判断（${dimension}）`, quotes: quoted.length ? [pick(i)] : [] })),
+        pov_styles: [
+          { name: '林晚', type: 'character', description: '克制、简短、嘴硬，常把情绪压进动作与停顿里。', examples: quoted.length ? [pick(0)] : [] },
+          { name: '第三人称限知', type: 'pov', description: '紧贴主视角，只写看得见与听得见的东西。', examples: quoted.length ? [pick(1)] : [] },
+        ].map((v) => ({ ...v, examples: (v.examples || []).filter((q) => q && /[\u4e00-\u9fff]/.test(q.text) && !q.text.includes('未找到可用引文')) })).filter((v) => v.examples.length > 0),
+        user_supplement_applied: sys.includes('【本书用户补充说明（优先级最高）】') && !sys.includes('（用户未填写本书补充说明）'),
+      };
+      return { status: 200, body: chatBody(JSON.stringify(data), { model }) };
+    }
 
     if (sys.includes(SYSTEM_WORD_ANALYST)) {
       state.mapCalls++;

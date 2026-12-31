@@ -66,3 +66,7 @@ npm run smoke:real
 ### 增补（v0.2.0）
 - `version: "0.2.0"`（其余脚本/依赖/build 配置不变；未新增依赖；`package-lock.json` 根版本同步为 0.2.0）。本轮未重新打包 exe/dist。
 
+---
+
+## v0.2.0 阶段 2 增补
+- 'scripts' 新增 '"smoke:chapter": "node tests/smoke/real-chapter-analysis.mjs"'；版本仍为 '0.2.0'（阶段 2 不升版本、不重新打包 exe）；'npm test' 脚本不变（113 用例）。
