@@ -128,7 +128,7 @@ export class CharacterService {
           if (!existing) {
             const rec = normalizeCharacter({
               name: ext.name, role: ext.role, identity: ext.identity, appearance: ext.appearance, traits: ext.traits,
-              motivation: ext.motivation, flaw: ext.flaw, speechTics: ext.speechTics, arc: ext.arc,
+              motivation: ext.motivation, flaw: ext.flaw, speechTics: ext.speechTics, speechExamples: ext.speechExamples, speechAvoid: ext.speechAvoid, arc: ext.arc,
               relations: ext.relations, appearIn: ext.appearIn, source: ext.source || 'bible',
             }, null, nowIso);
             b.characters.push(rec);
@@ -141,6 +141,8 @@ export class CharacterService {
             setIf('motivation', ext.motivation);
             setIf('flaw', ext.flaw);
             setIf('speechTics', ext.speechTics);
+            setIf('speechExamples', ext.speechExamples);
+            setIf('speechAvoid', ext.speechAvoid);
             setIf('arc', ext.arc);
             setIf('appearIn', [...new Set([...(existing.appearIn || []), ...(ext.appearIn || [])])]);
             setIf('appearance', [...new Set([...(existing.appearance || []), ...(ext.appearance || [])])].slice(0, 8));
@@ -261,6 +263,7 @@ export class CharacterService {
           signal,
           taskId: 'image.generate',
           override,
+          n: 1, // v0.5.0：每次只生成/保存 1 张（上游 batch_size=1），不提供多张候选
         });
         usedSize = trySize;
         break;

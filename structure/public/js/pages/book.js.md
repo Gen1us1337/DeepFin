@@ -152,3 +152,10 @@ await copyWithToast(q.text, '原文例句已复制');
 - **关键词结果**：`ignored` 结果显示「已忽略 · 不参与分析」、禁用勾选与单章分析、`kwTargets` 排除；全选跳过忽略项。
 - 状态新增 `profileSaving/ratingBusy/ignoreBusy`；`saveProfilePatch` 统一 PUT+重载+toast。
 
+
+## v0.5.0 增补（紧凑头部 + 书籍信息抽屉）
+- 状态新增 `drawerOpen: false`。`html()` 顶部 `.book-head.book-head-compact`：状态标签（分析中/已分析/待分析/总评过期/示例）+ `.bh-title` + 主按钮 analyze/summarize（保留 `actionIcon/actionLabel/prepDisabled/state.preparing` 与 `prepareCalloutHtml()`）+ `.book-info-toggle[data-book-action="toggle-info"]`（aria-expanded/controls，`drawer-entry-btn`）；原封面/作者/字数/章数/格式/插图数/上次总评/评分说明/本次用量/分析方式/分析选项面板/补充说明/编辑档案/历史版本按钮/费用估算全部移入 `infoDrawerHtml`（`#bookInfoDrawer.app-drawer.book-drawer`，仅 `state.drawerOpen` 时渲染；默认收起）。tab 与 report-side 留在中心；`.report-page` 加 `has-info-drawer` 类。
+- 事件：onClick 新增 `toggle-info`/`close-info`（切换/收起 `state.drawerOpen` 后 paint；打开聚焦抽屉关闭按钮、关闭回 `.book-info-toggle`）；`onBookKeydown` 开头 Esc 且 drawerOpen → 收起并回焦入口。
+- 抽屉内保留原按钮 data-book-action（toggle-analysis-options / edit-supplement / edit-profile / profile-versions / data-book-mode / data-an-*）；报告内原「历史版本」入口保留（重复入口）。`openProfileEditor/openSupplement/openVersionsModal` 逻辑未变。
+- 样式见 styles.app.css v0.5.0 段（compact 头部、抽屉内封面 72×96、meta 12.5px、评分/用量卡、分析设置区、≤900px 头部换行）。
+

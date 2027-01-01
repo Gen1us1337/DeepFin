@@ -36,6 +36,10 @@ export function emptyAutoWrite() {
     currentChapterId: null, pendingChapterIds: [], writtenChapterIds: [], skippedChapterIds: [],
     startedAt: null, updatedAt: null, pausedAt: null, completedAt: null, lastError: null,
     interrupted: false, result: null,
+    // v0.5.0：限额（'all' | 正整数）、达到后动作（pause|cancel）、本批已写/本次已写、是否已达限、
+    // 一次性指令（写完本章后 pause|cancel）、停止原因
+    limit: 'all', after: 'pause', batchWritten: 0, writtenThisRun: 0,
+    limitReached: false, afterChapterAction: null, stopReason: null,
   };
 }
 

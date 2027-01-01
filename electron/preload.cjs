@@ -37,9 +37,14 @@ contextBridge.exposeInMainWorld('deepfinDesktop', Object.freeze({
   // 原生回退对话框完成（最小化/取消）后主进程通知渲染层收起可能残留的关闭提示框
   onCloseDismiss: (cb) => {
     if (typeof cb !== 'function') return () => {};
-    const handler = () => { try { cb(); } catch { /* ignore */ } };
+    const handler = (_event, payload) => { try { cb(payload); } catch { /* ignore */ } };
     ipcRenderer.on('close:dismiss', handler);
     return () => ipcRenderer.removeListener('close:dismiss', handler);
+  },
+  // v0.5.0：应用内关闭提示框真正显示后立即确认，主进程据此取消 1.5s 原生回退（避免双弹）
+  ackCloseRequest: (payload) => {
+    const requestId = payload && typeof payload.requestId === 'string' ? payload.requestId : '';
+    ipcRenderer.send('close:ack', { requestId: requestId.slice(0, 120) });
   },
   respondClose: (payload) => {
     const choice = payload && typeof payload.choice === 'string' ? payload.choice : 'cancel';

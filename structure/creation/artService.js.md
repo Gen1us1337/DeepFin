@@ -60,3 +60,10 @@ const r = await artService.insertIntoChapter(pid, out.image.id, { chapterId });
 ### 依赖/数据流
 - 新增依赖 modelResolver（经 Image/LLM 适配器）、任务 id art.scene/image.generate；override 只影响本次出图/描述，不改 taskModels。
 
+
+## v0.5.0 增补（参考章节多选 + 单张生成）
+- 常量：`MAX_REF_CHAPTERS=5`、`MAX_REF_CHAPTER_CHARS=1500`、`MAX_REF_TOTAL_CHARS=4500`。
+- `generateSceneDescription(projectId, input)`：允许字段新增 `chapterIds`；校验数组/非空字符串/原始长度 ≤5/去重后与旧 `chapterId` 合并 ≤5（否则 400 VALIDATION_ERROR）；章节不存在 404 CHAPTER_NOT_FOUND（details.chapterId/chapterIds，不调用模型）；按章节 index 升序读取，每章 extractPlainText 摘录 ≤1500 字、合计 ≤4500 字，带 `【第 N 章 标题】` 拼成 chapterText；返回新增 `chapterIds`（按章号顺序），`chapterId` 兼容为首章；日志带 chapterCount。
+- `generateImage()`：`image.generate` 调用显式 `n: 1`（上游 batch_size=1）；其余尺寸链/备用模型/失败路径不变，每次请求只保存 1 张。
+- `prompts.buildSceneDescriptionMessages` chapterText 截断上限 1800→4600 字符（见 prompts.js.md）。
+

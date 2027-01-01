@@ -145,7 +145,76 @@ function fitWindowBounds(workArea, { width = 1100, height = 720, minWidth = 1100
   };
 }
 
+/**
+ * v0.5.0 关闭提示框应答闸门（消除「应用内弹窗 + 原生回退框」双弹）：
+ * - begin(requestId)：渲染层请求已发出，启动回退定时器（仅 renderer 模式）。
+ * - ack(requestId)：渲染层弹窗真正显示后回传；匹配当前请求且仍为 renderer → 取消回退定时器（'cancel-timer'）；
+ *   原生回退已出（native）→ 收起应用内弹窗（'dismiss-renderer'）；无待处理请求（迟到 ack）→ 'dismiss-renderer'；
+ *   requestId 不匹配（上一轮迟到）→ 'ignore'。
+ * - 定时器到期仍无 ack → 标记 native 并调用 onFallback(requestId)。
+ * 时间函数可注入（单测用假定时器）。
+ */
+class CloseGate {
+  constructor({ timeoutMs = 1500, onFallback = () => {}, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+    this.timeoutMs = Math.max(1, Number(timeoutMs) || 1500);
+    this.onFallback = typeof onFallback === 'function' ? onFallback : () => {};
+    this.setTimer = setTimer;
+    this.clearTimer = clearTimer;
+    this.current = null;
+  }
+
+  _clearTimer() {
+    const cur = this.current;
+    if (cur && cur.timer !== null && cur.timer !== undefined) {
+      try { this.clearTimer(cur.timer); } catch { /* ignore */ }
+      cur.timer = null;
+    }
+  }
+
+  /** 发出/重发一次渲染层请求：重新计时，mode='renderer'。 */
+  begin(requestId) {
+    this._clearTimer();
+    if (!requestId) { this.current = null; return; }
+    const entry = { requestId, mode: 'renderer', acked: false, timer: null };
+    this.current = entry;
+    entry.timer = this.setTimer(() => {
+      const cur = this.current;
+      if (!cur || cur.requestId !== requestId || cur.mode !== 'renderer') return;
+      cur.timer = null;
+      cur.mode = 'native';
+      this.onFallback(requestId);
+    }, this.timeoutMs);
+  }
+
+  /** 渲染层显示后 ack：返回 'cancel-timer' | 'dismiss-renderer' | 'ignore'。 */
+  ack(requestId) {
+    const cur = this.current;
+    if (!cur) return 'dismiss-renderer';
+    if (!requestId || cur.requestId !== requestId) return 'ignore';
+    if (cur.mode === 'native') return 'dismiss-renderer';
+    if (cur.mode === 'renderer') {
+      this._clearTimer();
+      cur.acked = true;
+      cur.mode = 'acked';
+      return 'cancel-timer';
+    }
+    return 'ignore';
+  }
+
+  /** 原生流程结束/取消/最小化/关窗时清理。 */
+  finish() {
+    this._clearTimer();
+    this.current = null;
+  }
+
+  state() {
+    if (!this.current) return null;
+    return { requestId: this.current.requestId, mode: this.current.mode, acked: this.current.acked, hasTimer: this.current.timer !== null };
+  }
+}
+
 module.exports = {
+  CloseGate,
   ACTIVE_STATUSES,
   TERMINAL_STATUSES,
   TASK_TYPE_LABELS,

@@ -329,3 +329,14 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 - 实现：`src/models/llm.js` 导出 `DEEPSEEK_MAX_OUTPUT_TOKENS=393216`、`isOfficialDeepSeekConfig`、`resolveRequestMaxTokens`；`_chatOnce`（chat/chatJson）与 `_streamOnce`（chatStream）在 body 组装前对官方 DeepSeek（`provider==='deepseek'` 或 baseUrl 主机 `api.deepseek.com`/`*.deepseek.com`）统一覆盖 `max_tokens=393216`，不再受大纲 8192、style.fit 700、关键词 900、taste.global 6000 等调用方预算限制；其它供应商保持调用方原值不变。
 - 例外：`testConnection` 传 `autoMaxTokens:false`，连通测试仍为 `max_tokens=64`。
 - 本轮未改 prompt/校验/重试；未跑测试，直接打包 0.4.3。
+
+---
+
+## §15 v0.5.0 增补（测试同步与去 AI 味 A/B）
+
+- v0.4.3 的「官方 DeepSeek 生成请求 max_tokens 自动 384K（393216），testConnection 保持 64」在 v0.5.0 中未改；本轮已把遗留旧断言同步：
+  - `tests/models.test.mjs`：provider=deepseek（含 mock 上游）的 chat 请求 `max_tokens=393216`；新增官方/非官方、chat/chatJson/chatStream 与 testConnection=64 用例。
+  - `tests/chapter-analysis-v2.test.mjs`：总评首轮/兜底两轮 `max_tokens=393216`。
+  - `tests/ui/real-ui.mjs`：mock 非官方通道的逐章 `max_tokens=8192` 断言保留（provider=custom 时规则不覆盖）。
+- 去 AI 味真实 A/B（`tests/smoke/real-ab-voice.mjs`，笔记 08 §5.9）：模型 deepseek-flash、温度 0.85、thinking=off，旧 vs 新提示词各写 2 章共 4 次调用成功；usage old 输入 2903/输出 1350，new 输入 5466/输出 1720；按官方 flash 高峰价估算合计约 ¥0.0413（空闲约减半）。自动套话/句式计数两版均为 0；未见模型错误。详见 `docs/RELEASE_NOTES_v0.5.0.md`。
+

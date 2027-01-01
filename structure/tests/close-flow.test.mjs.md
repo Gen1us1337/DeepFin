@@ -18,3 +18,7 @@ v0.4.2 单元测试（`node --test` 自动发现，5 个用例）：验证 `elec
 
 ## 限制 / 备注
 只测纯逻辑与源码接线；真实窗口/原生对话框/最小化由 `tests/ui/desktop-smoke.mjs` 的最终 exe 自测覆盖；有活跃任务的二次确认由本单测覆盖（桌面冒烟不造长任务）。
+
+## v0.5.0 增补
+- 新增 CloseGate 单元：`begin/ack`（renderer ack→cancel-timer 不再回退；无 ack 到期→native + onFallback；native/无 current 的迟到 ack→dismiss-renderer；requestId 不匹配→ignore；重复 begin 重置计时；finish 清理）；静态接线断言（main 使用 CloseGate/close:ack/dismiss 带 requestId、preload ackCloseRequest、closeDialog 显示后立即 ack 并按 requestId 处理 dismiss）。
+

@@ -8,7 +8,7 @@ import {
 } from './validate.js';
 
 const CHARACTER_TEXT_LIMITS = {
-  identity: 120, motivation: 200, flaw: 200, speechTics: 160, arc: 260, short: 160, detailed: 1600, currentState: 300, plotFunction: 300,
+  identity: 120, motivation: 200, flaw: 200, speechTics: 160, speechAvoid: 120, arc: 260, short: 160, detailed: 1600, currentState: 300, plotFunction: 300,
 };
 
 function normalizeRole(role) {
@@ -45,6 +45,8 @@ function deriveCharacterText(c) {
   if (c.motivation) detailedParts.push(`动机：${c.motivation}`);
   if (c.flaw) detailedParts.push(`弱点：${c.flaw}`);
   if (c.speechTics) detailedParts.push(`口癖：${c.speechTics}`);
+  if (Array.isArray(c.speechExamples) && c.speechExamples.length) detailedParts.push(`口吻示范：${c.speechExamples.map((x) => `「${x}」`).join(' ')}`);
+  if (c.speechAvoid) detailedParts.push(`禁用腔调：${c.speechAvoid}`);
   if (c.arc) detailedParts.push(`成长弧线：${c.arc}`);
   if (c.relations?.length) detailedParts.push(`关系：${c.relations.map((r) => `${r.with}（${r.relation}）`).join('、')}`);
   const detailed = c.detailed || detailedParts.join('；');
@@ -75,6 +77,8 @@ export function normalizeCharacter(raw = {}, base = null, nowIso = new Date().to
     motivation: pick('motivation', CHARACTER_TEXT_LIMITS.motivation),
     flaw: pick('flaw', CHARACTER_TEXT_LIMITS.flaw),
     speechTics: raw.speechTics !== undefined ? toText(raw.speechTics, CHARACTER_TEXT_LIMITS.speechTics) : (raw.speech_tics !== undefined ? toText(raw.speech_tics, CHARACTER_TEXT_LIMITS.speechTics) : (base?.speechTics || '')),
+    speechExamples: raw.speechExamples !== undefined ? toStrArray(raw.speechExamples, { maxItems: 3, maxLen: 120 }) : (raw.speech_examples !== undefined ? toStrArray(raw.speech_examples, { maxItems: 3, maxLen: 120 }) : (base?.speechExamples || [])),
+    speechAvoid: pick('speechAvoid', CHARACTER_TEXT_LIMITS.speechAvoid) || (raw.speech_avoid !== undefined ? toText(raw.speech_avoid, CHARACTER_TEXT_LIMITS.speechAvoid) : ''),
     arc: pick('arc', CHARACTER_TEXT_LIMITS.arc),
     relations: raw.relations !== undefined ? normalizeRelations(raw.relations) : (base?.relations || []),
     appearIn: raw.appearIn !== undefined ? toStrArray(raw.appearIn, { maxItems: 30, maxLen: 30 }) : (raw.appear_in !== undefined ? toStrArray(raw.appear_in, { maxItems: 30, maxLen: 30 }) : (base?.appearIn || [])),
@@ -126,7 +130,7 @@ export function buildBibleFromOutline({ projectId, outline, existingBible = null
     const base = prevChars.get(c.name) || null;
     const rec = normalizeCharacter({
       name: c.name, role: c.role, identity: c.identity, appearance: c.appearance, traits: c.traits,
-      motivation: c.motivation, flaw: c.flaw, speechTics: c.speechTics, arc: c.arc,
+      motivation: c.motivation, flaw: c.flaw, speechTics: c.speechTics, speechExamples: c.speechExamples, speechAvoid: c.speechAvoid, arc: c.arc,
       source: 'outline', currentState: base?.currentState || '故事开始前',
       relations: base?.relations || [], appearIn: base?.appearIn?.length ? base.appearIn : inferAppearIn(c.name, outline),
       short: '', detailed: '', plotFunction: '',
@@ -172,6 +176,7 @@ export function mergeBibleUpdate(bible, update, { chapter = null, source = 'auto
       target = normalizeCharacter({
         name: u.name, role: u.role || '核心配角', identity: u.identity || '', appearance: u.appearance, traits: u.traits,
         relations: u.relations, currentState: u.currentState, plotFunction: u.plotFunction, detailed: u.detailed,
+        speechExamples: u.speechExamples, speechAvoid: u.speechAvoid,
         appearIn: u.appearIn.length ? u.appearIn : (chapterLabel ? [chapterLabel] : []), source: 'written',
       }, null, nowIso);
       chars.push(target);

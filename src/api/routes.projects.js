@@ -340,12 +340,16 @@ export function registerProjectRoutes(router, services) {
   router.post('/api/v1/projects/:id/auto-write', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: JSON_LIMIT });
     for (const key of Object.keys(body)) {
-      if (key !== 'fromChapterId') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+      if (!['fromChapterId', 'limit', 'after'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
     }
     if (body.fromChapterId !== undefined && body.fromChapterId !== null && typeof body.fromChapterId !== 'string') {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'fromChapterId 必须是字符串', { status: 400, details: { field: 'fromChapterId' } });
     }
-    const r = await services.autoWriteService.start(params.id, { fromChapterId: body.fromChapterId || undefined });
+    // v0.5.0：limit（'all' | 正整数；1=写完本章，默认 all）与 after（'pause'|'cancel'，默认 pause）；
+    // 合法性由 autoWriteService.sanitizeAutoWriteOptions 统一校验（非法 → 400）。
+    const r = await services.autoWriteService.start(params.id, {
+      fromChapterId: body.fromChapterId || undefined, limit: body.limit, after: body.after,
+    });
     sendOk(res, { taskId: r.task.id, status: r.task.status, task: r.task, pendingChapterIds: r.pendingChapterIds, state: r.state }, 202);
   });
 
@@ -362,6 +366,20 @@ export function registerProjectRoutes(router, services) {
   router.post('/api/v1/projects/:id/auto-write/cancel', async ({ res, params }) => {
     const state = await services.autoWriteService.cancel(params.id);
     sendOk(res, { cancelling: true, ...state });
+  });
+
+  // v0.5.0：运行中一次性指令「写完本章后暂停 / 写完本章后取消」，action=null 撤销（不打断当前生成）
+  router.post('/api/v1/projects/:id/auto-write/stop-after-chapter', async ({ req, res, params }) => {
+    const body = await readJsonBody(req, { limit: 4 * 1024 });
+    for (const key of Object.keys(body)) {
+      if (key !== 'action') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const action = body.action === undefined ? null : body.action;
+    if (action !== null && action !== 'pause' && action !== 'cancel') {
+      throw new AppError(ErrorCodes.VALIDATION_ERROR, "action 只能是 'pause'、'cancel' 或 null（撤销）", { status: 400, details: { field: 'action' } });
+    }
+    const state = await services.autoWriteService.stopAfterChapter(params.id, action);
+    sendOk(res, state);
   });
 
   router.get('/api/v1/projects/:id/auto-write', async ({ res, params }) => {

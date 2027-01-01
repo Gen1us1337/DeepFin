@@ -110,3 +110,18 @@ $ node tests/ui/desktop-smoke.mjs
 ## v0.4.2 合并收尾增补（原生保存导出步骤，共 10 步）
 - 启动环境新增 DEEPFIN_SAVE_DIR=<exe 目录>/save-out（测试钩子：跳过原生保存对话框直接落盘，走同一写入/回退逻辑），启动前创建该目录；cleanupCandidates/清理白名单加入 save-out（仅 exe 目录下）。
 - 新增「桌面原生保存（v0.4.2）」步骤（位于画图工坊之后、关闭提示框之前）：API POST /taste/questionnaire 生成临时画像 → #/taste 等导出按钮可用 → 点「导出 Markdown」→ 断言 toast「已保存：我的口味卡片.md」且 save-out/我的口味卡片.md 存在、开头「# 我的口味卡片」→ 把 save-out/我的口味卡片.html 设为只读（chmod 0444）→ 点「导出 HTML 卡片」→ 写入 EPERM → 自动回退 data/exports/我的口味卡片.html → 断言 .modal-save-fallback 显示「所选位置没有写入权限」、完整路径等于 <dataDir>/exports/我的口味卡片.html、含「复制路径」「知道了」按钮、路径字体 13px；HTML 文件存在且含 <html 与「我的口味卡片」→ 截图 docs/screenshots/desktop-exe-save-fallback.png → 点复制路径（等待含「复制」toast，失败容错）→ 点知道了关闭弹窗；JS/CSP 0。
+
+## v0.5.0 增补
+- 单书页：紧凑头部检查 + 书籍信息抽屉（含分析方式/选项/补充说明/历史版本/费用估算/评分说明）与截图 desktop-exe-book-info.png。
+- 创作台：标题/对话/导出 + 5 个入口；章节抽屉默认收起，点入口展开 aria-expanded=true，再点同入口收起；文字断言适配新入口名。
+- 画图工坊：等待改为 .art-summary-bar；中间含开始画图主按钮与图片库；生成设置抽屉默认收起→点入口展开（15 预设/人物空态）→打开参考章节多选（搜索框+列表）截图 desktop-exe-art-drawer.png→关抽屉截 desktop-exe-art.png。
+- 关闭提示框：点 × 后等待 2.2s，断言 #closeDialogRoot .cd-box 仍只有 1 个且可见、3 按钮可用；读取 <userData>/desktop-startup.log 新片段含 `renderer ack received; fallback timer canceled` 且无 `native fallback` / `renderer ack timeout`；随后取消/最小化/关闭应用/exit 0/端口释放流程保持。
+- 仍使用隔离副本 exe（tests/.tmp/desktop-exe-vXXX）与随机端口，DEEPFIN_SAVE_DIR 钩子不变。
+
+
+### v0.5.0 最终实测（2027-01-01）
+- 10/10 步通过（62.7s）；隔离副本 `tests/.tmp/desktop-exe-v050`，测完已删除；launchEnv 新增 `PORT=<freePort>`（本次 49550）并断言 `found.port !== 8787`，不再占用用户 8787；cleanup 仍只清理本次新建的 data/.deepfin-runtime/save-out。
+- 关闭框日志断言改为读取整个 `<userData>/desktop-startup.log`：含 `renderer ack received; fallback timer canceled`，不含 `native fallback`/`renderer ack timeout`（首次断言误把 logBefore 取在 ack 之后，已修）；等待 2.2s 单框断言通过。
+- 空作品画图步骤：无人物/无章节时参考章节入口按 sceneDisabled 为 disabled（只断言入口存在+禁用），多选面板展开由浏览器 E2E 覆盖；desktop-exe-art-drawer.png 截抽屉（人物空态/预设/参考章节入口）。
+- 刷新 9 张 desktop-exe 截图（新增 book-info、art-drawer）；docs/screenshots 共 121 张（105 浏览器/工作流 + 7 开发窗口 + 9 最终 exe）。
+

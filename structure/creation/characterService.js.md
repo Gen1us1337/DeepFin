@@ -57,3 +57,8 @@ const r = await characterService.generateImage(pid, cid, { prompt:'站在柜台�
 - `generateImage(projectId, characterId, {prompt,size,seed,signal,override=null})`（旧人物形象图接口兼容）：`image.ensureConfigured({taskId:'image.generate', override})`，仅 MODEL_NOT_CONFIGURED 转 `IMAGE_MODEL_NOT_CONFIGURED`；`image.generate({..., taskId:'image.generate', override})`。
 - `_notConfiguredError()` 文案指向模型与思考；`details.setting='imageModel.apiKey'` + `channelsSetting:'channels'` + `taskId`。
 
+
+## v0.5.0 增补（口吻字段 + 每次单张）
+- 人物提取（`extractCharacters` 合并）：新人物 `normalizeCharacter` 传入 `speechExamples/speechAvoid`；已有且非空的 `speechExamples/speechAvoid` 用 setIf 更新（来源 sanitizeCharacterExtract 清洗为 ≤3 句/≤120 字、≤120 字；旧数据缺失为空）。
+- `generateImage(...)`：`image.generate` 显式 `n: 1`（上游 batch_size=1），尺寸链/备用模型重试保留，每次只保存 1 张；返回结构不变。
+

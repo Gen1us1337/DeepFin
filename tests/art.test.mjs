@@ -451,3 +451,66 @@ test('画图工坊 · 图库编辑/插入章节/删除与宽高解析：图注�
     assert.ok(PNG_1X1_NO_BRACE.length > 0 && state.imageCalls >= 2);
   } finally { await t.closeAll(); }
 });
+
+test('v0.5.0 画图工坊 · 参考章节多选（≤5、去重、按章号顺序、每章≤1500字/合计≤4500字、兼容旧 chapterId）与每次只生成一张（batch_size=1）', async () => {
+  const t = await setup();
+  try {
+    const { api, state } = t;
+    const { pid, cids, characters } = await newProject(api);
+    const char = characters[0];
+    assert.ok(cids.length >= 3, '测试需要至少 3 章大纲');
+    for (const [i, text] of [[0, '甲'.repeat(1700)], [1, '乙'.repeat(1700)], [2, '丙'.repeat(1700)]]) {
+      const put = await api(`/api/v1/projects/${pid}/chapters/${cids[i]}`, { method: 'PUT', body: { content: text } });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+    }
+    const before = state.sceneCalls;
+    const r = await api(`/api/v1/projects/${pid}/scene-description`, { method: 'POST', body: { characterId: char.id, chapterIds: [cids[2], cids[0], cids[2]] } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.data.chapterIds, [cids[0], cids[2]], '去重并按章号顺序');
+    assert.equal(r.body.data.chapterId, cids[0], '旧单值字段兼容为首章');
+    assert.equal(state.sceneCalls, before + 1);
+    const prompt = state.lastScenePrompts.at(-1).user;
+    const i1 = prompt.indexOf('【第 1 章');
+    const i3 = prompt.indexOf('【第 3 章');
+    assert.ok(i1 >= 0 && i3 > i1, '提示词按章号顺序包含所选章节（带章号/标题）');
+    assert.ok(!prompt.includes('【第 2 章'), '未选章节不参与');
+    assert.ok(prompt.includes('甲'.repeat(1500)) && !prompt.includes('甲'.repeat(1501)), '单章摘录 ≤1500 字');
+    assert.ok(prompt.includes('丙'.repeat(1500)) && !prompt.includes('丙'.repeat(1501)), '后续章节同样按每章上限摘录');
+    assert.ok(!prompt.includes('乙'.repeat(100)), '未选章节正文不应进入提示词');
+
+    // 兼容旧 chapterId；chapterId + chapterIds 合并去重
+    const legacy = await api(`/api/v1/projects/${pid}/scene-description`, { method: 'POST', body: { characterId: char.id, chapterId: cids[1] } });
+    assert.equal(legacy.status, 200, JSON.stringify(legacy.body));
+    assert.deepEqual(legacy.body.data.chapterIds, [cids[1]]);
+    const merged = await api(`/api/v1/projects/${pid}/scene-description`, { method: 'POST', body: { characterId: char.id, chapterId: cids[1], chapterIds: [cids[1], cids[0]] } });
+    assert.equal(merged.status, 200, JSON.stringify(merged.body));
+    assert.deepEqual(merged.body.data.chapterIds, [cids[0], cids[1]]);
+
+    // 校验：超 5 → 400；非数组/非法元素 → 400；不存在 → 404；均不调用模型
+    const calls0 = state.sceneCalls;
+    for (const [body, status, code, label] of [
+      [{ chapterIds: [cids[0], cids[1], cids[2], 'c4', 'c5', 'c6'] }, 400, 'VALIDATION_ERROR', '超过 5 章'],
+      [{ chapterIds: cids[0] }, 400, 'VALIDATION_ERROR', '不是数组'],
+      [{ chapterIds: [123] }, 400, 'VALIDATION_ERROR', '非法元素'],
+      [{ chapterIds: [''] }, 400, 'VALIDATION_ERROR', '空字符串'],
+      [{ chapterIds: [cids[0], 'ch_missing'] }, 404, 'CHAPTER_NOT_FOUND', '章节不存在'],
+    ]) {
+      const e = await api(`/api/v1/projects/${pid}/scene-description`, { method: 'POST', body });
+      assert.equal(e.status, status, `${label}：${JSON.stringify(e.body).slice(0, 120)}`);
+      assert.equal(e.body.error.code, code, label);
+    }
+    assert.equal(state.sceneCalls, calls0, '校验失败不调用模型');
+
+    // E：每次生成只调用一次、只保存一张；上游 batch_size=1
+    const genBase = state.imageCalls;
+    const imgBefore = (await api(`/api/v1/projects/${pid}/images`)).body.data.items.length;
+    const gen = await api(`/api/v1/projects/${pid}/images/generate`, { method: 'POST', body: { characterId: char.id, sceneDescription: '林晚站在旧钟下，手里捏着退信，海雾漫过脚边' } });
+    assert.equal(gen.status, 201, JSON.stringify(gen.body));
+    assert.equal(state.imageCalls, genBase + 1, '只调用一次图像生成');
+    const req = t.mock.requests.filter((x) => x.path === '/v1/images/generations').at(-1);
+    assert.equal(req.body.batch_size, 1, '上游 batch_size 必须为 1（每次只生成一张）');
+    const lib = (await api(`/api/v1/projects/${pid}/images`)).body.data.items;
+    assert.equal(lib.length, imgBefore + 1, '只新增 1 张图片');
+  } finally { await t.closeAll(); }
+});
+

@@ -109,3 +109,57 @@ test('v0.4.2 单元：主进程/预加载/渲染层接线存在（关闭拦截 +
   assert.ok(preload.includes("'close:request'") && preload.includes("'close:respond'") && preload.includes('onCloseRequest') && preload.includes('respondClose'));
   assert.ok(preload.includes("['minimize', 'close', 'cancel'].includes(choice)"));
 });
+
+test('v0.5.0 单元：CloseGate 应答闸门——ack 取消回退；无 ack 才回退原生；迟到 ack 收起应用内弹窗', async () => {
+  const timers = new Map(); let tid = 0; const cleared = []; const fallbacks = [];
+  const setTimer = (fn, ms) => { tid += 1; const id = tid; timers.set(id, { ms, fn: () => { timers.delete(id); fn(); } }); return id; };
+  const clearTimer = (id) => { cleared.push(id); timers.delete(id); };
+  const gate = new flow.CloseGate({ timeoutMs: 1500, setTimer, clearTimer, onFallback: (rid) => fallbacks.push(rid) });
+
+  // 1) 渲染层显示后立即 ack → 取消 1.5s 回退定时器，onFallback 永不触发
+  gate.begin('r1');
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].ms, 1500);
+  assert.equal(gate.ack('r1'), 'cancel-timer');
+  assert.equal(timers.size, 0);
+  assert.equal(fallbacks.length, 0);
+  assert.equal(gate.state().mode, 'acked');
+  assert.equal(gate.ack('r1'), 'ignore', '同一请求重复 ack 不应重复处理');
+  gate.finish();
+
+  // 2) 1.5s 内没有任何 ack → 定时器到期才进入 native 回退并触发 onFallback
+  gate.begin('r2');
+  assert.equal(fallbacks.length, 0);
+  [...timers.values()][0].fn();
+  assert.deepEqual(fallbacks, ['r2']);
+  assert.equal(gate.state().mode, 'native');
+  // 3) 原生回退已弹出、ack 迟到 → 通知收起应用内弹窗
+  assert.equal(gate.ack('r2'), 'dismiss-renderer');
+  gate.finish();
+
+  // 4) 无待处理请求的迟到 ack → dismiss；上一轮 requestId 不得误伤新请求
+  assert.equal(gate.ack('r2'), 'dismiss-renderer');
+  gate.begin('r3');
+  assert.equal(gate.ack('r2'), 'ignore');
+  assert.equal(timers.size, 1);
+  // 同一请求重发（confirm 阶段）重置计时；finish 清理定时器
+  gate.begin('r3');
+  assert.equal(timers.size, 1);
+  gate.finish();
+  assert.equal(timers.size, 0);
+  assert.equal(gate.state(), null);
+
+  // 5) 接线：main 用 CloseGate + close:ack；preload 暴露受控 ackCloseRequest；closeDialog 显示后立即 ack 且按 requestId 收起
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const root = path.resolve(import.meta.dirname, '..');
+  const main = await fs.readFile(path.join(root, 'electron', 'main.cjs'), 'utf8');
+  const preload = await fs.readFile(path.join(root, 'electron', 'preload.cjs'), 'utf8');
+  const dlg = await fs.readFile(path.join(root, 'public', 'js', 'closeDialog.js'), 'utf8');
+  assert.ok(main.includes('new CloseGate(') && main.includes("ipcMain.on('close:ack'") && main.includes("dismissRendererCloseDialog(win, requestId)"));
+  assert.ok(main.includes('closeGate.ack(requestId)') && main.includes('closeGate.begin(pending.requestId)') && main.includes('closeGate.finish()'));
+  assert.ok(preload.includes('ackCloseRequest') && preload.includes("ipcRenderer.send('close:ack'"));
+  assert.ok(dlg.includes('ackCloseRequest') && dlg.includes('ackCloseRequest?.({ requestId: data.requestId })'));
+  assert.ok(/显示 → 立即 ack/.test(dlg) && dlg.includes('payload.requestId !== current.requestId'));
+});
+

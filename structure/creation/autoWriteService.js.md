@@ -32,3 +32,12 @@ await autoWriteService.cancel(pid);      // task.result.cancelled === true
 ### 增补（v0.2.0）
 - `_assertConfigured()` 调 `this.llm.ensureConfigured('chapter.write')`（按任务校验文本模型）；逐章写作/自检/圣经更新由 `chapterService.generate` / `consistencyService.checkChapter` / `bibleService.updateFromChapter` 内部按各自任务 id（chapter.write / consistency / bible.update）解析模型与思考强度。自动连写不支持 override（使用默认任务分配）。
 
+
+## v0.5.0 增补（limit / after / 一次性指令 / 新状态字段）
+- 新增导出 `sanitizeAutoWriteOptions({limit, after}) -> {limit, after}`：limit 仅 'all' 或正整数（1=写完本章）；after 仅 'pause'|'cancel'，默认 pause；非法抛 400 VALIDATION_ERROR（details.field）。内部 `withAutoWriteDefaults(state)` 兼容旧 autowrite.json（缺字段补 all/pause/0/false/null）。
+- `start(projectId, {fromChapterId, limit, after})`：写状态 limit/after/batchWritten=0/writtenThisRun=0/limitReached=false/afterChapterAction=null/stopReason=null；任务 meta 带 limit/after；control 增 limit/after/batchWritten/writtenThisRun/limitPaused/limitReached/afterChapter。
+- `_run`：只统计本次新写完章节；generate 成功后 batchWritten++/writtenThisRun++ 并持久化；每章全部写后步骤完成后：一次性指令 pause→paused=true（stopReason=after-chapter-pause，active 仍 true）、cancel→优雅结束（after-chapter-cancel）；再检查 limit（若还有剩余可写章）：after=cancel→stopByAfter='limit-cancel'、limitReached=true；after=pause→paused=true、limitPaused=true、stopReason='limit-pause'（等 resume 唤醒）；循环顶部 sync control.batchWritten。剩余不足时自然 all-done。
+- `resume`：若 limitPaused → 清零 batchWritten/limitReached、stopReason=null 后继续（新一批，额度同 limit）；手动/一次性暂停继续不清零。`pause` 设 stopReason=user-pause（若空）。`cancel`（立即取消）清 afterChapter、abort 当前请求，最终 stopReason=user-cancel、cancelled=true。
+- 新增 `stopAfterChapter(projectId, action)`：action 'pause'|'cancel'|null（撤销；其它 400）；需活动 control/task（否则 409 AUTO_WRITE_NOT_ACTIVE）；写 control.afterChapter 与 state.afterChapterAction，返回 state；不打断当前生成。
+- 结果/状态字段：limit、after、batchWritten、writtenThisRun、limitReached、afterChapterAction、stopReason（all-done|limit-pause|limit-cancel|after-chapter-pause|after-chapter-cancel|user-pause|user-cancel|interrupted|error）；result 同步含上述（afterChapterAction 除外）；旧字段保留。超时/异常分支 stopReason=error；陈旧收敛置 interrupted。
+

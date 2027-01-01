@@ -64,7 +64,8 @@ test('S3 retrieveExamples：同场景优先（≥2 条即止）、不足时通�
   assert.equal(calls[0].sceneType, '对话');
   assert.equal(r.items.length, 2); assert.equal(r.sceneTypeMatched, 2); assert.equal(r.sceneTypeApplied, '对话');
   assert.ok(r.items.every((i) => i.sceneType === '对话'));
-  assert.ok(formatExamplesForPrompt(r.items).includes('（对话·'));
+  // v0.5.0：例句格式改为短标签锚点 [对话]/[叙述]（去掉场景·文风鉴赏格式）
+  assert.ok(formatExamplesForPrompt(r.items).includes('[对话]'));
 
   // 同场景不足 2 条 → 通用补齐（不重复同一 id）
   calls.length = 0;
@@ -228,7 +229,7 @@ test('S3/S6：写作上下文按本章大纲/要求推断场景并优先检索�
     assert.equal(r.status, 200, JSON.stringify(r.body));
     let prompt = state.lastChapterPrompts[state.lastChapterPrompts.length - 1].user;
     assert.ok(prompt.includes('检索到的口味例句'), '应包含例句段');
-    assert.ok(prompt.includes('（对话·'), '应优先注入对话场景例句（场景前缀）');
+    assert.ok(prompt.includes('[对话]'), '应优先注入对话场景例句（短标签锚点 [对话]）');
     assert.ok(prompt.includes('【视角 / 角色口吻参照') && prompt.includes('角色口吻·林晚'), 'S6：大纲含林晚应注入其口吻');
     assert.ok(prompt.includes('克制、简短、嘴硬') && prompt.includes('例句：') && prompt.includes('—— 第 1 章'), 'S6：口吻描述与逐字例句应进入提示词');
     assert.equal(r.body.data.meta.sceneType, '对话');

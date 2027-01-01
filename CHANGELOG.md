@@ -2,6 +2,25 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.5.0] — 2027-01-01
+
+v0.5.0：**关闭提示框不再双弹**（ack 闸门）· **三处页面入口化 + 右侧浮层抽屉 + 放松排版**（创作台 / 画图工坊 / 单书页）· **画图参考章节多选（≤5）** · **全自动连写限额与一次性指令**（写完本章 / 自定义 N 章后暂停或取消）· **画图每次只生成一张、只调用一次** · **去 AI 味 P0+P1**（具体写作约束、人物口吻卡、最近原文锚点、原文引文锚点、例句短锚点、口吻示范/禁用腔调字段）。发布说明与真实 A/B 数据见 [docs/RELEASE_NOTES_v0.5.0.md](docs/RELEASE_NOTES_v0.5.0.md)。**不推 GitHub、不建 Release**。
+
+### 改动摘要
+- **关闭提示框**：`electron/closeFlow.cjs` 新增 `CloseGate`；`close:request` 带 `requestId`；`preload.ackCloseRequest` → IPC `close:ack`；`closeDialog.js` 显示后立即 ack；main 收到 ack 取消 1.5s 原生回退，只有超时才原生回退，原生已出/无待处理请求的迟到 ack → `close:dismiss {requestId}` 收起应用内框；重复点 × 不叠框不重开计时；其余按钮/二次确认不变。
+- **入口化 + 放松排版**：创作台顶部只留返回/作品名/状态/导出/删除；5 个入口（章节/人物/大纲/故事圣经/作品设置）展开右侧浮层抽屉，中间占满；画图工坊中间 = 结果 + 图片库 + 配置摘要，生成设置进「生成设置」抽屉；单书页顶部只留返回/书名/状态/主按钮 +「书籍信息」抽屉（封面/作者/字数/章数/评分说明/分析方式/分析选项/临时模型/编辑档案/历史版本/用量与费用等）。正文 14px、最小字号 12px、行高 1.6–1.75、按钮/输入 36px、分段 36px、图标 ≥32px；气泡 12×16、chips gap 8、草稿卡不叠字、故事圣经/大纲单列、`.studio-page` 100% 高；无 zoom/scale；1100×720、1263×812、1440×900、1920×1080 走查。
+- **参考章节多选**：`art.js` 改为按钮 + 按卷分组可搜索复选列表 + 已选可移除 chips（上限 5、按章号顺序）；`artService.generateSceneDescription` 新增 `chapterIds`（≤5 去重、超 5/非法 400、不存在 404、兼容旧 `chapterId`）；按章号读取摘录（每章 ≤1500、合计 ≤4500 字）拼进提示词（`prompts.buildSceneDescriptionMessages` 上限 4600 字符）。
+- **全自动连写**：`start` 支持 `limit`（all|正整数）与 `after`（pause|cancel）；只统计本次新写完章；limit 达到后 pause（可继续开新一批、计数清零、额度同 limit）或 cancel（优雅结束 stopReason=limit-cancel）；新增 `POST /projects/:id/auto-write/stop-after-chapter {action:'pause'|'cancel'|null}` 一次性指令（可撤销、不打断当前章）；「立即取消」保留；状态/结果新增 limit/after/batchWritten/writtenThisRun/limitReached/afterChapterAction/stopReason（旧 autowrite.json 兼容）；前端连写卡新增本次连写/写完后分段、自定义 N 默认 5 并记住、运行中待生效+撤销、立即取消文案区分。
+- **画图单张**：`artService.generateImage`/`characterService.generateImage` 显式 `n:1`（上游 batch_size=1），不提供多张/多候选；换尺寸/备用模型重试保留。
+- **去 AI 味 P0+P1**：`prompts.js`：CHAPTER_SYSTEM 具体约束（1 主场景、2~3 动作+1 生活物件、禁情绪告知/微表情、对话像人、标签规则、长短句、禁排比/段尾升华、少万能词）；buildChapterMessages 新增【人物口吻卡】【最近原文锚点】；EDIT_SYSTEM/buildEditMessages 续写读最后 1200 字+最近原文、前 2~3 句接住、不重起总结，润色保留语气词/口误/重复/停顿不改顺；OUTLINE/CHARACTERS schema 新增可选 speech_examples/speech_avoid。`context.js`：buildRecap 上一章结尾 800→1300 + 开头 300 字（短章给全文）；新增 buildCharacterVoiceCards（speechTics+traits+detailed+2 句示范，每人 ≤300 字）与 buildRecentAnchor（上章结尾 1300 + 开头 300 + 上上章结尾 500，≤2400 字）；口味档案结论后附 2–4 条原文引文（≤80 字、跳过金句、去鉴赏格式）；formatExamplesForPrompt 改 `[叙述/对话/情节] “原文”` 最多 3 条。`validate.js`/`bibleService.js`/`characterService.js` 清洗/合并/持久化口吻字段（旧数据兼容）；`work.js` 故事圣经/人物详情可看可改口吻字段。`clicheWords.js` 词表增补至 123 条 + 独立句式列表 DEFAULT_CLICHE_PATTERNS，接到避免约束/提示词（只作提示）。
+- **旧断言与版本**：v0.4.3 遗留 max_tokens 断言更新为官方 DeepSeek 393216（testConnection 64）；版本 0.5.0（package/lock、启动器 0.5.0.0、settings 兜底、api/projects-api 版本/UA/更新检查 mock v0.6.0）；新增 tests/v050-voice.test.mjs、tests/smoke/real-ab-voice.mjs；tests/helpers mock 适配待处理正文新标题；E2E 全量适配并新增抽屉/多选/连写选项/单张/1263×812 步骤；desktop-smoke 新增书籍信息/抽屉/等 2.2s 不双弹（日志确认 ack）。文档：RELEASE_NOTES_v0.5.0、API/FRONTEND/DEVELOPMENT/DESKTOP/MODELS、README、README-user（v0.5.0，61 锚点保持）、CHANGELOG、structure 文档（新增 2 份，共 170 份）。
+
+### A/B（真实模型，详见发布说明）
+- deepseek-flash，温度 0.85，thinking=off，旧 vs 新各 2 章共 4 次调用全部成功；输入 tokens old 2903 / new 5466，输出 old 1350 / new 1720；估算费用（官方 flash 高峰价）old ¥0.0166 / new ¥0.0247 / 合计 ¥0.0413；自动计数（套话/千字、微表情、心理告知、升华预告、万能声线）两版均为 0；新版落地动作与生活细节更具体、篇幅更长；未做人工盲评。
+
+### 验证
+- **验证**：`npm test` **176/176 通过**（70.4s）；浏览器 E2E **46/46 步通过**（350.4s；108 次截图/106 唯一路径；JS/CSP 0，预期内 2 条 409 网络日志）；desktop-smoke **10/10 步通过**（62.7s；隔离副本、非 8787 端口 49550；关闭框等 2.2s 单框 + ack 日志）；`docs/screenshots/` 121 张（105 浏览器/工作流 + 7 开发窗口 + 9 最终 exe）；三个 exe：portable 80,580,228 B / `c7fa2cf1609be53d29feb5d55aee84802f0043abf74c6a2f594a16e59aea08a3`，Setup 87,974,843 B / `11f5821115f8f895dd77fc40cf1363e20f353dc82576e088a665b850d45a43c1`，启动器 14,336 B / `8913e996f6e5f32aebe7cafed378b2d4ea384e5c20cc98430e37cbd7a9778d00`（0.5.0.0）；均已复制到 `dist/`；本地 commit（不 push/不建 Release）。
+
 ## [0.4.3] — 2027-01-01
 
 v0.4.3：依据用户选择的思考模式，官方 DeepSeek 的所有生成类文本请求（`chat()` / `chatJson()` / `chatStream()`）自动把 `max_tokens` 调到官方最高值 **384K（393216）**，不再受调用方 8192/700/900/6000 等小预算限制；其它供应商保持原值不变；连通测试 `testConnection` 例外（`autoMaxTokens:false`，保持 64）。本轮按要求未跑测试，直接打包；发布说明见 [docs/RELEASE_NOTES_v0.4.3.md](docs/RELEASE_NOTES_v0.4.3.md)。**不推 GitHub、不建 Release**。

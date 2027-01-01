@@ -218,6 +218,7 @@ export async function renderBook(container, ctx) {
     loading: true, error: '', notFound: false, book: null, profile: null, chapters: [], analysis: null,
     task: null, cancelling: false, startError: '', startErrorAction: '', lastOutcome: null, showOriginal: false, openChapters: new Set(), previews: {},
     modelSettings: null, analysisOptionsOpen: false, pricing: null, analysisSession: null,
+    drawerOpen: false, // v0.5.0：右侧「书籍信息」浮层抽屉，默认收起
     analysisOverride: { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } },
     // v0.2.0 阶段 2
     tab: 'auto', mode: null, modeTouched: false,
@@ -952,34 +953,56 @@ export async function renderBook(container, ctx) {
     const lrStatusLabel = lr ? ({ completed: '完成', partial: '部分完成', cancelled: '已取消', failed: '失败', interrupted: '已中断' }[lr.status] || lr.status || '') : '';
     const lrErrMsg = lr && lr.status === 'failed' ? (lr.error?.message || state.analysis?.lastError?.message || '') : '';
     const lastRunHtml = lr ? `<div class="bh-run tiny muted">本次用量：${esc(lrModeLabel)} · ${esc(lrStatusLabel)} · ${Number(lr.usage?.calls) || 0} 次调用 · ${usageSummaryText()}${lr.usage?.embeddingCalls ? ` · 向量 ${lr.usage.embeddingCalls} 次` : ''} · 用时 ${(Math.max(0, Number(lr.durationMs) || 0) / 1000).toFixed(1)} 秒${lrErrMsg ? ` · 原因：${esc(clip(lrErrMsg, 90))}` : ''} · 会话 ${state.analysisSession?.batchesCount || 0} 批 / rev ${state.analysisSession?.revision ?? 0}${state.analysisSession?.rollingSummary ? ` · ${esc(clip(state.analysisSession.rollingSummary, 60))}` : ''}</div>` : '';
-    return `<div class="page report-page">
-      <a class="back-link" href="#/library">${icon('arrow-left')} 返回参考书库</a>
-      <section class="card book-head">
-        ${coverHtml(b.title, b.author || '佚名', b.id)}
-        <div class="bh-main">
-          <div class="bh-tags">${b.sample ? '<span class="tag accent">示例数据</span>' : ''}${tags}${statusTag}${staleBadge}</div>
-          <h1 class="bh-title">${esc(b.title || '未命名')}</h1>
-          <div class="bh-meta"><span>${esc(b.author || '佚名')}</span><span class="sep">·</span><span>${fmtWords(b.charCount || 0)}</span><span class="sep">·</span><span>${b.chapterCount || 0} 章</span>${Number(b.imageCount) > 0 ? `<span class="sep">·</span><span>${Number(b.imageCount)} 张原书插图（仅预览/阅读显示，口味分析只用文字）</span>` : ''}${b.formatName ? `<span class="sep">·</span><span>${esc(b.formatName)}</span>` : ''}</div>
-          <div class="bh-time">${icon('clock')} ${b.analysis?.lastAnalyzedAt ? `上次总评：${esc(fmtDateTime(b.analysis.lastAnalyzedAt))}（${esc(timeAgo(b.analysis.lastAnalyzedAt))}）` : '还没有总评 · 逐章分析全部完成后会自动总评，也可分析任意几章后点「立即总评」'}</div>
+    const infoDrawerHtml = state.drawerOpen ? `<div class="app-drawer-overlay book-drawer-overlay" data-book-action="close-info" aria-hidden="true"></div>
+      <aside class="app-drawer book-drawer" id="bookInfoDrawer" role="dialog" aria-modal="false" aria-label="书籍信息">
+        <div class="app-drawer-head"><h2 class="app-drawer-title">${icon('info')} 书籍信息</h2><button type="button" class="icon-btn app-drawer-close" data-book-action="close-info" aria-label="收起书籍信息" title="收起">${icon('x')}</button></div>
+        <div class="app-drawer-body">
+          <div class="book-info-top">
+            ${coverHtml(b.title, b.author || '佚名', b.id)}
+            <div class="bh-main">
+              <div class="bh-tags">${b.sample ? '<span class="tag accent">示例数据</span>' : ''}${tags}</div>
+              <div class="bh-meta"><span>${esc(b.author || '佚名')}</span><span class="sep">·</span><span>${fmtWords(b.charCount || 0)}</span><span class="sep">·</span><span>${b.chapterCount || 0} 章</span>${Number(b.imageCount) > 0 ? `<span class="sep">·</span><span>${Number(b.imageCount)} 张原书插图（仅预览/阅读显示，口味分析只用文字）</span>` : ''}${b.formatName ? `<span class="sep">·</span><span>${esc(b.formatName)}</span>` : ''}</div>
+              <div class="bh-time">${icon('clock')} ${b.analysis?.lastAnalyzedAt ? `上次总评：${esc(fmtDateTime(b.analysis.lastAnalyzedAt))}（${esc(timeAgo(b.analysis.lastAnalyzedAt))}）` : '还没有总评 · 逐章分析全部完成后会自动总评，也可分析任意几章后点「立即总评」'}</div>
+            </div>
+          </div>
           ${ratingHtml}
           ${lastRunHtml}
+          <div class="book-info-section">
+            <div class="book-info-title">分析设置</div>
+            <div class="row wrap gap-8">
+              <label class="bh-mode"><span class="tiny muted">分析方式</span><select class="input sm" data-book-mode aria-label="分析方式" ${running ? 'disabled' : ''}><option value="chapter" ${mode === 'chapter' ? 'selected' : ''}>逐章分析（默认）</option><option value="whole" ${mode === 'whole' ? 'selected' : ''}>整本分析</option></select></label>
+              <button type="button" class="btn ghost sm" data-book-action="toggle-analysis-options" aria-expanded="${state.analysisOptionsOpen}" ${running ? 'disabled' : ''}>${icon('sliders')} 分析选项${buildAnalysisOverride() ? ' · 已自定义' : ''}</button>
+              <button type="button" class="btn secondary sm" data-book-action="edit-supplement" ${running ? 'disabled' : ''}>${icon('edit')} 补充说明</button>
+              <button type="button" class="btn secondary sm" data-book-action="edit-profile" ${done && !running ? '' : 'disabled'} title="${done ? '手动编辑总体画像、各层要点、文风打分与视角口吻' : '生成档案后才能手动编辑'}">${icon('sliders')} 编辑档案</button>
+              <button type="button" class="btn secondary sm" data-book-action="profile-versions" ${done && !running ? '' : 'disabled'} title="${done ? '查看/恢复口味档案历史版本' : '生成档案后才能查看历史版本'}">${icon('clock')} 历史版本</button>
+            </div>
+            ${analysisOverridePanelHtml()}
+          </div>
+          <div class="book-info-section">
+            <div class="book-info-title">用量与费用估算</div>
+            <div class="tiny muted" data-book-price-estimate>${preRunEstimateHtml()}</div>
+            <div class="field-note">${state.analysis?.lastRun ? '「本次用量」在上方；费用仅为估算，以实际用量/账单为准。' : '还没有用量记录；开始分析后会显示本次用量与费用估算。'}</div>
+          </div>
+          <div class="field-note">分析方式、临时模型、分析选项等仅影响之后发起的分析；已生成的报告不变。</div>
         </div>
-        <div class="bh-actions">
-          <div class="row wrap gap-6 bh-primary-row">
+      </aside>` : '';
+    return `<div class="page report-page${state.drawerOpen ? ' has-info-drawer' : ''}">
+      <a class="back-link" href="#/library">${icon('arrow-left')} 返回参考书库</a>
+      <section class="card book-head book-head-compact">
+        <div class="bh-compact-main">
+          <div class="bh-tags">${statusTag}${staleBadge} ${b.sample ? '<span class="tag accent">示例数据</span>' : ''}</div>
+          <h1 class="bh-title">${esc(b.title || '未命名')}</h1>
+        </div>
+        <div class="bh-compact-actions">
+          <div class="row wrap gap-8 bh-primary-row">
             <button type="button" class="btn primary lg" data-book-action="analyze" ${(mainBtn.disabled || state.preparing) ? 'disabled' : ''}>${actionIcon('analyze', 'sparkles')} ${esc(actionLabel('analyze', mainBtn.label))}</button>
             ${canSummarize ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} lg ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${state.preparing === 'summarize' ? '准备中…' : (stale ? '立即总评 · 有更新' : '立即总评')}</button>` : ''}
+            <button type="button" class="btn secondary lg drawer-entry-btn book-info-toggle" data-book-action="toggle-info" aria-expanded="${state.drawerOpen}" aria-controls="bookInfoDrawer">${icon('info')} ${state.drawerOpen ? '收起书籍信息' : '书籍信息'}</button>
           </div>
           ${prepareCalloutHtml()}
-          <div class="row wrap gap-10 u-mt6"><span class="tiny muted" data-book-price-estimate>${preRunEstimateHtml()}</span></div>
-          <div class="row wrap gap-6">
-            <label class="bh-mode"><span class="tiny muted">分析方式</span><select class="input sm" data-book-mode aria-label="分析方式" ${running ? 'disabled' : ''}><option value="chapter" ${mode === 'chapter' ? 'selected' : ''}>逐章分析（默认）</option><option value="whole" ${mode === 'whole' ? 'selected' : ''}>整本分析</option></select></label>
-            <button type="button" class="btn ghost sm" data-book-action="toggle-analysis-options" aria-expanded="${state.analysisOptionsOpen}" ${running ? 'disabled' : ''}>${icon('sliders')} 分析选项${buildAnalysisOverride() ? ' · 已自定义' : ''}</button>
-            <button type="button" class="btn secondary sm" data-book-action="edit-supplement" ${running ? 'disabled' : ''}>${icon('edit')} 补充说明</button>
-            <button type="button" class="btn secondary sm" data-book-action="edit-profile" ${done && !running ? '' : 'disabled'} title="${done ? '手动编辑总体画像、各层要点、文风打分与视角口吻' : '生成档案后才能手动编辑'}">${icon('sliders')} 编辑档案</button>
-          </div>
-          ${analysisOverridePanelHtml()}
         </div>
       </section>
+      ${infoDrawerHtml}
       ${analysisPanelHtml()}
       ${(b.sample || degraded) && !running ? `<div class="callout ${degraded ? 'warn' : ''} u-mb12"><span>${icon(degraded ? 'info' : 'sparkles')}</span><div><b>${b.sample ? '这是示例数据' : '本次分析存在降级'}</b><div class="sub">${b.sample ? '由「载入示例数据」生成，未调用任何模型，仅用于浏览界面与体验流程；分析真实书籍后会由模型重新生成。' : `${degradedText(p)}${(p.warnings || []).length ? ' 详情：' + (p.warnings || []).slice(0, 2).map((w) => String(w).slice(0, 90)).join('；') : ''}`}</div></div></div>` : ''}
       <nav class="book-tabs" role="tablist" aria-label="单书页面">
@@ -2132,6 +2155,17 @@ export async function renderBook(container, ctx) {
     else if (action === 'edit-chapter-analysis') await openChapterAnalysisEditor(Number(btn.dataset.index));
     else if (action === 'toggle-ignored') await toggleIgnored(Number(btn.dataset.index));
     else if (action === 'toggle-original') { state.showOriginal = !state.showOriginal; paint(); }
+    else if (action === 'toggle-info' || action === 'close-info') {
+      const want = action === 'toggle-info' ? !state.drawerOpen : false;
+      if (state.drawerOpen === want) return;
+      state.drawerOpen = want;
+      paint();
+      requestAnimationFrame(() => {
+        if (!ctx.isActive()) return;
+        const target = want ? container.querySelector('#bookInfoDrawer .app-drawer-close') : container.querySelector('.book-info-toggle');
+        try { target?.focus(); } catch { /* ignore */ }
+      });
+    }
     else if (action === 'toggle-analysis-options') { state.analysisOptionsOpen = !state.analysisOptionsOpen; paint(); }
     else if (action === 'reset-analysis-override') {
       const part = btn.dataset.part === 'reduce' ? 'reduce' : 'map';
@@ -2216,6 +2250,11 @@ export async function renderBook(container, ctx) {
     paint();
   };
   const onBookKeydown = (ev) => {
+    if (ev.key === 'Escape' && state.drawerOpen) {
+      ev.preventDefault(); state.drawerOpen = false; paint();
+      requestAnimationFrame(() => { if (ctx.isActive()) { try { container.querySelector('.book-info-toggle')?.focus(); } catch { /* ignore */ } } });
+      return;
+    }
     if (ev.key === 'Enter' && ev.target.closest('[data-chapter-search]')) { ev.preventDefault(); clearTimeout(searchTimer); state.chapterList.q = ev.target.value || ''; state.expanded = new Set(); state.details = {}; loadChapterList(); return; }
     if (ev.key === 'Enter' && ev.target.closest('[data-kw-input]')) { ev.preventDefault(); state.keyword.input = ev.target.value || ''; kwAddFromInput(); return; }
     if (ev.key === 'Enter' && ev.target.closest('[data-kw-intent]')) { ev.preventDefault(); state.keyword.intent = ev.target.value || ''; kwRunSuggest(); return; }

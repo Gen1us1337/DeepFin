@@ -7,6 +7,7 @@ import {
   startTestApp, startMockUpstream, createCreativeMockHandler, modelEnv, waitForTask, waitUntil, readSse, sleep,
   SAMPLE_TXT, silentLogger,
 } from './helpers.mjs';
+import { sanitizeAutoWriteOptions } from '../src/creation/autoWriteService.js';
 
 const PNG_1X1_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
 const PNG_1X1 = Buffer.from(PNG_1X1_B64, 'base64');
@@ -806,6 +807,7 @@ test('自检/圣经/人物/生图/上传与媒体安全', async () => {
     assert.ok(imgReq.body.prompt.includes('林晚') && imgReq.body.prompt.includes('站在邮局柜台后，侧光'));
     assert.equal(imgReq.body.image_size, '1024x1024');
     assert.equal(imgReq.body.seed, 42);
+    assert.equal(imgReq.body.batch_size, 1, 'v0.5.0：人物形象图每次只生成一张（batch_size=1）');
     assert.equal(imgReq.headers['x-enable-watermark'], '0');
     // 落盘在 data/projects/<id>/images/
     const fileName = decodeURIComponent(r.body.data.imageUrl.split('/').pop());
@@ -1356,27 +1358,27 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     if (mode === '404') return { status: 404, ok: false, async json() { return {}; } };
     if (mode === '500') return { status: 500, ok: false, async json() { return {}; } };
     if (mode === 'same') return { status: 200, ok: true, async json() { return { tag_name: 'v0.1.0', name: '0.1.0', body: '修复若干问题', html_url: 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.1.0', published_at: '2026-12-01T00:00:00Z' }; } };
-    return { status: 200, ok: true, async json() { return { tag_name: 'v0.5.0', name: '知鱼 DeepFin 0.5.0', body: '## 更新内容\n- 创作引擎\n- 人物图鉴', html_url: 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.5.0', published_at: '2026-12-20T08:00:00Z' }; } };
+    return { status: 200, ok: true, async json() { return { tag_name: 'v0.6.0', name: '知鱼 DeepFin 0.6.0', body: '## 更新内容\n- 创作引擎\n- 人物图鉴', html_url: 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.6.0', published_at: '2026-12-20T08:00:00Z' }; } };
   };
   const ctx = await startTestApp({ env: { DEEPFIN_UPDATE_RELEASES_URL: UPDATE_URL, DEEPFIN_DISABLE_UPDATE_CHECK: '0' }, fetchImpl: fakeFetch });
   const { api } = ctx;
   try {
     // 启动后非阻塞自动检查一次
     await waitUntil(() => ghCalls.length >= 1, { timeoutMs: 4000, label: 'startup update check' });
-    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.4\.3/);
+    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.5\.0/);
     assert.equal(ghCalls[0].headers.Accept, 'application/vnd.github+json');
     let r = await api('/api/v1/update/check?force=0');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.ok, true);
     let d = r.body.data;
-    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.4.3'); assert.equal(d.latestVersion, '0.5.0'); assert.equal(d.hasUpdate, true);
-    assert.equal(d.releaseName, '知鱼 DeepFin 0.5.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
-    assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.5.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
+    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.5.0'); assert.equal(d.latestVersion, '0.6.0'); assert.equal(d.hasUpdate, true);
+    assert.equal(d.releaseName, '知鱼 DeepFin 0.6.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
+    assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.6.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
     assert.ok(d.checkedAt);
     assert.equal(ghCalls.length, 1, '缓存 24h 内 force=0 不再联网');
     // 缓存文件落盘
     const cached = JSON.parse(await fsp.readFile(path.join(ctx.dataDir, 'update-state.json'), 'utf8'));
-    assert.equal(cached.latestVersion, '0.5.0');
+    assert.equal(cached.latestVersion, '0.6.0');
     // force=1 刷新
     r = await api('/api/v1/update/check?force=1');
     assert.equal(r.status, 200); assert.equal(ghCalls.length, 2);
@@ -1391,7 +1393,7 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     assert.equal(r.status, 200); assert.equal(r.body.ok, true);
     d = r.body.data;
     assert.equal(d.status, 'no_release'); assert.equal(d.hasUpdate, false); assert.equal(d.latestVersion, null);
-    assert.equal(d.currentVersion, '0.4.3'); assert.ok(d.error);
+    assert.equal(d.currentVersion, '0.5.0'); assert.ok(d.error);
     // 离线 → offline
     mode = 'offline';
     r = await api('/api/v1/update/check?force=1');
@@ -1518,3 +1520,193 @@ test('API Token 与媒体访问：Bearer 鉴权、?token= 仅允许 SSE 与媒�
     await env.closeAll();
   }
 });
+
+test('v0.5.0 全自动连写：limit/after 校验与默认值；limit=1 写完本章暂停→继续开启新一批（计数清零）；limit 超剩余按剩余', async () => {
+  const env = await setup();
+  const { api } = env;
+  try {
+    assert.deepEqual(sanitizeAutoWriteOptions(), { limit: 'all', after: 'pause' });
+    assert.deepEqual(sanitizeAutoWriteOptions({ limit: undefined, after: undefined }), { limit: 'all', after: 'pause' });
+    assert.deepEqual(sanitizeAutoWriteOptions({ limit: 5, after: 'cancel' }), { limit: 5, after: 'cancel' });
+    assert.throws(() => sanitizeAutoWriteOptions({ limit: 0 }), (e) => e.status === 400 && e.details?.field === 'limit');
+    assert.throws(() => sanitizeAutoWriteOptions({ after: 'stop' }), (e) => e.status === 400 && e.details?.field === 'after');
+
+    const { pid, cids } = await prepare(env, { pacing: 'auto' });
+    // 非法参数 → 400，且不会创建 auto_write 任务、不改变状态
+    for (const [body, field] of [
+      [{ limit: 0 }, 'limit'], [{ limit: -1 }, 'limit'], [{ limit: 1.5 }, 'limit'], [{ limit: '2' }, 'limit'], [{ limit: true }, 'limit'],
+      [{ after: 'stop' }, 'after'], [{ after: 1 }, 'after'], [{ bogus: 1 }, 'bogus'],
+    ]) {
+      const r = await api(`/api/v1/projects/${pid}/auto-write`, { method: 'POST', body });
+      assert.equal(r.status, 400, `${JSON.stringify(body)} → ${JSON.stringify(r.body).slice(0, 120)}`);
+      assert.equal(r.body.error.code, 'VALIDATION_ERROR');
+      assert.equal(r.body.error.details.field, field);
+    }
+    let tasks = await api(`/api/v1/tasks?projectId=${pid}`);
+    assert.equal(tasks.body.data.items.filter((t) => t.type === 'auto_write').length, 0, '非法参数不应创建任务');
+    assert.equal((await api(`/api/v1/projects/${pid}/auto-write`)).body.data.active, false);
+
+    // limit=1、after=pause：写完第 1 章即暂停（任务仍 active，可继续）
+    let r = await api(`/api/v1/projects/${pid}/auto-write`, { method: 'POST', body: { limit: 1, after: 'pause' } });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.equal(r.body.data.state.limit, 1); assert.equal(r.body.data.state.after, 'pause');
+    assert.equal(r.body.data.state.batchWritten, 0); assert.equal(r.body.data.state.writtenThisRun, 0);
+    assert.equal(r.body.data.state.limitReached, false); assert.equal(r.body.data.state.afterChapterAction, null);
+    const taskId = r.body.data.taskId;
+    const getSt = async () => (await api(`/api/v1/projects/${pid}/auto-write`)).body.data;
+    await waitUntil(async () => { const s = await getSt(); return s.active && s.paused && s.batchWritten === 1 && s.writtenChapterIds.length === 1; }, { timeoutMs: 15000, label: 'limit=1 写完第 1 章后暂停' });
+    let s = await getSt();
+    assert.equal(s.active, true, '暂停后任务仍 active，可继续');
+    assert.equal(s.paused, true); assert.equal(s.stopReason, 'limit-pause'); assert.equal(s.limitReached, true);
+    assert.equal(s.batchWritten, 1); assert.equal(s.writtenThisRun, 1);
+    assert.equal(s.result, null); assert.deepEqual(s.writtenChapterIds, [cids[0]]);
+    assert.equal(s.pendingChapterIds.length, 2);
+    let chs = (await api(`/api/v1/projects/${pid}/chapters`)).body.data.items;
+    assert.equal(chs.find((c) => c.id === cids[0]).hasContent, true);
+    assert.equal(chs.find((c) => c.id === cids[1]).hasContent, false);
+
+    // 继续 → 开启新一批：本批计数清零，额度仍是同一 limit（1）
+    r = await api(`/api/v1/projects/${pid}/auto-write/resume`, { method: 'POST', body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.data.paused, false); assert.equal(r.body.data.batchWritten, 0);
+    assert.equal(r.body.data.limitReached, false); assert.equal(r.body.data.stopReason, null);
+    await waitUntil(async () => { const x = await getSt(); return x.active && x.paused && x.batchWritten === 1 && x.writtenChapterIds.length === 2; }, { timeoutMs: 15000, label: '继续后写完第 2 章再次暂停' });
+    s = await getSt();
+    assert.equal(s.stopReason, 'limit-pause'); assert.equal(s.writtenThisRun, 2);
+    assert.equal(s.limit, 1, '额度仍是同一 limit');
+
+    // 再继续 → 剩余 1 章（limit 超过剩余按剩余）写完自然结束
+    r = await api(`/api/v1/projects/${pid}/auto-write/resume`, { method: 'POST', body: {} });
+    assert.equal(r.status, 200);
+    const task = await waitForTask(api, taskId, { timeoutMs: 20000 });
+    assert.equal(task.status, 'completed', JSON.stringify(task.error));
+    assert.deepEqual(task.result.writtenChapterIds, cids);
+    assert.equal(task.result.stopReason, 'all-done'); assert.equal(task.result.limit, 1); assert.equal(task.result.after, 'pause');
+    assert.equal(task.result.batchWritten, 1); assert.equal(task.result.writtenThisRun, 3); assert.equal(task.result.limitReached, true);
+    assert.equal(task.result.cancelled, false);
+    s = await getSt();
+    assert.equal(s.active, false); assert.equal(s.stopReason, 'all-done'); assert.equal(s.limit, 1); assert.equal(s.after, 'pause');
+    assert.equal(s.batchWritten, 1); assert.equal(s.writtenThisRun, 3);
+
+    // 新项目：limit=99 远大于剩余 3 章 → 全部写完自然结束（不误判为达到上限停止）
+    const b = await prepare(env, { pacing: 'auto' });
+    r = await api(`/api/v1/projects/${b.pid}/auto-write`, { method: 'POST', body: { limit: 99, after: 'cancel' } });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    const task2 = await waitForTask(api, r.body.data.taskId, { timeoutMs: 25000 });
+    assert.equal(task2.status, 'completed', JSON.stringify(task2.error));
+    assert.deepEqual(task2.result.writtenChapterIds, b.cids);
+    assert.equal(task2.result.stopReason, 'all-done'); assert.equal(task2.result.batchWritten, 3);
+    assert.equal(task2.result.writtenThisRun, 3); assert.equal(task2.result.limitReached, false);
+  } finally { await env.closeAll(); }
+});
+
+test('v0.5.0 全自动连写：after=cancel 达到 limit 优雅结束；跳过已有章不计数；一次性写完本章后暂停/取消/撤销；立即取消仍中断', async () => {
+  const env = await setup();
+  const { api, state } = env;
+  const getSt = async (pid) => (await api(`/api/v1/projects/${pid}/auto-write`)).body.data;
+  try {
+    // A) 跳过已有正文章不计数：先手写第 1 章，fromChapterId=第 1 章，limit=1 + after=cancel → 只写第 2 章即优雅结束
+    const a = await prepare(env, { pacing: 'auto' });
+    let r = await api(`/api/v1/projects/${a.pid}/chapters/${a.cids[0]}/generate`, { method: 'POST', body: {} });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    r = await api(`/api/v1/projects/${a.pid}/auto-write`, { method: 'POST', body: { fromChapterId: a.cids[0], limit: 1, after: 'cancel' } });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.equal(r.body.data.state.limit, 1); assert.equal(r.body.data.state.after, 'cancel');
+    let task = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(task.status, 'completed', JSON.stringify(task.error));
+    assert.deepEqual(task.result.writtenChapterIds, [a.cids[1]]);
+    // 已有正文的章节在 start 时就不进入 pending（幂等跳过）；不计数体现在：limit=1 时没有因第 1 章已写而立刻停，而是写完第 2 章才停
+    assert.deepEqual(task.result.skippedChapterIds, []);
+    assert.equal(task.result.stopReason, 'limit-cancel'); assert.equal(task.result.batchWritten, 1);
+    assert.equal(task.result.writtenThisRun, 1); assert.equal(task.result.limitReached, true); assert.equal(task.result.cancelled, false);
+    let s = await getSt(a.pid);
+    assert.equal(s.active, false); assert.equal(s.stopReason, 'limit-cancel'); assert.equal(s.limitReached, true);
+    assert.deepEqual(s.writtenChapterIds, [a.cids[1]]);
+    let chs = (await api(`/api/v1/projects/${a.pid}/chapters`)).body.data.items;
+    assert.equal(chs.find((c) => c.id === a.cids[2]).hasContent, false, '达到 limit 后第 3 章未写');
+    // 可再次开始：默认 all/pause，只写剩余的第 3 章，全部写完
+    r = await api(`/api/v1/projects/${a.pid}/auto-write`, { method: 'POST', body: {} });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.deepEqual(r.body.data.pendingChapterIds, [a.cids[2]]);
+    assert.equal(r.body.data.state.limit, 'all'); assert.equal(r.body.data.state.after, 'pause');
+    task = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.deepEqual(task.result.writtenChapterIds, [a.cids[2]]);
+    assert.equal(task.result.stopReason, 'all-done');
+    assert.equal(task.result.limit, 'all'); assert.equal(task.result.after, 'pause');
+
+    // B) 一次性「写完本章后取消」：不打断当前章，完成后优雅结束（active=false，已写保留，可再次开始）
+    const b = await prepare(env, { pacing: 'auto' });
+    state.chapterDelayMs = 140;
+    let r2 = await api(`/api/v1/projects/${b.pid}/auto-write`, { method: 'POST', body: {} });
+    assert.equal(r2.status, 202, JSON.stringify(r2.body));
+    let bad = await api(`/api/v1/projects/${b.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { action: 'stop' } });
+    assert.equal(bad.status, 400); assert.equal(bad.body.error.code, 'VALIDATION_ERROR');
+    bad = await api(`/api/v1/projects/${b.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { bogus: 1 } });
+    assert.equal(bad.status, 400);
+    const sc = await api(`/api/v1/projects/${b.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { action: 'cancel' } });
+    assert.equal(sc.status, 200, JSON.stringify(sc.body)); assert.equal(sc.body.data.afterChapterAction, 'cancel');
+    const t2 = await waitForTask(api, r2.body.data.taskId, { timeoutMs: 25000 });
+    assert.equal(t2.status, 'completed', JSON.stringify(t2.error));
+    assert.equal(t2.result.stopReason, 'after-chapter-cancel'); assert.equal(t2.result.cancelled, false);
+    assert.deepEqual(t2.result.writtenChapterIds, [b.cids[0]], '不打断当前生成：只写完当前章，之后的章不写');
+    s = await getSt(b.pid);
+    assert.equal(s.active, false); assert.equal(s.stopReason, 'after-chapter-cancel'); assert.equal(s.afterChapterAction, null);
+    assert.equal(s.writtenThisRun, 1); assert.equal(s.writtenChapterIds.length, 1);
+    // 再次开始：从剩余章节继续，全部写完
+    r2 = await api(`/api/v1/projects/${b.pid}/auto-write`, { method: 'POST', body: {} });
+    assert.equal(r2.status, 202, JSON.stringify(r2.body));
+    assert.deepEqual(r2.body.data.pendingChapterIds, [b.cids[1], b.cids[2]]);
+    const t2b = await waitForTask(api, r2.body.data.taskId, { timeoutMs: 25000 });
+    assert.equal(t2b.status, 'completed', JSON.stringify(t2b.error));
+    assert.deepEqual(t2b.result.writtenChapterIds, [b.cids[1], b.cids[2]]);
+    assert.equal(t2b.result.stopReason, 'all-done');
+    // 无活动任务时 stop-after-chapter → 409
+    bad = await api(`/api/v1/projects/${b.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { action: 'pause' } });
+    assert.equal(bad.status, 409); assert.equal(bad.body.error.code, 'AUTO_WRITE_NOT_ACTIVE');
+
+    // C) 一次性「写完本章后暂停」+ 撤销：撤销后不暂停，全部写完
+    const c = await prepare(env, { pacing: 'auto' });
+    state.chapterDelayMs = 140;
+    let r3 = await api(`/api/v1/projects/${c.pid}/auto-write`, { method: 'POST', body: {} });
+    assert.equal(r3.status, 202);
+    let sp = await api(`/api/v1/projects/${c.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { action: 'pause' } });
+    assert.equal(sp.status, 200); assert.equal(sp.body.data.afterChapterAction, 'pause');
+    const undo = await api(`/api/v1/projects/${c.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { action: null } });
+    assert.equal(undo.status, 200); assert.equal(undo.body.data.afterChapterAction, null);
+    const t3 = await waitForTask(api, r3.body.data.taskId, { timeoutMs: 25000 });
+    assert.equal(t3.status, 'completed', JSON.stringify(t3.error));
+    assert.deepEqual(t3.result.writtenChapterIds, c.cids);
+    assert.equal(t3.result.stopReason, 'all-done'); assert.equal(t3.result.cancelled, false);
+
+    // D) 一次性「写完本章后暂停」生效：active/paused，可继续（不清零本批计数）
+    const d = await prepare(env, { pacing: 'auto' });
+    state.chapterDelayMs = 140;
+    let r4 = await api(`/api/v1/projects/${d.pid}/auto-write`, { method: 'POST', body: {} });
+    assert.equal(r4.status, 202);
+    sp = await api(`/api/v1/projects/${d.pid}/auto-write/stop-after-chapter`, { method: 'POST', body: { action: 'pause' } });
+    assert.equal(sp.status, 200);
+    await waitUntil(async () => { const x = await getSt(d.pid); return x.active && x.paused && x.stopReason === 'after-chapter-pause' && x.writtenChapterIds.length === 1; }, { timeoutMs: 15000, label: '一次性暂停生效' });
+    s = await getSt(d.pid);
+    assert.equal(s.afterChapterAction, null); assert.equal(s.batchWritten, 1); assert.equal(s.limitReached, false);
+    const rs = await api(`/api/v1/projects/${d.pid}/auto-write/resume`, { method: 'POST', body: {} });
+    assert.equal(rs.status, 200); assert.equal(rs.body.data.paused, false); assert.equal(rs.body.data.batchWritten, 1, '一次性暂停继续不清零本批计数');
+    const t4 = await waitForTask(api, r4.body.data.taskId, { timeoutMs: 25000 });
+    assert.deepEqual(t4.result.writtenChapterIds, d.cids);
+    assert.equal(t4.result.stopReason, 'all-done');
+
+    // E) 立即取消连写（中断当前生成）保留：stopReason=user-cancel，任务 completed，已写保留
+    const e = await prepare(env, { pacing: 'auto' });
+    state.chapterDelayMs = 300;
+    let r5 = await api(`/api/v1/projects/${e.pid}/auto-write`, { method: 'POST', body: {} });
+    assert.equal(r5.status, 202);
+    await sleep(40);
+    const cancel = await api(`/api/v1/projects/${e.pid}/auto-write/cancel`, { method: 'POST', body: {} });
+    assert.equal(cancel.status, 200); assert.equal(cancel.body.data.cancelling, true);
+    const t5 = await waitForTask(api, r5.body.data.taskId, { timeoutMs: 25000 });
+    assert.equal(t5.status, 'completed', JSON.stringify(t5.error));
+    assert.equal(t5.result.cancelled, true); assert.equal(t5.result.stopReason, 'user-cancel');
+    s = await getSt(e.pid);
+    assert.equal(s.active, false); assert.equal(s.stopReason, 'user-cancel'); assert.equal(s.cancelling, false);
+  } finally { await env.closeAll(); }
+});
+

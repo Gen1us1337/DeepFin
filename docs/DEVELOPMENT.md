@@ -631,3 +631,35 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 - 终版产物（三个 exe 均已复制到 `dist/`；本次用户旧启动器文件锁已释放，覆盖成功）：portable 80,579,592 B / `d16f9273d924612b150a3c86af7b06e500a2cb25d8514a1b1ef9d40df5c9ce04`；Setup 87,955,741 B / `9886839e7121e1bb1090948f80e1240716e0e8924162dd244991ba5b2c098488`；启动器 0.4.2.0 14,336 B / `67f3ca03f9c528340d4dc25c505f5787f4d993b08cb42eb5e52b32f2d796e55d`；旧 0.4.1 portable/setup 保留未清理；`dist/win-unpacked` 为旧内容。
 - 截图：`docs/screenshots/` 共 **95 张** = 82 浏览器 + 7 最终 exe + 6 开发 Electron；失败截图已清理。
 - 已知限制：原生 `dialog.showSaveDialog` 本身未在无人值守测试中点击（通过 `DEEPFIN_SAVE_DIR` 测试钩子与 `saveFlow` 单测覆盖目录选择/探针/只读回退）；>100 章大纲编辑弹窗一次渲染全部章节行，未做超大编辑器性能优化；有活跃任务的二次确认/原生 1.5s 对话框回退仅单测；exe 未签名、NSIS 未自动化安装/卸载、真实模型调用 0；未推送 GitHub、未建 Release。
+
+---
+
+## §27 v0.5.0：测试与验证
+
+### 新增/更新的单测
+- 新增 `tests/v050-voice.test.mjs`（去 AI 味 P0+P1：CHAPTER_SYSTEM/EDIT_SYSTEM 具体约束、口吻卡/最近原文锚点/避免句式注入、buildRecap 1300+开头 300、buildRecentAnchor 预算与顺序、buildCharacterVoiceCards、口味档案原文锚点、例句短标签≤3、speechExamples/speechAvoid 清洗与旧数据兼容、词表/句式列表）。
+- 新增 `tests/close-flow.test.mjs` CloseGate 用例（ack→不回退；无 ack→回退；迟到 ack→收起；requestId 不匹配忽略；接线断言）。
+- `tests/art.test.mjs`：新增参考章节多选（≤5、去重、按章号、每章≤1500 字/合计≤4500 字、旧 chapterId 兼容、校验不调用模型）与每次生成 batch_size=1 / 只新增 1 张。
+- `tests/projects-api.test.mjs`：新增连写 limit/after 校验与默认值、limit=1 暂停→继续新一批（计数清零）、超剩余、after=cancel 优雅结束、一次性写完本章后暂停/取消/撤销、立即取消 `stopReason=user-cancel`、旧 autowrite.json 兼容；人物形象图 `batch_size=1`；版本/UA 断言 0.5.0（更新检查 mock 最新版 v0.6.0）。
+- `tests/models.test.mjs`：v0.4.3 遗留旧 max_tokens 断言按现行规则更新（官方 DeepSeek/provider=deepseek 的生成请求 393216；testConnection 仍 64）；新增官方/非官方与 chat/chatJson/chatStream/testConnection 测试。
+- `tests/chapter-analysis-v2.test.mjs`：总评两轮请求 max_tokens 期望改为 393216；内置词表上限 100→140（v0.5.0 增补）。`tests/creation.test.mjs` / `tests/style-enhance.test.mjs`：适配新「口吻」字段与例句短标签 `[对话]`。
+- `tests/helpers.mjs`：mock 08 编辑处理器按「待处理正文（…）：」标题行定位原文（不再依赖固定旧标签）。
+
+### A/B 真实模型脚本
+- `tests/smoke/real-ab-voice.mjs`：读取项目根 `.env.local`（不打印密钥）；临时数据目录 + 随机端口启动 app；从 git HEAD（v0.4.3）导出旧 prompts/context/clicheWords 到 `tests/.tmp/ab-old/`；固定样例大纲/前情/口味档案，同模型同温度（0.85）同 thinking=off，旧 vs 新各写 2 章（共 4 次真实调用）；统计套话/千字、微表情、心理告知、升华预告、万能声线、句长 CV、耗时/usage/费用估算；结果写 `tests/smoke/last-ab-voice.json`（gitignore），不碰用户数据与 dist。
+
+### 浏览器 E2E / 桌面冒烟
+- `tests/ui/real-ui.mjs`：全部旧步骤适配抽屉入口（书籍信息/创作台 5 个入口/生成设置）；新增参考章节多选（搜索、上限 5 禁用、移除 chips、章号顺序、提示词含多章）、连写选项（全部剩余/写完本章/自定义 N 默认 5 且记住、写完后暂停/取消、运行中一次指令设置/撤销）、每点一次只生成一张（batch_size=1）；截图步骤新增 book-info / studio 设置与大纲抽屉 / art-drawer 亮暗截图；布局步骤改为 v0.5.0：1440 基线 + 1100×720 与 1263×812 亮/暗无横向溢出/重叠/裁切、抽屉宽 ≤380、标题行数/按钮可见、三处与抽屉最小字号 ≥12px、字号不缩小、1440 回归。
+- `tests/ui/desktop-smoke.mjs`：创作台入口 5 项 + 章节抽屉开合；画图工坊中间主按钮 + 生成设置抽屉/参考章节多选（截图 desktop-exe-art-drawer.png）；单书页紧凑头部 + 书籍信息抽屉（desktop-exe-book-info.png）；关闭提示框点 × 后等待 2.2s 仍只有应用内一个框、按钮可用，并读启动日志确认 `renderer ack received; fallback timer canceled` 且无 `native fallback/renderer ack timeout`；随后取消/最小化/关闭应用/退出码 0/端口释放。
+
+### 构建与提交
+- 打包流程同前：输出 `tests/.tmp/build-v050/dist`（清 ELECTRON_RUN_AS_NODE/代理、npmmirror 镜像、electronDist 本地、NSIS+portable x64），启动器用 csc 编译 0.5.0.0；复制三个 exe 到 `dist/`（被占用则保留旧文件并报告，不杀进程、不动 `dist/data`）；本地 commit（不 push、不建 Release）。
+
+
+### v0.5.0 验证结果（2027-01-01）
+- `npm test`：**176/176 通过**（70.4s；旧 163 + v0.4.x 新增/回补共 13：v050-voice 7、CloseGate、art 多选/单张、projects-api 连写 2 组、models 官方上限）。
+- 浏览器 E2E：**46/46 步通过**（350.4s；108 次截图/106 唯一路径；JS 异常 0 / CSP 0 / 非预期 console.error 0（仅 2 条预期内 409 探测日志））；新增 1100×720 与 1263×812 亮/暗布局检查与抽屉/多选/连写选项/单张步骤。
+- desktop-smoke：**10/10 步通过**（62.7s；隔离副本 tests/.tmp/desktop-exe-v050，PORT 透传非 8787 端口 49550，测完副本已清理；关闭框等 2.2s 单框 + 启动日志 ack 取消回退/无 native fallback；书籍信息/创作台章节/画图生成设置抽屉）。
+- 真实模型 A/B：4 次 deepseek-flash 调用全部成功（`tests/smoke/real-ab-voice.mjs`；输入 old 2903/new 5466，输出 old 1350/new 1720 tokens；估算费用高峰合计 ¥0.0413；自动计数两版 0；新版落地动作/生活细节更具体）。
+- 构建：`tests/.tmp/build-v050/dist`（electron-builder nsis+portable x64、CSC 关闭签名、npmmirror 镜像）；三个 exe 复制到 `dist/` 成功（portable 80,580,228 B / c7fa2cf1…；Setup 87,974,843 B / 11f58211…；启动器 14,336 B / 8913e996… 0.5.0.0）；旧 0.4.x 文件保留，`dist/data` 与 `dist/.deepfin-runtime` 未动。截图共 121 张（105 浏览器/工作流 + 7 开发窗口 + 9 最终 exe）。
+

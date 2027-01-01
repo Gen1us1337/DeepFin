@@ -108,6 +108,25 @@
 | 69 | Fanfiction tags are integral to readers' decision of whether to read a story or not（Taylor & Francis 2025） | 论文 | https://www.tandfonline.com/doi/pdf/10.1080/13614568.2024.2369508 | tags 既是预警也是种草；trope/genre 是读者决策关键 | 高（同行评审）；同人语境 |
 | 70 | Understanding Australian Readers（2025） | 报告 | https://australiareads.org.au/wp-content/uploads/2025/02/Understanding-Australian-Readers-Full-Report.pdf | 阅读动机（放松/愉悦/动脑/逃离）与题材偏好的性别差异 | 中（行业调查）；澳大利亚、样本代表性有限 |
 
+## H. 网文去 AI 味 / 人物口吻 / AI 文本特征（笔记 08，2027-01-01 核验）
+
+| # | 标题 | 类型 | URL | 要点 | 可信度 / 局限 |
+|---|---|---|---|---|---|
+| 71 | Wikipedia: Signs of AI writing | 社区文档 | https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing | 汇总 AI 写作特征（rule of three、em dash 泛滥、elegant variation、significance inflation 等）；自述「描述性、非规定性」，不建议只依赖检测器 | 高（社区维护、样本多）；非学术研究，部分条目有争议 |
+| 72 | Wikipedia: WikiProject AI Cleanup | 社区文档 | https://en.wikipedia.org/wiki/Wikipedia:WikiProject_AI_Cleanup | 维护上述清单的维基项目 | 高（同上） |
+| 73 | Linguistic and Stylometric Patterns in AI-Generated and Human-Authored Academic Text: A Systematic Review（Zenodo 2026） | 论文 | https://zenodo.org/records/18637857 | AI 文本结构更规整、风格方差更低、句长分布更窄、句法结构更统一 | 高（系统综述）；学术文本语境 |
+| 74 | Linguistic Markers of AI-Generated Texts in Uzbek（Zenodo 2026） | 论文 | https://zenodo.org/records/24014866 | 「风格统一、词汇重复、结构仿译、语用中性」等 AI 标记 | 中高（预印本）；乌兹别克语学术文本，可作旁证 |
+| 75 | oh-story story-deslop：AI 味禁用词与句式表 | 开源项目 | https://github.com/zenstory-ai/oh-story/blob/6af052974fd86fbdbbafce3e363d643221c6ce27/skills/story-deslop/references/banned-words.md | 中文网文 AI 味最毒句式（「不是A而是B」「，带着…」「眼中闪过/嘴角勾起」等）+ 一级/二级词表 + 替换策略 + 比喻分级（不一律删） | 中（开源项目经验表）；非学术，词表会误伤 |
+| 76 | 腾讯云：AI 写的 960 字初稿去 AI 味（story-deslop 实跑） | 文章 | https://cloud.tencent.cn/developer/article/2805975 | 脚本报 10 处只改 6 处，另 5 处靠通读；分「表达/用笔/故事」三层；脚本是提示不是审判 | 中（从业者实测）；单样本 |
+| 77 | 豆瓣阅读专栏：第30章 人物对话总像 AI，怎么改？ | 文章 | https://read.douban.com/reader/column/77877638/chapter/783125382/ | AI 对话「太标准/有效沟通」；写「说话方式」+ 对话示范；先砍礼貌再补打断；动作替「说」；「说与不说」的拉扯 | 中（作者专栏）；经验性 |
+| 78 | awesome-novel-agent：对话设计操作手册（dialogue-mastery） | 开源项目 | https://github.com/modoojunko/awesome-novel-agent/blob/a7de28de8d02c9e725dbdcc98a6f3c00eb2351ef/knowledge/short/craft/dialogue-mastery.md | 权力与句长、潜台词议程、语气三要素、语言差异化、每句都配动作会机械、梗的场合例外 | 中（社区手册）；体系化但非学术 |
+| 79 | Lorn.NovelWriteSkills：对话冲突结构与潜台词规则 | 开源项目 | https://github.com/lornshrimp/Lorn.NovelWriteSkills/blob/f36540bee7525409b52d003c5cf32060b848c6e8/CommonSkills/%E9%80%9A%E7%94%A8-%E6%89%A7%E8%A1%8C%E5%AF%B9%E8%AF%9D%E5%86%B2%E7%AA%81/references/%E5%AF%B9%E8%AF%9D%E5%86%B2%E7%AA%81%E7%BB%93%E6%9E%84%E4%B8%8E%E6%BD%9C%E5%8F%B0%E8%AF%8D%E8%A7%84%E5%88%99.md | 潜台词 L0/L1/L2、试探-碰撞-翻面-余震、四原则、「遮掉人名能否认出谁在说」 | 中（社区知识库）；经验性 |
+| 80 | webnovel-handbook：项目风格手册与角色声音规范 | 开源项目 | https://github.com/miserylee/webnovel-handbook/blob/main/docs/core-writing/37-project-style-bible-character-voice.md | 声音卡字段（基调/关注点/句子形状/社交策略/压力漏点）、可保留的粗糙、词汇层与时代错位、对白标签节制 | 中（个人手册）；实操性强 |
+| 81 | 知乎：写网文怎样避免「某某说」「某某道」的重复使用？ | 社区问答 | https://www.zhihu.com/question/345921656 | 不要为变而变；「实在不会也别硬描写，老老实实 xxx道 就好」；动作/神态替代 | 中（社区经验）；众说纷纭 |
+| 82 | 阿里云：从技术角度解析：网文平台如何判定你的小说有 AI 痕迹？ | 文章 | https://developer.aliyun.com/article/1712792 | 8 个统计维度（词汇多样性、句长波动、3-gram 重复、套话率、标点节奏、对白比例、情绪密度、语义平滑）；「AI 喜欢安全表达，人类喜欢偏差表达」 | 中（从业者文章）；阈值数据未给来源 |
+| 83 | petekp/agent-skills：de-slop structural patterns | 开源项目 | https://raw.githubusercontent.com/petekp/agent-skills/refs/heads/main/skills/de-slop/references/structural-patterns.md | 基于 Wikipedia 的结构化 AI 写作特征（rule of three、em dash 等） | 中（开源整理，二手） |
+| 84 | uu201/character-arc：novel-polishing（润色与去 AI 味） | 开源项目 | https://github.com/uu201/character-arc/blob/cedb69d7d85cd96ea90210914ac7ebf957c7cd04/resources/skills/Distilled-Novel-Toolbox/novel-polishing/SKILL.md | 五大类 39 条去 AI 腔规则（节奏、过度渲染、否定平行句等） | 中（开源 skill）；二手汇编 |
+
 ---
 
 ## 核对说明
@@ -116,6 +135,7 @@
 - **E 节（#25–35，信息检索）**：均来自 web_search 返回的可访问链接，未逐一全文 fetch；引用只取「公式/参数/通识性结论」层面（如 BM25 公式、k1/b 默认值、RRF 公式），这些是教科书级事实，可交叉印证。
 - **F 节（#36–58，成本/缓存/上下文工程，笔记 06）**：2027-01-01 逐条通过 web_fetch / Exa 抓取官方页面、论文摘要或原文段落核对（#37 抓的是英文同源页、中文 URL 经搜索摘要核对；#50/#51 抓取的是页面相关段落而非全文）；价格与规则以 DeepSeek 官方中文页当日显示为准，官方可能调整，落地前请复查。
 - **G 节（#59–70，问卷设计/偏好获取/短量表，笔记 07）**：2027-01-01 来自 web_search 返回的可访问链接；结论只取「长度/题型/偏差/UX 原则」层面的通识性要点，未逐篇全文 fetch。
+- **H 节（#71–84，网文去 AI 味/人物口吻，笔记 08，2027-01-01 核验）**：#71/#72/#75/#76/#77/#78/#79/#80/#82 经 Exa 抓取页面正文核对（#71 为 Wikipedia 正文前段；#76 只抓到摘要/概述段；#80 抓到 1–3.9 节；其余抓取到正文相关段落）；#73/#74/#81/#83/#84 来自 web_search 摘要与链接、未逐篇全文 fetch。
 - **其余为 web_search 返回的可访问链接**，未逐一全文 fetch；引用时只取其「要点」层面的通识性结论，未整段复制原文。
 - **标注「经 unslop 索引，未单独核对」的条目**（#23、#24）：其链接来自 #22 的引用目录，未单独打开原文，请在落地时按需回溯原始 Substack。
 - **可信度分层**：论文 > 官方文档 > 开源项目 > 从业者文章。网文类来源（#10、#11、#17、#18）偏实战经验，结论需结合本项目验证。

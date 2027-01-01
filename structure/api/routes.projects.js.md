@@ -69,3 +69,11 @@ registerProjectRoutes(router, services);
 - 新路由（章节区，'GET /chapters/:cid' 之后）：'GET /api/v1/projects/:id/chapters/:cid/cliches' → 'chapterService.scanChapterCliches'（'{chapterId,total,distinct,hits,wordCount}'，当前 settings.analysis.clicheWords 实时扫描）；'POST /api/v1/projects/:id/chapters/:cid/style-fit'（body 仅允许 'override?'）→ 'chapterService.evaluateStyleFitForChapter' → '{styleFit, chapter}'。
 - 'POST /api/v1/projects/:id/chapters/:cid/generate' 响应新增可选 'styleFit'（自动评估结果，S5 开启时）与 'styleFitError'（自动评估失败但不影响正文）；其余字段不变。
 - 测试：'tests/style-enhance.test.mjs'、'tests/ui/real-ui.mjs'（创作台章节视图 S4/S5 步骤）。
+
+## v0.5.0 增补（画图多选 / 连写限额与一次性指令）
+- `GET/POST /api/v1/projects/:id/auto-write`：POST 允许字段 `fromChapterId, limit, after`（其它 400）；`autoWriteService.start(id,{fromChapterId, limit, after})`（limit=all|正整数，after=pause|cancel；默认 all/pause；非法由 sanitizeAutoWriteOptions 抛 400，details.field=limit/after）。
+- 新增 `POST /api/v1/projects/:id/auto-write/stop-after-chapter`：body 仅 `action`（'pause'|'cancel'|null/省略=撤销；其它 400）→ `autoWriteService.stopAfterChapter(id, action)`（无活动任务 409 `AUTO_WRITE_NOT_ACTIVE`），返回 state。
+- `POST /api/v1/projects/:id/auto-write/cancel`（立即取消）保留；GET 返回 state 带新字段（limit/after/batchWritten/writtenThisRun/limitReached/afterChapterAction/stopReason）。
+- `POST /api/v1/projects/:id/scene-description` body 透传至 `artService.generateSceneDescription`，支持 `chapterIds`（≤5、去重、超 5/非法 400、不存在 404、兼容旧 chapterId，合并后 ≤5）；返回新增 chapterIds。
+- `POST /api/v1/projects/:id/images/generate`、character 旧生图接口内部均单张（n:1）；路由形状不变。
+

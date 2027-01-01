@@ -776,11 +776,13 @@ export function createCreativeMockHandler({ state = {} } = {}) {
       state.editOps.push(op);
       const lenLine = /目标字数：([^\n]+)/.exec(user)?.[1] || '';
       const req = mockExtract(user + '\n');
-      const idx = user.indexOf('待处理正文：\n');
+      // v0.5.0：待处理正文标题带说明（「待处理正文（续写时以最后约 1200 字为衔接重点）：」）——按标题行定位
+      const labelIdx = user.indexOf('待处理正文');
+      const idx = labelIdx >= 0 ? user.indexOf('：\n', labelIdx) : -1;
       const reqIdx = user.indexOf('\n\n用户当前要求', idx);
       const execIdx = user.indexOf('\n\n请执行「', idx);
       const endIdx = reqIdx > idx ? reqIdx : execIdx;
-      const original = idx >= 0 ? user.slice(idx + '待处理正文：\n'.length, endIdx > idx ? endIdx : undefined).trim() : '';
+      const original = idx >= 0 ? user.slice(idx + 2, endIdx > idx ? endIdx : undefined).trim() : '';
       const reqNote = req ? `（按要求：${req.replace(/\s+/g, ' ').slice(0, 48)}）` : '';
       if (op === '续写') {
         return { status: 200, body: chatBody(`\n\n【续写】${reqNote}她把旧钟重新拨快一刻，沿着台阶走进雾里；渡口的灯还亮着，像在等一个终于肯开口的人。`, { model }) };

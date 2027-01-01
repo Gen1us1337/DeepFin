@@ -28,3 +28,7 @@ const checker = new UpdateChecker({ settings: fakeSettings(), filePath, version:
 const r = await checker.check(); // status 'ok' | 'no_release' | 'offline' | 'error' | 'disabled'
 ```
 用 `fakeSettings()` 注入 `autoUpdateCheck/personaReport/personaChat`，便于单测开关分支。
+
+## v0.5.0 增补
+- `buildOnstageCharactersText` 断言改为「口吻」字段（speechTics 优先，缺省 traits/detailed）；例句断言改为短锚点（含原文、无书名/鉴赏格式）。其它上下文/合并断言保留。
+

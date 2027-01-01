@@ -103,3 +103,7 @@ const up = await startMockUpstream(handler);
 - 新增 state 控键：chapterOmitCounts（按 index 的剩余省略次数，用于缺章单独重试测试）、chapterContentFilterCount（首轮返回 finish=content_filter 空内容）、chapterEmptyCount（返回 finish=length 空内容）；保留 chapterInvalidCounts/chapterFailCounts/chapterDelayMs/chapterCalls/chapterReduceCalls 等；移除旧 chapterIncludeExtra 分支。
 - createCreativeMockHandler：mockExtract 改为取最后一次匹配 /用户当前要求[^：\n]*：([^\n]*)/；本章大纲正则改为 /本章大纲[^：\n]*：([^\n]+)/；编辑 mock 的待处理正文边界先找 \n\n用户当前要求（新布局中位于正文与请执行之间），找不到再找 \n\n请执行「；对话回复 mock 正则适配“用户消息（位于末尾）：”。
 - 新增导出/行为不变：startMockUpstream、startTestApp、modelEnv、makeTempDir、waitForTask、SAMPLE_TXT、silentLogger 等。
+
+## v0.5.0 增补
+- mock 创意处理器 08 编辑：待处理正文定位由固定 `待处理正文：\n` 改为按「待处理正文」标题行后的第一个 `：\n` 截取（适配 v0.5.0「待处理正文（续写时以最后约 1200 字为衔接重点）：」标题，继续按 `\n\n用户当前要求` / `\n\n请执行「` 结束）；润色/重写/扩写/续写返回结构不变。
+

@@ -35,3 +35,8 @@ if (!c.ok) warnings.push(c.summary);
 ## v0.4.2 合并收尾增补（sanitizeOutline 不再写死 20 卷/100 章）
 - 签名扩展为 sanitizeOutline(raw, { chapterLength = 2500, maxVolumes = Infinity, maxChapters = Infinity } = {})；循环条件 volumes.length < maxVolumes、章节 total >= maxChapters 截断（默认 Infinity 不截断）。
 - outlineService.generate 调用时传入 maxChapters = Math.max(100, plannedChapters) 与 maxVolumes = Math.max(20, maxChapters)；其他调用方（测试）默认无上限。
+
+## v0.5.0 增补（人物口吻字段清洗）
+- `sanitizeOutline` 人物卡新增 `speechExamples: toStrArray(c.speech_examples ?? c.speechExamples, {maxItems:3,maxLen:120})`、`speechAvoid: toText(c.speech_avoid ?? c.speechAvoid, 120)`；旧数据/缺省为空数组/空串。
+- `sanitizeCharacterExtract` 人物同样新增两字段（同样的 snake/camel 兼容、上限）；其余清洗逻辑不变。
+

@@ -35,3 +35,7 @@ mock 上游不验证真实 OpenAI 兼容性细节（字段/流格式按 DeepSeek
   1. DeepSeek 官方（mock）：首次空 content + finish=length + usage reasoning_tokens=64 → 300ms 后自动重试成功；返回非固定串“可以连通（非 OK 固定串）”，`reply` 原样（非“OK”也成功）、`thinking:'off'`、`finishReason:'stop'`；2 次请求均 `max_tokens=64`、`reasoning_effort='none'`、消息为「请只回复两个字符：OK」。
   2. 非思考型自定义通道：请求只要带 `reasoning_effort`/`enable_thinking` 就返回通用 400（错误文本不含 reasoning 关键字，验证 `lenientThinkingStrip`）→ 剥离参数后第 2 次成功；首请求 `reasoning_effort='none'`，次请求无思考参数；`reply='连上了'`。
   3. 401：直接 `MODEL_AUTH_FAILED`，仅 1 次请求不重试。
+
+## v0.5.0 增补
+- 旧 max_tokens 断言更新：chat 测试（env provider=deepseek）期望 393216；新增「官方 DeepSeek 生成请求 max_tokens 自动 393216（chat/chatJson/chatStream），testConnection 仍 64；非 deepseek.com/custom 供应商保持原值」用例（纯函数 + fetchImpl mock）。testConnection 64 与推理参数断言保持。
+

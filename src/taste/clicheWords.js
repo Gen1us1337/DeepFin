@@ -25,6 +25,32 @@ export const DEFAULT_CLICHE_WORDS = Object.freeze([
   '沉声道', '冷声道', '淡淡道',
   '绝美', '倾国倾城', '宛如谪仙', '宛若神祇', '完美无瑕', '洁白如玉', '修长的手指',
   '整个世界仿佛', '这一刻', '那一瞬间', '然而', '不禁',
+  // v0.5.0 去 AI 味 P1（笔记 08 §6）：补充高频万能声线 / 心理告知 / 升华预告 / 情态词
+  '轻声说', '沉声说', '缓缓道', '轻声', '沉声', '缓缓地',
+  '终于明白', '命运的齿轮', '命运的棋局', '才刚刚开始', '心中涌起', '心头一震',
+  '他不知道的是', '声音不大', '带着一丝', '却带着', '似乎明白了什么',
+  '空气中弥漫着', '仿佛时间停止', '嘴角微扬', '眉梢一挑', '神色复杂', '目光落寞',
+]);
+
+/**
+ * v0.5.0 去 AI 味 P1（笔记 08 §6）：高频 AI 味「句式/模板」独立列表（只作避免提示，不做正文校验）。
+ * 与 DEFAULT_CLICHE_WORDS 分开维护：词表是固定词，句式需要模型按语义避开；用户仍可自定义词表。
+ */
+export const DEFAULT_CLICHE_PATTERNS = Object.freeze([
+  '不是……而是……（对举解释句，直接写 B 或更自然的说法）',
+  '……，带着一丝/一抹/几分……（万能状语）',
+  '声音不大，却带着…… / 语气毫无波澜',
+  '仿佛/犹如/宛若……一般',
+  '他/她感到…… / 他/她意识到…… / 他/她知道……（心理告知）',
+  '眼中闪过一丝…… / 嘴角勾起一抹…… / 呼吸一滞 / 指节泛白（万能微表情）',
+  '心中涌起一股…… / 心头一震',
+  '这一刻…… / 终于明白…… / 从这一刻开始',
+  '命运的齿轮/棋局…… / 这一切才刚刚开始',
+  '他不知道的是…… / 更大的风暴即将来临（章末旁白预告）',
+  '空气仿佛凝固 / 时间仿佛静止',
+  '连续 3 句以上同构排比 / 有的……有的……有的……',
+  '段尾总结、升华或金句（替读者总结意义）',
+  '每句对话都配动作或表情；轻声说/沉声说/淡淡道/缓缓道 等万能声线',
 ]);
 
 /** 规范化词表：去空白、去重、限制条数与长度；非法输入返回内置默认。 */
@@ -103,8 +129,17 @@ export function avoidWordsForText(text, words = DEFAULT_CLICHE_WORDS, { max = 28
  * 拼提示词约束文本（仅文本；插入到编辑/生成提示词的 user 消息中）。
  * @returns {string} 空词表返回 ''
  */
-export function clicheConstraintText(wordList = []) {
+export function clicheConstraintText(wordList = [], { patterns = DEFAULT_CLICHE_PATTERNS } = {}) {
   const list = normalizeClicheWords(wordList).slice(0, 40);
-  if (list.length === 0) return '';
-  return `【避免套路词 / AI 腔】不要使用或改写以下表达（避免出现这些词及其明显变体）：${list.join('、')}。用具体的动作、物件与细节替代。`;
+  const pats = (Array.isArray(patterns) ? patterns : []).map((p) => String(p || '').trim()).filter(Boolean);
+  const lines = [];
+  if (list.length) lines.push(`【避免套路词 / AI 腔】不要使用或改写以下表达（避免出现这些词及其明显变体）：${list.join('、')}。用具体的动作、物件与细节替代。`);
+  if (pats.length) lines.push(`【避免 AI 味句式（只作提示，不必机械照删；按语境用具体动作/对话/留白替代）】${pats.join('；')}。`);
+  return lines.join('\n');
+}
+
+/** v0.5.0：提示词用「避免 AI 味句式」文本（由 prompts.js 的 avoidLine 追加）。 */
+export function clichePatternText(patterns = DEFAULT_CLICHE_PATTERNS) {
+  const pats = (Array.isArray(patterns) ? patterns : []).map((p) => String(p || '').trim()).filter(Boolean);
+  return pats.length ? pats.join('；') : '';
 }

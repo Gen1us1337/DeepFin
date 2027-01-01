@@ -1373,3 +1373,271 @@ html.has-desktop-shell body{overflow:hidden}
 .modal-save-fallback .save-fallback-note { font-size: 13.5px; line-height: 1.7; color: var(--ink); }
 .modal-save-fallback .save-fallback-path { display: block; margin: 2px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; max-height: 160px; overflow: auto; }
 .modal-save-fallback .save-fallback-filename { font-size: 12px; line-height: 1.6; color: var(--ink-2); }
+
+/* =====================================================================
+ * v0.5.0：UI 放松排版 + 右侧浮层抽屉（创作台 / 画图工坊 / 单书页）
+ * - 入口化：创作台顶部下方工具条（章节/人物/大纲/故事圣经/作品设置）、
+ *   画图工坊「当前配置」摘要条、单书页「书籍信息」按钮；抽屉默认全部收起。
+ * - 浮层不挤压中间内容；宽 380px，窄窗口 max-width: calc(100vw - 48px)。
+ * - 正文字号 14px、最小字号 12px、行高 1.6–1.75；按钮/输入 34–36px；图标点击区 ≥32px。
+ * ===================================================================== */
+
+/* ---------- 通用抽屉 ---------- */
+.app-drawer-overlay { position: fixed; inset: 0; z-index: 90; background: rgba(10, 18, 30, .36); backdrop-filter: blur(2px); }
+body.desktop-shell .app-drawer-overlay { top: 38px; }
+.app-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 380px; max-width: calc(100vw - 48px); z-index: 93; display: flex; flex-direction: column; min-height: 0; background: var(--surface); color: var(--ink); border-left: 1px solid var(--line); box-shadow: -18px 0 44px -24px rgba(10, 18, 32, .45); animation: appDrawerIn .18s ease both; }
+body.desktop-shell .app-drawer { top: 38px; }
+@keyframes appDrawerIn { from { transform: translateX(18px); opacity: .35; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .app-drawer { animation: none; } }
+.app-drawer-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+.app-drawer-title { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.35; display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.app-drawer-title .ic { width: 18px; height: 18px; color: var(--accent-text); flex: none; }
+.app-drawer-close { width: 36px; height: 36px; flex: none; }
+.app-drawer-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 16px 18px 24px; font-size: 14px; line-height: 1.65; display: flex; flex-direction: column; gap: 16px; scrollbar-gutter: stable; }
+.drawer-entry-btn { position: relative; z-index: 92; }
+
+/* ---------- 三处页面的字号 / 行高 / 控件尺寸基线（最小 12px，不降低任何字号） ---------- */
+.studio-page, .art-page, .report-page { font-size: 14px; line-height: 1.65; }
+.studio-page .tiny, .art-page .tiny, .report-page .tiny,
+.studio-page .field-note, .art-page .field-note, .report-page .field-note,
+.studio-page .chip-mini, .art-page .chip-mini, .report-page .chip-mini,
+.studio-page .opt, .art-page .opt, .report-page .opt,
+.studio-page .tab-count, .art-page .tab-count { font-size: 12px; line-height: 1.6; }
+.studio-page .tag, .art-page .tag, .report-page .tag { font-size: 12px; }
+.studio-page .f-label, .art-page .f-label, .report-page .f-label { font-size: 13px; }
+.studio-page .field-note, .art-page .field-note, .report-page .field-note { font-size: 12.5px; }
+.studio-page .btn, .art-page .btn, .report-page .btn { height: 36px; font-size: 13.5px; }
+.studio-page .btn.sm, .art-page .btn.sm, .report-page .btn.sm { height: 34px; font-size: 12.5px; }
+.studio-page .btn.lg, .art-page .btn.lg, .report-page .btn.lg { height: 36px; font-size: 14px; }
+.studio-page .input, .art-page .input, .report-page .input { height: 36px; font-size: 13.5px; }
+.studio-page textarea.input, .art-page textarea.input, .report-page textarea.input { height: auto; min-height: 92px; }
+.studio-page .input.sm, .art-page .input.sm, .report-page .input.sm { height: 34px; font-size: 13px; }
+.studio-page .seg, .art-page .seg, .report-page .seg { min-height: 36px; }
+.studio-page .seg button, .art-page .seg button, .report-page .seg button { height: 30px; font-size: 12.5px; }
+.studio-page .icon-btn, .art-page .icon-btn, .report-page .icon-btn { width: 34px; height: 34px; }
+.studio-page .icon-btn.sm, .art-page .icon-btn.sm, .report-page .icon-btn.sm { width: 32px; height: 32px; }
+.studio-page .card, .art-page .card, .report-page .card { line-height: 1.65; }
+.page-head { gap: 14px; }
+
+/* ---------- 创作台：100% 高度 + 工具条 + 浮层抽屉 ---------- */
+.main .view:has(> .studio-page) { height: 100%; }
+.studio-page { height: 100%; max-height: 100%; min-height: 0; padding: 14px 18px 16px; gap: 10px; }
+.main:not(.desk-mode) .studio-page { height: 100vh; }
+.studio-top { flex: none; padding: 12px 16px; }
+.studio-title-row { gap: 8px 10px; flex-wrap: wrap; }
+.studio-title { font-size: 20px; line-height: 1.3; }
+.studio-toolbar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 8px 12px; box-shadow: var(--shadow-sm); }
+.studio-toolbar-hint { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 12px; }
+.studio-toolbar-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.studio-toolbar-label .ic { width: 15px; height: 15px; }
+.studio-toolbar-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.studio-drawer-btn { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.studio-drawer-btn:hover { border-color: var(--accent-border); background: var(--accent-softer); }
+.studio-drawer-btn.active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); }
+.studio-drawer-btn .ic { width: 16px; height: 16px; flex: none; }
+.studio-drawer-btn .tab-count { font-size: 12px; padding: 1px 6px; }
+.studio-drawer-btn .tab-dot { width: 8px; height: 8px; }
+.studio-workspace { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; }
+.studio-center { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+.studio-center-inner { min-height: 100%; }
+.studio-center-head { padding: 14px 18px 10px; gap: 8px 12px; }
+.studio-center-title { font-size: 15px; }
+.chat-messages { padding: 16px 18px 10px; gap: 14px; scrollbar-gutter: stable; }
+.msg { gap: 10px; max-width: 94%; }
+.msg.assistant { max-width: 98%; }
+.msg-col { gap: 8px; }
+.msg-bubble { padding: 12px 16px; font-size: 14px; line-height: 1.7; }
+.msg-av { width: 30px; height: 30px; }
+.draft-card { padding: 12px 14px; gap: 10px; flex-wrap: wrap; align-items: center; border-radius: 13px; max-width: 100%; }
+.draft-card .draft-main { flex: 1 1 170px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.draft-card .draft-main b { overflow-wrap: anywhere; }
+.draft-card .draft-open { flex: none; margin-left: auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--accent-text); }
+.draft-card .draft-ic { flex: none; }
+.chat-chips { gap: 8px; margin-bottom: 10px; }
+.chip-btn { font-size: 12.5px; line-height: 1.4; padding: 7px 12px; min-height: 32px; white-space: normal; text-align: left; }
+.chat-composer { padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 8px; }
+.chat-input-row { gap: 10px; align-items: flex-end; }
+.chat-input { min-height: 68px; line-height: 1.65; }
+.chat-tip { line-height: 1.6; }
+.chat-empty { margin: 20px auto; padding: 24px 26px; max-width: 600px; }
+.chat-empty p { font-size: 13.5px; line-height: 1.75; }
+.studio-notice { margin: 12px 16px 0; padding: 10px 12px; font-size: 12.5px; line-height: 1.6; border-radius: 12px; }
+.studio-task-card { margin: 12px 16px 0; padding: 12px 14px; border-radius: 12px; }
+.auto-banner { margin: 12px 16px 0; padding: 14px 16px; border-radius: 14px; display: flex; flex-direction: column; gap: 12px; }
+.auto-head { gap: 8px 12px; align-items: center; }
+.auto-title { font-size: 14px; gap: 6px 8px; align-items: center; }
+.auto-title .ic { width: 16px; height: 16px; }
+.auto-sub { font-size: 12.5px; line-height: 1.6; margin-top: 6px; }
+.auto-options { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.auto-opt-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.auto-opt-label { flex: none; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.auto-n-wrap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.auto-n-input { width: 80px; height: 34px !important; padding: 0 8px; text-align: center; font-size: 13.5px; }
+.auto-start-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.auto-queue-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px dashed var(--line); }
+.auto-banner .link-btn { min-height: 32px; padding: 0 6px; font-size: 12.5px; }
+/* 创作台抽屉（工作区内 absolute 浮层，不挤压中间） */
+.studio-drawer-overlay { position: absolute; inset: 0; z-index: 40; background: rgba(10, 18, 30, .34); }
+.studio-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 380px; max-width: calc(100% - 48px); z-index: 41; border: 1px solid var(--line); border-radius: 16px; box-shadow: -18px 0 44px -24px rgba(10, 18, 32, .45); animation: appDrawerIn .18s ease both; }
+.studio-drawer .app-drawer-body { gap: 14px; padding: 14px 16px 22px; }
+.studio-drawer .app-drawer-head { padding: 14px 16px 10px; }
+.studio-drawer .studio-panel-head { padding: 0 0 4px; }
+.studio-drawer-current { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); padding: 6px 8px; border-radius: 9px; background: var(--surface-2); overflow-wrap: anywhere; }
+.studio-drawer .studio-chapters { padding-right: 2px; }
+.studio-drawer .ch-row { padding: 10px 10px; }
+.studio-drawer .char-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.studio-drawer .char-card { padding: 14px; gap: 12px; border-radius: 14px; }
+.studio-drawer .char-avatar { width: 52px; height: 52px; }
+.studio-drawer .char-name { font-size: 14px; }
+.studio-drawer .char-line { font-size: 12.5px; line-height: 1.6; }
+.studio-drawer .right-tools { gap: 10px; }
+.studio-drawer .field { gap: 6px; margin-bottom: 0; }
+.studio-drawer .field-note { line-height: 1.65; }
+.studio-drawer .outline-summary { gap: 12px; }
+.studio-drawer .outline-fields { display: flex; flex-direction: column; gap: 10px; }
+.studio-drawer .outline-text { font-size: 13px; line-height: 1.7; }
+.studio-drawer .outline-vol { padding: 8px; }
+.studio-drawer .outline-vol-title { font-size: 12.5px; }
+.studio-drawer .outline-ch-row { padding: 8px 6px; }
+.studio-drawer .outline-ch-row b { font-size: 13px; }
+.studio-drawer .outline-goal { font-size: 12px; }
+.studio-drawer .outline-ch-row .tag { font-size: 12px; height: 22px; padding: 1px 7px; }
+.studio-drawer .bible-section { display: flex; flex-direction: column; gap: 10px; }
+.studio-drawer .bible-head { gap: 8px; flex-wrap: wrap; }
+.studio-drawer .bible-card { padding: 12px 12px 10px; display: flex; flex-direction: column; gap: 10px; border-radius: 12px; }
+.studio-drawer .bfield { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.studio-drawer .bfield-label { font-size: 12px; font-weight: 600; color: var(--ink-2); line-height: 1.45; }
+.studio-drawer .bible-card .input { width: 100%; min-height: 36px; font-size: 13px; padding: 8px 10px; }
+.studio-drawer .bible-card textarea.input { min-height: 70px; }
+.studio-drawer .bible-row-3 { display: flex; flex-direction: column; align-items: stretch; }
+.studio-settings-panel { display: flex; flex-direction: column; gap: 16px; }
+.studio-settings-panel .field { gap: 8px; margin-bottom: 0; }
+.studio-settings-panel .seg { width: 100%; }
+.studio-settings-panel .seg button { flex: 1; }
+.studio-settings-meta { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.studio-settings-meta > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 13px; }
+.studio-settings-meta b { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+
+/* 创作台章节视图（阅读/编辑）内边距与最小字号 */
+.studio-center .chapter-view, .studio-center .ce-wrap { padding-left: 18px; padding-right: 18px; }
+
+/* ---------- 画图工坊：主区结果 + 图片库，生成设置进抽屉 ---------- */
+.art-page { padding: 20px 24px 40px; }
+.art-page .page-head { margin-bottom: 14px; }
+.art-summary-bar { position: relative; z-index: 92; display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 14px; border-radius: 14px; }
+.art-summary-main { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; flex: 1 1 320px; }
+.art-summary-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 700; color: var(--ink-2); flex: none; }
+.art-summary-label .ic { width: 15px; height: 15px; }
+.art-summary-items { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
+.art-summary-item { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; overflow-wrap: anywhere; }
+.art-summary-item .ic { width: 14px; height: 14px; flex: none; }
+.art-drawer-toggle { flex: none; }
+.art-layout.art-layout-single { display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
+.art-result-panel { padding: 16px 18px 18px; border-radius: 16px; }
+.art-result-topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.art-result-topbar .art-section-title { margin: 0 0 4px; font-size: 16px; }
+.art-result-topbar .art-section-sub { margin: 0; max-width: 640px; line-height: 1.6; }
+.art-result-primary { flex: none; align-items: center; }
+.art-result-fields { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; }
+.art-result-actions { gap: 8px; margin-top: 14px; }
+.art-result-empty { padding: 26px 18px; }
+.art-result-empty p { font-size: 13.5px; line-height: 1.7; }
+.art-panel.card { padding: 16px 18px; }
+.art-gallery { margin-top: 0; }
+.art-gallery-head { gap: 12px; margin-bottom: 14px; }
+.art-section-sub { font-size: 12.5px; line-height: 1.65; }
+.art-setup { padding: 0; border: 0; box-shadow: none; background: transparent; border-radius: 0; }
+.art-drawer .app-drawer-body { gap: 16px; }
+.art-step { padding-bottom: 16px; border-bottom: 1px dashed var(--line); display: flex; flex-direction: column; gap: 10px; }
+.art-step:last-child { border-bottom: 0; padding-bottom: 0; }
+.art-step-head { gap: 8px; flex-wrap: wrap; }
+.art-step-head b { font-size: 14px; }
+.art-refs { display: flex; flex-direction: column; gap: 12px; }
+.art-ref-chapters { gap: 8px; }
+.art-ref-toggle { width: 100%; justify-content: space-between; gap: 8px; height: 36px; }
+.art-ref-toggle .tag { flex: none; }
+.art-ref-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 26px; }
+.ref-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--ink); font-size: 12.5px; line-height: 1.4; }
+.ref-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 230px; }
+.ref-chip-x { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 0; background: transparent; color: var(--ink-2); cursor: pointer; font-size: 16px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.ref-chip-x:hover { background: var(--surface); color: var(--danger); }
+.art-ref-picker { border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.art-ref-picker .input { height: 34px; font-size: 13px; }
+.art-ref-list { max-height: 270px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; scrollbar-gutter: stable; padding-right: 2px; }
+.art-ref-group { display: flex; flex-direction: column; gap: 4px; }
+.art-ref-group-title { font-size: 12px; font-weight: 700; color: var(--ink-2); padding: 2px 2px 4px; }
+.art-ref-option { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid transparent; background: var(--surface); cursor: pointer; font-size: 13px; line-height: 1.5; }
+.art-ref-option:hover { border-color: var(--accent-border); }
+.art-ref-option.is-checked { background: var(--accent-softer); border-color: var(--accent-border); }
+.art-ref-option.is-disabled { opacity: .5; cursor: not-allowed; }
+.art-ref-option input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--accent-fill); }
+.art-ref-no { flex: none; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.art-ref-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-ref-option .tag { font-size: 12px; height: 22px; flex: none; }
+.art-ref-empty { padding: 8px 4px; }
+.art-ref-note { line-height: 1.6; }
+.art-drawer .style-chip { min-height: 32px; font-size: 12.5px; padding: 5px 10px; }
+.art-drawer .art-chars { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.art-drawer .art-char { padding: 10px 12px; }
+.art-drawer .art-char-info { font-size: 13px; }
+.art-drawer .art-aspect-row { gap: 10px; flex-wrap: wrap; }
+.art-drawer .art-default-style { padding: 10px 12px; border-radius: 12px; }
+
+/* ---------- 单书页：精简顶部 + 书籍信息抽屉 + 放松排版 ---------- */
+.report-page { padding: 20px 26px 44px; }
+.report-page .back-link { margin-bottom: 10px; }
+.report-page .book-head.book-head-compact { position: relative; z-index: 92; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; padding: 16px 18px; margin-bottom: 14px; border-radius: 16px; }
+.book-head-compact .bh-compact-main { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.book-head-compact .bh-tags { margin: 0; gap: 6px; flex-wrap: wrap; }
+.book-head-compact .bh-title { font-size: 22px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
+.book-head-compact .bh-compact-actions { flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; min-width: 0; }
+.book-head-compact .bh-primary-row { justify-content: flex-end; gap: 8px; }
+.book-head-compact .prepare-callout { margin-top: 2px; }
+.book-head-compact .btn.lg { height: 36px; }
+.book-info-toggle { white-space: nowrap; }
+.book-info-top { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.book-drawer .cover { width: 72px; height: 96px; aspect-ratio: 3 / 4; flex: none; align-self: flex-start; }
+.book-drawer .bh-main { min-width: 0; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.book-drawer .bh-tags { gap: 6px; flex-wrap: wrap; }
+.book-drawer .bh-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
+.book-drawer .bh-meta .sep { color: var(--ink-3); }
+.book-drawer .bh-time { font-size: 12.5px; line-height: 1.65; color: var(--ink-2); display: flex; align-items: flex-start; gap: 5px; flex-wrap: wrap; }
+.book-drawer .bh-rating { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.book-drawer .bh-run { font-size: 12.5px; line-height: 1.65; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); overflow-wrap: anywhere; }
+.book-info-section { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.book-info-title { font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.book-drawer .bh-mode { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.book-drawer .bh-mode select { min-width: 132px; max-width: 100%; }
+.book-drawer .order-card, .book-drawer .row { min-width: 0; }
+.book-drawer .analysis-override-panel { width: 100%; }
+.report-page .book-tabs { gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.report-page .book-tab { min-height: 36px; font-size: 13.5px; padding: 0 14px; }
+.report-page .book-tab-panel { line-height: 1.65; }
+.report-page .report-grid { gap: 16px; }
+.report-page .report-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.report-page .report-side { display: flex; flex-direction: column; gap: 14px; }
+.report-page .card { border-radius: 16px; }
+.report-page .callout, .report-page .import-error { line-height: 1.65; }
+.report-page .an-steps, .report-page .an-step { font-size: 12.5px; }
+.report-page .pref-ex-title, .report-page .tone-sub, .report-page .persona-ex, .report-page .ev-src, .report-page .chapter-more { font-size: 12px; line-height: 1.6; }
+.report-page textarea.input, .report-page .analysis-override-panel .input { font-size: 13px; }
+@media (max-width: 900px) {
+  .report-page { padding: 16px 18px 36px; }
+  .book-head-compact .bh-compact-actions { align-items: flex-start; width: 100%; }
+  .book-head-compact .bh-primary-row { justify-content: flex-start; }
+  .art-page { padding: 16px 16px 32px; }
+  .studio-page { padding: 10px 12px 12px; }
+}
+
+
+/* v0.5.0 字号下限补齐：三处页面与抽屉内仍为 10–11.5px 的共享标签/按钮/提示统一到 12px 起（不降字号） */
+.report-page :is(.tab-count, .callout .sub, .fb-btn, .kw-label, .note-meta, .note-state, .kw-weight, .kw-row-no, .kw-row-metrics .tag, .kw-all-done-hint, .ev-src, .chapter-toggle .ch-chars, .chapter-toggle .ch-tag, .chapter-more, .pref-ex-title, .persona-ex, .tone-sub, .an-steps, .pref-quote .src, .source-row .sr-meta, .q-opt-hint, .field-note, .opt, .tag, .chapter-toggle .ch-title, .kw-chip, .kw-chip-term) { font-size: 12px; line-height: 1.55; }
+:is(.studio-page, .art-page, .app-drawer) :is(.tab-count, .ch-filter, .ch-filter span, .vol-title, .vol-title span, .ch-no, .ch-status, .ch-words, .draft-open, .chip-btn, .chat-tip, .issue-quote, .right-tools, .char-line, .char-traits .tag, .char-role-line, .outline-vol-title, .outline-goal, .outline-ch-row .tag, .outline-ch-row .ch-no, .ver-top .tag, .ver-preview, .ver-col-title, .picker-meta .tag, .picker-cap-row .input, .ce-fetched-item, .chat-override-toggle, .bible-item .meta, .tl-when, .out-no, .art-step-no, .art-char-info, .art-char-info .tag, .art-default-style .tag, .style-group-title, .art-section-title .tag, .art-card-badge, .art-card-meta, .art-detail-chips .tag, .art-prompt-text, .ref-chip, .field-note, .f-label .opt, .tag, .auto-sub, .msg-bubble .tiny) { font-size: 12px; line-height: 1.5; }
+
+.report-page .dim-desc, .report-page .dim-desc * { font-size: 12px; line-height: 1.55; }
+
+.book-drawer .cover-author { font-size: 12px; letter-spacing: 0; }
+.book-drawer .cover-title { font-size: 12.5px; }
+
+:is(.studio-page, .art-page, .app-drawer) :is(.ev-src, .note-meta, .note-state, .fb-btn, .kw-label, .kw-weight, .kw-row-no, .kw-all-done-hint, .callout .sub, .pref-ex-title, .persona-ex, .tone-sub, .an-steps, .chapter-more, .chapter-toggle .ch-chars, .chapter-toggle .ch-tag, .chapter-toggle .ch-title, .pref-quote .src, .source-row .sr-meta, .q-opt-hint) { font-size: 12px; line-height: 1.55; }
+

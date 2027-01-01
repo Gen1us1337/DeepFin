@@ -70,3 +70,10 @@
 
 ## v0.4.2 合并收尾增补
 - downloadRecord 经 downloadWithAuth → saveBlob：桌面端成功/回退/失败由保存管线提示（toast「已保存：文件名」或改存弹窗/错误 toast），仅在浏览器端（!r.desktop）保留「已开始下载：文件名」。
+
+## v0.5.0 增补（生成设置抽屉 + 配置摘要 + 参考章节多选 + 单张）
+- 状态新增 `chapterIds: string[]`、`chapterPickerOpen`、`chapterSearch`、`drawerOpen`（默认 false）；清空时机：`selectProject()`、`set-mode`、作品默认重置。常量 `MAX_REF_CHAPTERS=5`。
+- 布局：`pageHtml()` 页头下新增 `.art-summary-bar`（`configSummaryHtml()`：模式/人物或自由创作/参考章节数或仅大纲/画风/画幅/每次 1 张 + `.art-drawer-toggle[data-art-action="toggle-drawer"]`）；中间 `.art-layout.art-layout-single` = `#artResultPanel`（`.art-result-topbar` 说明「每次只生成一张、只调用一次图像模型」+ 主按钮「开始画图」+ 有结果时「重画」+ `resultCardHtml()`）→ `galleryHtml()`；`setupPanelHtml()` 仅由 `drawerHtml()`（`#artDrawerPanel.app-drawer`，标题「生成设置」）渲染。
+- 多选：`selectedRefChapters()`（按章节 index 排序）、`orderedRefIds()`、`chapterPickerHtml()`（按钮「选择参考章节（可多选）」+ 已选 `.ref-chip` 可移除 chips + 展开的 `#artChapterSearch` 搜索框 + `#artRefList` 按 `volumeTitle` 分组复选列表；满 5 后未选禁用）、`chapterPickerListHtml()`、`syncRefPickerDom()`（局部刷新 chips/计数/列表，不重绘整页以保留搜索焦点）。`genScene()` 人物模式传 `chapterIds: orderedRefIds()`（非空时），不再传旧 chapterId。
+- 事件：`toggle-drawer`/`close-drawer`（打开聚焦抽屉关闭按钮，关闭回入口）、`toggle-chapter-picker`（聚焦搜索框/按钮）、`remove-ref-chapter`；change 处理 `input[data-art-ref-chapter]`（上限校验、按章号排序、更新摘要）；input 处理 `#artChapterSearch` 过滤列表；Esc 收起抽屉；`syncGenerateBtn()` 遍历全部 generate 按钮。`generate()/redrawRecord()` 每次只发一次请求。
+

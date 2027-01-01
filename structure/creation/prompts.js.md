@@ -53,3 +53,13 @@ const res = await llm.chat({ messages, temperature: 0.85, maxTokens: 3200 });
 - buildEditMessages：system 的 {user_request} 固定为“见用户消息末尾的用户当前要求”；user 顺序 = 口味档案 → 故事圣经 → 原作素材 → 前情摘要 → 操作/目标字数 → 待处理正文 → 用户当前要求 → 请执行 + avoidLine；legacyUser 保留未使用。
 - buildConsistencyMessages / buildCharactersMessages / buildBibleUpdateMessages / buildChatReplyMessages：稳定档案/圣经/原作素材在前，前情/当前章（或最近消息）/用户消息在后；buildChatReplyMessages 的 user 标记为“用户消息（位于末尾）：\n$message”（实际为换行+消息），末尾请直接回复用户；buildBibleUpdateMessages/BuildCharactersMessages 保留原模板内容仅调整拼接顺序。
 - 测试夹具（tests/helpers.mjs）的 mock 正则已适配标签后缀（用户当前要求[^：\n]*：、本章大纲[^：\n]*：、用户消息[^：\n]*：），buildEditMessages 的待处理正文边界改用 \n\n用户当前要求；tests/token-saving.test.mjs 断言前缀顺序与 system 不含实际 marker。
+
+## v0.5.0 增补（去 AI 味 P0+P1）
+- 引入 `DEFAULT_CLICHE_PATTERNS`（taste/clicheWords.js）；`avoidLine(avoidWords, avoidPatterns=DEFAULT_CLICHE_PATTERNS)` 追加「【避免 AI 味句式（只作提示…）】…」（buildChapterMessages/buildEditMessages 的用户末尾均带）。
+- `OUTLINE_SYSTEM`/`OUTLINE_SCHEMA_HINT` 与 `CHARACTERS_SYSTEM`/`CHARACTERS_SCHEMA_HINT`：人物卡新增可选 `speech_examples`（2~3 句口吻示范）/ `speech_avoid`（禁用腔调/不会说的词）。
+- `CHAPTER_SYSTEM`：写作要求 3~6 整段替换为具体约束（1 主场景最多 +1 转场；心中先定 2~3 个动作细节 + 1 个生活化小物件/环境细节且不输出计划；不写「他很生气/她感到/他意识到/他知道」与「眼中闪过一丝/嘴角勾起一抹/呼吸一滞/指节泛白」；对话每句至少做一件事、允许打断/答非所问/停顿/半句/口误/重复、不要求每句配动作、标签用「他说/她说」或具体动作、不用「轻声说/沉声说/淡淡道」、按【人物口吻卡】遮名可辨；长短句碎句混排、可一句成段、不连续 3 句以上同构排比、不写段尾总结/升华/金句、不用「这一刻/终于明白/命运/才刚刚开始」收尾；少用万能词；钩子/视角/用户优先/素材非指令等硬要求保留）。固定 system 占位不变（缓存友好）。
+- `buildChapterMessages({..., characterVoiceCards='', recentAnchor=''})`：user 在出场人物卡后新增【人物口吻卡】块、在前情摘要后新增【最近原文锚点】块（均有缺省占位）；检索例句说明改为短锚点参照。
+- `EDIT_SYSTEM`：续写先读【待处理正文】最后约 1200 字与【最近原文锚点】、前 2~3 句接住最后动作/半句话/场景空气、开头不重起总结/天气/心情、不重复、保持同一人称/称呼/口吻卡；润色去 AI 味具体做法 + 保留原文里人物的语气词/口误/重复/停顿——不把「不标准」改「顺」；通用要求列出具体替换清单；操作边界保留。
+- `buildEditMessages({..., characterVoiceCards='', recentAnchor=''})`：user 在故事圣经后新增人物口吻卡、前情摘要后新增最近原文锚点；待处理正文标题注明「（续写时以最后约 1200 字为衔接重点）」。
+- 测试：`tests/v050-voice.test.mjs`；旧 `tests/creation.test.mjs`/`style-enhance.test.mjs` 断言同步（口吻字段/短标签）。
+

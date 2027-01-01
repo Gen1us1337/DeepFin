@@ -34,3 +34,12 @@ fitWindowBounds({ x: 0, y: 0, width: 1920, height: 1080 });                // 11
 
 ## 限制 / 备注
 纯函数，不持有状态；原生对话框与渲染层状态机由 `electron/main.cjs` 维护。单测见 `tests/close-flow.test.mjs`。
+
+## v0.5.0 增补（CloseGate 应答闸门）
+- 新增 `class CloseGate({ timeoutMs=1500, onFallback, setTimer=setTimeout, clearTimer=clearTimeout })`：
+  - `begin(requestId)`：清旧计时，置 `current={requestId, mode:'renderer', acked:false, timer}` 并启动回退定时器；到期且仍为 renderer 时置 `mode='native'` 并回调 `onFallback(requestId)`。
+  - `ack(requestId)`：无 current（迟到 ack）或当前 mode=native → 返回 `'dismiss-renderer'`；requestId 不匹配/缺失 → `'ignore'`；mode=renderer → 清计时、acked=true、mode='acked'，返回 `'cancel-timer'`。
+  - `finish()` 清计时并清空；`state()` 返回 `{requestId, mode, acked, hasTimer}` 或 null。
+- `electron/main.cjs` 用 `CloseGate` 管理关闭提示框回退；单测见 `tests/close-flow.test.mjs`（ack 取消回退/无 ack 才回退/迟到 ack 收起/错配忽略）。
+- 依赖/数据流：纯逻辑，无 electron/fs 依赖；由 main.cjs require。
+

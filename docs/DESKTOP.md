@@ -576,3 +576,31 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 - 其余步骤：默认窗口 1100×720、书库无溢出、导入/单书/设置/创作台/画图工坊通过；7 张 desktop-exe 截图均为 1100×720（含新 `desktop-exe-save-fallback.png` 与 `desktop-exe-close-dialog.png`）。
 - 用户 `dist/data` mtime 17:00:21 前后未变；旧 0.4.1 portable/setup 与 blockmap 保留在 dist（未主动清理）；`dist/win-unpacked` 仍为旧内容。
 - 已知限制：`dialog.showSaveDialog` 原生对话框本身未在无人值守测试中点击（由 `DEEPFIN_SAVE_DIR` 仅测试钩子 + `saveFlow` 单测覆盖目录探测/重名/只读回退）；有活跃任务二次确认与 1.5s 原生回退仅单测；>100 章大纲编辑弹窗未做超大性能优化；三个 exe 未签名；NSIS 未自动化安装/卸载；desktop-smoke 无 Key mock；真实模型调用 0。
+
+---
+
+## §20 v0.5.0：关闭提示框不再双弹（ack 闸门）与桌面自测
+
+### 关闭提示框应答闸门（`electron/closeFlow.cjs` + `electron/main.cjs` + `preload.cjs` + `public/js/closeDialog.js`）
+- 新增 `CloseGate` 类（纯逻辑，可注入 setTimer/clearTimer/onFallback）：`begin(requestId)` 启动/重置 1.5s 回退计时并置 mode=renderer；`ack(requestId)`：匹配且 renderer → 清定时器 `cancel-timer`；mode=native（原生回退已出）或无待处理请求（迟到 ack）→ `dismiss-renderer`；requestId 不匹配 → `ignore`；`finish()` 清计时；`state()` 只读快照。
+- main：`closePending` 增加 `requestId/acked`；`sendCloseRequestToRenderer` 在 payload 附 `requestId` 并 `closeGate.begin`；新增 `ipcMain.on('close:ack')`（仅主窗口）→ `cancel-timer` 记日志 `[close] renderer ack received; fallback timer canceled requestId=...`，`dismiss-renderer` 发 `close:dismiss {requestId}` 并记 `late ack`；超时回调置 mode=native 并记 `[close] renderer ack timeout; native fallback requestId=...` 后走 runNativeCloseFlow；`requestClose` 在 closePending 存在时直接 return（不叠框、不重开计时）；`clearClosePending` 调用 `closeGate.finish()`；原生流程 minimize/cancel 的 dismiss 带 requestId。
+- preload：新增 `ackCloseRequest({requestId})` → `ipcRenderer.send('close:ack',{requestId})`（截断 120 字）；`onCloseDismiss` 回调收到 payload。
+- closeDialog：`render()` 把弹窗插入 DOM、聚焦默认按钮后立即调用 `window.deepfinDesktop?.ackCloseRequest?.({ requestId: data.requestId })`；`onCloseDismiss` 按 `payload.requestId === current.requestId` 才收起（避免旧 dismiss 误关新框）；其余按钮/二次确认/最小化/取消/关闭逻辑不变。
+
+### 桌面冒烟 v0.5.0（`tests/ui/desktop-smoke.mjs`）
+- 单书页：紧凑头部（不含封面/信息，只留书名+状态+主按钮+书籍信息入口）；点入口展开 #bookInfoDrawer，校验含 分析方式/分析选项/补充说明/历史版本/费用估算/我的评分/我的说明，截图 desktop-exe-book-info.png，关闭。
+- 创作台：标题+对话区+5 个入口；章节抽屉默认收起，点入口展开 `aria-expanded=true`，再点同一入口收起。
+- 画图工坊：中间含「开始画图」主按钮 + 图片库；生成设置抽屉默认收起；展开后 15 预设/人物空态，打开参考章节多选面板（搜索框+复选列表）截图 desktop-exe-art-drawer.png，关闭后再截 desktop-exe-art.png。
+- 关闭提示框：点 × 截图后**等待 2.2s**（超过 1.5s 回退阈值）：`#closeDialogRoot .cd-box` 仍只有 1 个且可见、3 个按钮可用；读取 `<userData>/desktop-startup.log` 新片段必须含 `renderer ack received; fallback timer canceled`，且不得出现 `native fallback` / `renderer ack timeout`；随后取消 → 最小化 → 关闭应用全流程与端口释放保持。
+
+
+
+### v0.5.0 桌面产物与自测（2027-01-01）
+- 构建输出 `tests/.tmp/build-v050/dist`；三个 exe 已复制到 `dist/`（旧 0.4.3/0.4.2 文件保留未清理；`dist/data`、`dist/.deepfin-runtime` 未动；无占用失败）：
+  - `DeepFin-0.5.0-portable.exe` 80,580,228 B SHA256 `c7fa2cf1609be53d29feb5d55aee84802f0043abf74c6a2f594a16e59aea08a3`
+  - `DeepFin-Setup-0.5.0.exe` 87,974,843 B SHA256 `11f5821115f8f895dd77fc40cf1363e20f353dc82576e088a665b850d45a43c1`
+  - `知鱼 DeepFin.exe` 14,336 B SHA256 `8913e996f6e5f32aebe7cafed378b2d4ea384e5c20cc98430e37cbd7a9778d00`（FileVersion/ProductVersion 0.5.0.0）
+- desktop-smoke：**10/10 步通过**（62.7s；隔离副本 `tests/.tmp/desktop-exe-v050` 运行后已删除；PORT 透传非 8787 端口 49550，未占用 8787；测完数据/运行目录清理）。验证项：默认窗口 1100×720、紧凑单书页 + 书籍信息抽屉（desktop-exe-book-info.png）、创作台 5 入口 + 章节抽屉开合、画图中间主按钮 + 生成设置抽屉（desktop-exe-art-drawer.png）、原生保存导出/只读回退（旧步骤回归，刷新 desktop-exe-save-fallback.png）、关闭提示框点 × 后等 2.2s 仍只有应用内一个提示框且 3 按钮可用、启动日志含 ack 取消回退且无 native fallback/timeout、取消/最小化/关闭应用 exit 0 + 端口释放。
+- 刷新桌面截图 9 张（desktop-exe-{library,book-keywords,book-info,settings,studio,art,art-drawer,save-fallback,close-dialog}.png）；docs/screenshots 共 121 张（105 浏览器/工作流 + 7 开发窗口 + 9 最终 exe）。失败截图 `_fail.png/_desktop-fail.png` 已清理。
+- 已知限制：desktop-smoke 无真实模型 Key（mock/无 Key）；NSIS 未自动化安装卸载；三个 exe 未签名。
+

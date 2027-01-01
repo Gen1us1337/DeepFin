@@ -96,6 +96,7 @@ try {
   log(`  可执行文件：${exePath}（${((await fsp.stat(exePath)).size / 1024 / 1024).toFixed(1)} MB）`);
   exeDir = path.dirname(exePath);
   const debugPort = await freePort();
+  const preferredBackendPort = await freePort(); // v0.5.0：测试专用非 8787 端口（经 PORT 环境变量透传给主进程后端）
   const startedAtMs = Date.now();
   // 记录运行前是否存在相关用户数据目录：不存在的才在结束后清理（不误删真实用户数据）
   // 便携版：<exe 所在目录>\\data + .deepfin-runtime；安装版：%APPDATA%\\DeepFin
@@ -110,7 +111,7 @@ try {
   const saveOutDir = path.join(exeDir, 'save-out');
   try { fs.mkdirSync(saveOutDir, { recursive: true }); } catch { /* ignore */ }
   // v0.4.2：DEEPFIN_SAVE_DIR 仅测试钩子——跳过原生保存对话框，直接存到隔离副本目录（走同一写入/回退逻辑）
-  const launchEnv = { ...process.env, DEEPFIN_DISABLE_UPDATE_CHECK: '1', DEEPFIN_LOG_LEVEL: 'warn', DEEPFIN_NO_ERROR_DIALOG: '1', DEEPFIN_SAVE_DIR: saveOutDir };
+  const launchEnv = { ...process.env, DEEPFIN_DISABLE_UPDATE_CHECK: '1', DEEPFIN_LOG_LEVEL: 'warn', DEEPFIN_NO_ERROR_DIALOG: '1', DEEPFIN_SAVE_DIR: saveOutDir, PORT: String(preferredBackendPort) };
   delete launchEnv.ELECTRON_RUN_AS_NODE;
   child = spawn(exePath, [`--remote-debugging-port=${debugPort}`], {
     cwd: exeDir,
@@ -179,6 +180,7 @@ try {
       // 安装版：%APPDATA%\\DeepFin\\data
       assert(dataDir === path.join(userDataDir, 'data'), `安装版默认数据目录应为 userData/data：${dataDir}（userData=${userDataDir}）`);
     }
+    assert(found.port !== 8787, `桌面冒烟不应使用用户的 8787 端口（实际 ${found.port}；PORT 环境透传应生效）`);
     assert(path.isAbsolute(dataDir), '数据目录应为绝对路径（可写位置，不在只读 asar 内）');
     assert(!/app\.asar/i.test(dataDir), '数据目录不能位于只读 asar 内');
     cleanupTargets = [...new Set([dataDir, userDataDir, ...cleanupCandidates].filter(Boolean))].filter((p) => preExisting.has(p) && !preExisting.get(p));
@@ -218,6 +220,18 @@ try {
     await page.waitForExpression(`location.hash.startsWith('#/book/') && document.querySelector('.book-head') && document.querySelectorAll('.book-tab').length === 3`, { timeoutMs: 12000, label: '桌面窗口单书页' });
     const tabs = await page.evaluate(`document.querySelector('.book-tabs')?.innerText || ''`);
     for (const t of ['口味报告', '章节分析', '关键词找情节']) assert(tabs.includes(t), `单书页缺少 tab「${t}」`);
+    // v0.5.0：书籍信息入口 → 右侧浮层抽屉（书页级信息统一收进此处；默认收起）
+    const headCompact = await page.evaluate(`(() => ({ title: document.querySelector('.book-head .bh-title')?.innerText || '', hasCoverInHead: Boolean(document.querySelector('.book-head .cover')), hasInfoBtn: Boolean(document.querySelector('.book-head .book-info-toggle')), hasAnalyze: Boolean(document.querySelector('.book-head [data-book-action="analyze"]')) }))()`);
+    assert(headCompact.title && !headCompact.hasCoverInHead && headCompact.hasInfoBtn && headCompact.hasAnalyze, `单书页顶部应只留书名/状态/主按钮/书籍信息入口：${JSON.stringify(headCompact)}`);
+    assert(!(await page.evaluate(`Boolean(document.querySelector('#bookInfoDrawer'))`)), '书籍信息抽屉应默认收起');
+    await page.evaluate(`(() => { document.querySelector('.book-info-toggle')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('#bookInfoDrawer') && document.querySelector('#bookInfoDrawer [data-book-mode]') && document.querySelector('#bookInfoDrawer [data-book-action="toggle-analysis-options"]')`, { timeoutMs: 6000, label: '桌面单书页书籍信息抽屉' });
+    const infoText = await page.evaluate(`document.querySelector('#bookInfoDrawer')?.innerText || ''`);
+    for (const s of ['书籍信息', '分析方式', '分析选项', '补充说明', '历史版本', '费用估算', '我的评分', '我的说明']) assert(infoText.includes(s), `书籍信息抽屉缺少「${s}」`);
+    await sleep(240);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-book-info.png')); screenshots.push('docs/screenshots/desktop-exe-book-info.png');
+    await page.evaluate(`(() => { document.querySelector('#bookInfoDrawer .app-drawer-close')?.click(); return true; })()`);
+    await page.waitForExpression(`!document.querySelector('#bookInfoDrawer')`, { timeoutMs: 4000, label: '书籍信息抽屉关闭' });
     await page.evaluate(`(() => { document.querySelector('[data-book-tab="keywords"]')?.click(); return true; })()`);
     await page.waitForExpression(`document.querySelector('.kw-query-card') && document.querySelector('.kw-intro-card') && document.querySelector('#keywordRankingMount')`, { timeoutMs: 6000, label: '桌面窗口关键词 tab' });
     // 填关键词「林晚」（示例书三章都出现），点添加 → 开始检索（纯本地，不调用模型）
@@ -271,7 +285,13 @@ try {
     await page.evaluate(`(() => { document.querySelector('.modal-work [data-wm-action="submit"]').click(); return true; })()`);
     await page.waitForExpression(`location.hash.startsWith('#/work/') && document.querySelector('.studio-page #studioCenter .studio-center-inner') && !document.querySelector('#view > .page > .loading-block')`, { timeoutMs: 15000, label: '桌面窗口创作台' });
     const text = await page.evaluate(`document.querySelector('.studio-page')?.innerText || ''`);
-    for (const s of ['桌面端创作台验证', '对话式创作', '生成大纲', '章节目录', '人物图鉴', '大纲', '故事圣经', '导出']) assert(text.includes(s), `创作台缺少「${s}」`);
+    for (const s of ['桌面端创作台验证', '对话式创作', '生成大纲', '章节', '人物', '大纲', '故事圣经', '作品设置', '导出']) assert(text.includes(s), `创作台缺少「${s}」`);
+    // v0.5.0：入口化抽屉默认全部收起；点击入口展开章节抽屉、再点同一入口收起
+    assert(!(await page.evaluate(`Boolean(document.querySelector('#studioDrawerPanel'))`)), '创作台抽屉默认应全部收起');
+    await page.evaluate(`(() => { document.querySelector('#studioDrawerBar [data-drawer="chapters"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel')?.getAttribute('aria-label') === '章节目录' && document.querySelector('#studioDrawerBar [data-drawer="chapters"]')?.getAttribute('aria-expanded') === 'true'`, { timeoutMs: 5000, label: '桌面创作台章节抽屉展开' });
+    await page.evaluate(`(() => { document.querySelector('#studioDrawerBar [data-drawer="chapters"]')?.click(); return true; })()`);
+    await page.waitForExpression(`!document.querySelector('#studioDrawerPanel')`, { timeoutMs: 4000, label: '桌面创作台章节抽屉收起' });
     const projDirs = (await fsp.readdir(path.join(dataDir, 'projects'), { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
     assert(projDirs.length >= 1, '新建作品应写入可写数据目录 projects/');
     await page.waitForExpression(`document.querySelector('.studio-page') && document.querySelector('#studioTop .studio-title')`, { timeoutMs: 6000 });
@@ -279,13 +299,17 @@ try {
     await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
     await sleep(280);
     await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-studio.png')); screenshots.push('docs/screenshots/desktop-exe-studio.png');
-    return { summary: `示例数据 + 新建作品后进入 #/work/<id> 创作台：标题/模式分段/章节目录/对话区/右侧 tabs（人物图鉴·大纲·故事圣经）/导出入口齐全；数据目录 projects/ 已落盘；JS/CSP 错误 0` };
+    return { summary: `示例数据 + 新建作品后进入 #/work/<id> 创作台：标题/对话区/导出 + 5 个入口（章节·人物·大纲·故事圣经·作品设置）齐全；章节抽屉默认收起、入口展开后同入口收起；数据目录 projects/ 已落盘；JS/CSP 错误 0` };
   });
 
   await step('桌面窗口进入画图工坊：侧栏第 6 项、作品/预设读取、自由创作输入与未配置画图模型引导', async () => {
     await page.evaluate(`(() => { location.hash = '/art'; return true; })()`);
-    await page.waitForExpression(`location.hash === '#/art' && document.querySelector('.art-page .art-setup')`, { timeoutMs: 12000, label: '桌面窗口画图工坊' });
-    await page.waitForExpression(`document.querySelectorAll('.style-chip').length === 15 && document.querySelector('.art-char-empty')`, { timeoutMs: 8000, label: '画图工坊预设与人物区就绪' });
+    await page.waitForExpression(`location.hash === '#/art' && document.querySelector('.art-page .art-summary-bar')`, { timeoutMs: 12000, label: '桌面窗口画图工坊' });
+    // v0.5.0：生成设置收进右侧浮层抽屉（默认收起）；中间为生成结果 + 图片库
+    assert(!(await page.evaluate(`Boolean(document.querySelector('#artDrawerPanel'))`)), '画图工坊生成设置抽屉默认应收起');
+    assert(await page.evaluate(`Boolean(document.querySelector('#artResultPanel [data-art-action="generate"]') && document.querySelector('#artGallery'))`), '画图工坊中间应有开始画图主按钮与图片库');
+    await page.evaluate(`(() => { document.querySelector('.art-drawer-toggle')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('#artDrawerPanel') && document.querySelectorAll('.style-chip').length === 15 && document.querySelector('.art-char-empty')`, { timeoutMs: 8000, label: '画图工坊生成设置抽屉就绪' });
     const artText = await page.evaluate(`document.querySelector('.art-page')?.innerText || ''`);
     for (const s of ['画图工坊', '人物画图', '自由创作', '画面情节描述', '国风二次元', '日系二次元', '赛璐璐', '水墨', '赛博朋克', '开始画图']) assert(artText.includes(s), `画图工坊缺少「${s}」`);
     // 未配置画图模型（桌面版无 .env.local）：应有明确引导「去设置配置画图模型」
@@ -297,16 +321,24 @@ try {
     await page.waitForExpression(`document.querySelector('#artScene') && document.querySelector('.art-char') === null`, { timeoutMs: 4000, label: '自由创作模式' });
     await page.evaluate(`(() => { const el = document.querySelector('#artScene'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, '雨夜霓虹下的少女撑着透明的伞'); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     assert(await page.evaluate(`document.querySelector('#artScene').value.includes('透明') && document.querySelector('[data-art-action="generate"]').disabled === true`), '自由创作可输入；未配置画图模型时仍不可生成');
-    // 回到人物画图模式用于截图（显示人物空态引导 + 预设）
+    // 回到人物画图模式用于截图（显示人物空态引导 + 预设）；先截抽屉（含参考章节多选入口），再关抽屉截中间主区
     await page.evaluate(`(() => { document.querySelector('[data-art-action="set-mode"][data-value="character"]')?.click(); return true; })()`);
     await page.waitForExpression(`document.querySelector('.art-char-empty') && document.querySelectorAll('.art-char').length === 0`, { timeoutMs: 4000, label: '人物画图模式' });
+    // 该桌面样例作品是空项目（无人物/无章节）：参考章节入口存在但按 sceneDisabled 规则禁用（有章节/人物后在 E2E 中展开验证多选面板）
+    const refBtn = await page.evaluate(`(() => { const b = document.querySelector('[data-art-action="toggle-chapter-picker"]'); return b ? { exists: true, text: b.innerText || '', disabled: b.disabled } : { exists: false }; })()`);
+    assert(refBtn.exists && refBtn.text.includes('选择参考章节'), `生成设置抽屉应包含「选择参考章节（可多选）」入口：${JSON.stringify(refBtn)}`);
+    assert(refBtn.disabled === true, '无人物/无章节的空作品里参考章节入口应为禁用态（sceneDisabled）');
+    await sleep(240);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-art-drawer.png')); screenshots.push('docs/screenshots/desktop-exe-art-drawer.png');
+    await page.evaluate(`(() => { document.querySelector('#artDrawerPanel .app-drawer-close')?.click(); return true; })()`);
+    await page.waitForExpression(`!document.querySelector('#artDrawerPanel')`, { timeoutMs: 4000, label: '画图工坊抽屉收起' });
     const navCount = await page.evaluate(`document.querySelectorAll('.sidebar .nav .nav-item').length`);
     assert(navCount === 6, '侧栏应有 6 个主导航（含画图工坊）');
     await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
     assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, `画图工坊出现 JS/CSP 报错：${page.jsErrors.concat(page.cspViolations).join(' | ')}`);
     await sleep(280);
     await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-art.png')); screenshots.push('docs/screenshots/desktop-exe-art.png');
-    return { summary: '桌面窗口 #/art 画图工坊：侧栏 6 项、作品自动选中、15 个画风预设加载、人物空态与提取引导、自由创作可输入；无画图模型时明确引导去设置且按钮禁用；JS/CSP 错误 0' };
+    return { summary: '桌面窗口 #/art 画图工坊：中间为开始画图主按钮+图片库、生成设置右侧浮层抽屉（默认收起；含「选择参考章节（可多选）」入口，空作品无人物/无章节时禁用）；15 个画风预设加载、人物空态与提取引导、自由创作可输入；无画图模型时明确引导去设置且按钮禁用；JS/CSP 错误 0' };
   });
 
   await step('桌面原生保存（v0.4.2）：导出我的口味卡片 Markdown 真实落盘；只读目标写入失败自动改存 <dataDir>/exports 并弹改存提示（完整路径/复制路径/知道了）', async () => {
@@ -346,8 +378,10 @@ try {
     return { summary: `Markdown 落盘 ${mdPath}（${Buffer.byteLength(mdText)} 字节，开头「# 我的口味卡片」），toast「已保存：我的口味卡片.md」；只读目标 EPERM → 自动改存 ${fb.path}（HTML ${htmlText.length} 字符），弹窗展示完整路径 + 复制路径/知道了（路径字体 ${fb.pathFont}px）；JS/CSP 错误 0` };
   });
 
-  await step('关闭提示框（v0.4.2）：标题栏 × → 应用内弹窗 → 取消留下 → 最小化到任务栏（进程/后端仍在）→ 再关闭选「关闭应用」→ 退出码 0、端口释放', async () => {
+  await step('关闭提示框（v0.5.0）：标题栏 × → 应用内弹窗 → 等 >2s 仍单框不双弹（ack 取消原生回退）→ 取消留下 → 最小化到任务栏（进程/后端仍在）→ 再关闭选「关闭应用」→ 退出码 0、端口释放', async () => {
     const healthOk = async () => (await httpStatus(`http://127.0.0.1:${backendPort}/api/v1/health`)) === 200;
+    const startupLogPath = path.join(userDataDir, 'desktop-startup.log');
+    const readLog = async () => { try { return await fsp.readFile(startupLogPath, 'utf8'); } catch { return ''; } };
     const openCloseDialog = async () => {
       await page.evaluate(`(() => { document.querySelector('#titlebar [data-win="close"]')?.click(); return true; })()`);
       await page.waitForExpression(`document.querySelector('#closeDialogRoot .cd-box') && document.querySelectorAll('#closeDialogRoot [data-close-choice]').length >= 3`, { timeoutMs: 5000, label: '关闭提示框' });
@@ -363,6 +397,13 @@ try {
     assert(dlg.modal === 'alertdialog' && dlg.ariaModal === 'true', '关闭提示框应带 alertdialog/aria-modal');
     await sleep(150);
     await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-close-dialog.png')); screenshots.push('docs/screenshots/desktop-exe-close-dialog.png');
+    // v0.5.0：应用内弹窗显示后立即 ack；等待超过原 1.5s 回退阈值 2.2s，确认仍只有应用内一个提示框且未触发原生回退
+    await sleep(2200);
+    assert(await page.evaluate(`document.querySelectorAll('#closeDialogRoot .cd-box').length === 1 && document.querySelector('#closeDialogRoot .cd-box')?.offsetParent !== null`), '等待 >2s 后应用内关闭提示框应仍在且只有一个');
+    assert(await page.evaluate(`document.querySelectorAll('#closeDialogRoot [data-close-choice]').length === 3 && !document.querySelector('#closeDialogRoot [data-close-choice="cancel"]')?.disabled`), '等待 >2s 后关闭提示框按钮应仍可用（无双弹/卡死）');
+    const newLog = await readLog();
+    assert(newLog.includes('renderer ack received; fallback timer canceled'), `主进程日志应确认 ack 已取消 1.5s 回退定时器；实际：${newLog.slice(-300)}`);
+    assert(!newLog.includes('native fallback') && !newLog.includes('renderer ack timeout'), `不应触发原生回退（否则会出现双弹）：${newLog.slice(-300)}`);
     await page.evaluate(`(() => { document.querySelector('#closeDialogRoot [data-close-choice="cancel"]')?.click(); return true; })()`);
     await dialogGone();
     await sleep(350);
@@ -394,7 +435,7 @@ try {
     assert(exitInfo.code === 0, `退出码应为 0（实际 ${JSON.stringify(exitInfo)}）`);
     const released = await waitFor(async () => !(await healthOk()), { timeoutMs: 8000, label: '端口释放' }).then(() => true).catch(() => false);
     assert(released, `后端端口 ${backendPort} 在退出后仍可访问`);
-    return { summary: `关闭提示框文案/3 按钮/默认聚焦最小化；取消后仍运行；最小化后后端仍健康（windowState=${minBounds?.windowState || '未知'}）；选「关闭应用」→ exit=${JSON.stringify(exitInfo)}；端口 ${backendPort} 已释放` };
+    return { summary: `关闭提示框文案/3 按钮/默认聚焦最小化；显示后立即 ack（等 2.2s 仍只有应用内一个框、日志无 native fallback）；取消后仍运行；最小化后后端仍健康（windowState=${minBounds?.windowState || '未知'}）；选「关闭应用」→ exit=${JSON.stringify(exitInfo)}；端口 ${backendPort} 已释放` };
   });
 } catch (err) {
   fatal = err;

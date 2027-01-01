@@ -37,6 +37,10 @@ const MAX_SCENE = 1200;
 const MAX_STYLE_PROMPT = 500;
 const MAX_CAPTION = 300;
 const MAX_HINT = 900;
+// v0.5.0：参考章节多选（上限 5 章；每章摘录 ≤1500 字、合计 ≤4500 字）
+const MAX_REF_CHAPTERS = 5;
+const MAX_REF_CHAPTER_CHARS = 1500;
+const MAX_REF_TOTAL_CHARS = 4500;
 const SENSITIVE_KEYS = new Set(['stylePreset', 'stylePrompt', 'caption', 'characterId', 'sceneDescription', 'freeform', 'aspect', 'size', 'seed', 'asPortrait', 'override']);
 
 function vErr(field, message) {
@@ -233,11 +237,12 @@ export class ArtService {
   /**
    * 生成「画面情节描述」（LLM；调用失败不写任何数据）。
    * @param {string} projectId
-   * @param {{characterId?:string, chapterId?:string, hint?:string, freeform?:boolean, signal?:AbortSignal}} input
+   * @param {{characterId?:string, chapterId?:string, chapterIds?:string[], hint?:string, freeform?:boolean, signal?:AbortSignal}} input
+   *   v0.5.0：chapterIds 多选参考章节（≤5，去重；与旧 chapterId 可同时传/兼容，合并后 ≤5）；按章号顺序读取摘录。
    */
   async generateSceneDescription(projectId, input = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw vErr('body', '请求体必须是对象');
-    for (const key of Object.keys(input)) if (!['characterId', 'chapterId', 'hint', 'freeform', 'override'].includes(key) && key !== 'signal') throw vErr(key, `不支持的参数：${key}`);
+    for (const key of Object.keys(input)) if (!['characterId', 'chapterId', 'chapterIds', 'hint', 'freeform', 'override'].includes(key) && key !== 'signal') throw vErr(key, `不支持的参数：${key}`);
     const freeform = input.freeform === true;
     if (input.freeform !== undefined && typeof input.freeform !== 'boolean') throw vErr('freeform', 'freeform 必须是布尔值');
     if (input.hint !== undefined && typeof input.hint !== 'string') throw vErr('hint', 'hint 必须是字符串');
@@ -245,6 +250,17 @@ export class ArtService {
     const hint = cleanText(input.hint || '', MAX_HINT);
     if (input.characterId !== undefined && typeof input.characterId !== 'string') throw vErr('characterId', 'characterId 必须是字符串');
     if (input.chapterId !== undefined && typeof input.chapterId !== 'string') throw vErr('chapterId', 'chapterId 必须是字符串');
+    // v0.5.0：参考章节多选校验与去重（原始数组 >5 即 400；非法元素按现有惯例 400 VALIDATION_ERROR）
+    const rawRefIds = [];
+    if (input.chapterIds !== undefined) {
+      if (!Array.isArray(input.chapterIds)) throw vErr('chapterIds', 'chapterIds 必须是字符串数组');
+      if (input.chapterIds.some((id) => typeof id !== 'string' || !id)) throw vErr('chapterIds', 'chapterIds 只能包含非空章节 id 字符串');
+      if (input.chapterIds.length > MAX_REF_CHAPTERS) throw vErr('chapterIds', `参考章节最多选择 ${MAX_REF_CHAPTERS} 章`);
+      rawRefIds.push(...input.chapterIds);
+    }
+    if (input.chapterId) rawRefIds.push(input.chapterId);
+    const refChapterIdsRaw = [...new Set(rawRefIds)];
+    if (refChapterIdsRaw.length > MAX_REF_CHAPTERS) throw vErr('chapterIds', `参考章节最多选择 ${MAX_REF_CHAPTERS} 章`);
     if (freeform && input.characterId) throw vErr('characterId', '自由创作模式不需要指定人物');
     if (freeform && !hint) throw vErr('hint', '自由创作请先写下画面描述，再让 AI 写得更具体');
     const project = await this.store.getProject(projectId);
@@ -255,13 +271,30 @@ export class ArtService {
       if (!character) throw new AppError(ErrorCodes.CHARACTER_NOT_FOUND, '人物不存在', { status: 404, details: { characterId: input.characterId } });
     }
     const outline = await this.store.getOutline(projectId).catch(() => null);
-    let chapter = null; let chapterText = '';
-    if (input.chapterId) {
+    let chapterText = '';
+    let chapterIds = [];
+    if (refChapterIdsRaw.length) {
       const chapters = await this.store.getChapters(projectId);
-      chapter = chapters.find((c) => c.id === input.chapterId);
-      if (!chapter) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, '章节不存在', { status: 404, details: { chapterId: input.chapterId } });
-      const plain = extractPlainText(chapter.content || '');
-      chapterText = plain ? `【第 ${(Number(chapter.index) || 0) + 1} 章 ${chapter.title || ''}】\n${plain.slice(0, 1500)}` : '';
+      const found = refChapterIdsRaw.map((id) => {
+        const ch = chapters.find((c) => c.id === id);
+        if (!ch) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, '章节不存在', { status: 404, details: { chapterId: id, chapterIds: refChapterIdsRaw } });
+        return ch;
+      });
+      // 按章号顺序（章节 index 升序）读取：每章摘录 ≤1500 字，合计 ≤4500 字，带章号/标题
+      found.sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+      chapterIds = found.map((c) => c.id);
+      const parts = [];
+      let remain = MAX_REF_TOTAL_CHARS;
+      for (const ch of found) {
+        if (remain <= 0) break;
+        const plain = extractPlainText(ch.content || '');
+        if (!plain) continue;
+        const excerpt = plain.slice(0, Math.min(MAX_REF_CHAPTER_CHARS, remain));
+        if (!excerpt) continue;
+        parts.push(`【第 ${(Number(ch.index) || 0) + 1} 章 ${ch.title || ''}】\n${excerpt}`);
+        remain -= excerpt.length;
+      }
+      chapterText = parts.join('\n\n');
     }
     const modeLabel = project.writingMode === 'fanfic' ? '同人续写·改写' : '原创参照';
     this.llm.ensureConfigured('art.scene', input.override || null);
@@ -281,10 +314,12 @@ export class ArtService {
     if (sceneDescription.length < 10) {
       throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '文本模型没有返回有效的画面情节描述，请重试或直接手写描述', { status: 502 });
     }
-    this.logger?.info?.('画面情节描述已生成', { projectId, characterId: input.characterId || null, freeform, ms: Date.now() - started, model: res?.model || null });
+    this.logger?.info?.('画面情节描述已生成', { projectId, characterId: input.characterId || null, freeform, chapterCount: chapterIds.length, ms: Date.now() - started, model: res?.model || null });
     return {
       sceneDescription, model: res?.model || null, freeform,
-      characterId: input.characterId || null, chapterId: input.chapterId || null,
+      characterId: input.characterId || null,
+      chapterId: chapterIds[0] || null, // 兼容旧单值字段（多选时为首章）
+      chapterIds, // v0.5.0：实际参与参考的章节（按章号顺序）
       usage: res?.usage || null,
     };
   }
@@ -351,6 +386,7 @@ export class ArtService {
           prompt: fullPrompt, negativePrompt, size: trySize,
           seed: Number.isInteger(input.seed) ? input.seed : undefined, timeoutMs: 150000, signal: input.signal,
           taskId: 'image.generate', override: input.override || null,
+          n: 1, // v0.5.0：每次只生成/保存 1 张（上游 batch_size=1），失败给错误、用户自行重画
         });
         usedSize = trySize;
         break;

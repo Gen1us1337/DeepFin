@@ -43,3 +43,7 @@ node --test --test-concurrency=1 tests/chapter-analysis-v2.test.mjs
 - buildChapterUnits 旧用例仍以显式 shortMerge 调用（buildChapterUnits 保留旧兼容分支，测试通过）；旧 E2E 使用短章合并字段的 PUT（enabled）由设置迁移为 batch.enabled，组批默认 4 章/9000 字覆盖旧 3 章短章合并场景；提示词断言改为新批次块（index=0、index=1、index=2）与 reduce digest 在 user。
 - 引文降级重试用例显式设 lenientQuoteDegrade:false（旧行为：降级按 maxMapRetries 重试），mock 返回 2 条引文 → 降级后保留 1 条/清 invalid 后 2 条；usage.retries 断言仍成立（失败请求现也计 perAttempts）。
 - 其余 v0.2.1 大书总评预算/失败状态用例保留并通过；新增功能断言在 tests/token-saving.test.mjs。
+
+## v0.5.0 增补
+- 总评预算兜底用例两轮 max_tokens 期望改为 393216（官方 DeepSeek 规则覆盖）；内置词表长度上限断言 100→140（增补后 123 条，独立句式见 DEFAULT_CLICHE_PATTERNS）。
+

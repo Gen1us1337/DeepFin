@@ -43,3 +43,7 @@ store.resolveImagePath(pid, '../project.json'); // null
 
 ## v0.3.1 增补（删除失败明确报错 + 残留校验）
 - import `exists`；`deleteProject(id)` 仍持项目锁校验项目（404 PROJECT_NOT_FOUND）后删除整个作品目录（project.json/outline/story-bible/chapters/versions/images 等）；新增 try/catch 包装 removePath 失败为 AppError `INTERNAL_ERROR`(500)「删除作品目录失败：文件可能被占用或权限不足，请关闭占用后重试」，删除后目录仍存在 → 500「…目录仍有残留文件…」；成功返回 project。
+
+## v0.5.0 增补（autowrite.json 新字段）
+- `emptyAutoWrite()` 新增默认：`limit:'all'、after:'pause'、batchWritten:0、writtenThisRun:0、limitReached:false、afterChapterAction:null、stopReason:null`（旧文件缺字段由 autoWriteService.withAutoWriteDefaults 补齐）。
+

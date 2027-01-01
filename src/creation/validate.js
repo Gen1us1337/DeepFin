@@ -146,6 +146,9 @@ export function sanitizeOutline(raw, { chapterLength = 2500, maxVolumes = Infini
       motivation: toText(c.motivation, 200),
       flaw: toText(c.flaw, 200),
       speechTics: toText(c.speech_tics ?? c.speechTics, 160),
+      // v0.5.0 去 AI 味 P1：人物口吻示范（最多 3 句，每句 ≤120 字）与禁用腔调（≤120 字），旧数据缺省为空
+      speechExamples: toStrArray(c.speech_examples ?? c.speechExamples, { maxItems: 3, maxLen: 120 }),
+      speechAvoid: toText(c.speech_avoid ?? c.speechAvoid, 120),
       arc: toText(c.arc, 260),
       isOriginal: c.is_original !== false && c.isOriginal !== false,
     });
@@ -313,6 +316,8 @@ export function sanitizeCharacterExtract(raw) {
       motivation: toText(c.motivation, 200),
       flaw: toText(c.flaw, 200),
       speechTics: toText(c.speech_tics ?? c.speechTics, 160),
+      speechExamples: toStrArray(c.speech_examples ?? c.speechExamples, { maxItems: 3, maxLen: 120 }),
+      speechAvoid: toText(c.speech_avoid ?? c.speechAvoid, 120),
       relations: sanitizeRelations(c.relations),
       arc: toText(c.arc, 260),
       appearIn: toStrArray(c.appear_in ?? c.appearIn, { maxItems: 20, maxLen: 30 }),

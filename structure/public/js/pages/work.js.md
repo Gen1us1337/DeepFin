@@ -92,3 +92,10 @@ await api.post(`/projects/${pid}/chat`, { message, action:'auto', ...(override?{
 ## v0.4.2 合并收尾增补
 - 导出提示：exportBook / exportChapter 在桌面端保存成功由 saveBlob 显示「已保存：文件名」或改存提示，不再额外 toast；浏览器端（!r.desktop）仍提示「已开始下载：文件名」。
 - 大纲编辑弹窗（openOutlineEditor）上限动态化：maxOutlineChapters = Math.max(100, 计划章数, 既有大纲章节数)、maxOutlineVolumes = Math.max(20, maxOutlineChapters, 既有卷数)；标题文案「每卷至少 1 章；上限随计划章数放宽（最多 N 卷 / M 章）」；add-volume 按钮禁用/点击与 add-chapter 防超限、保存校验改为动态上限错误文案「卷数需在 1~N 之间」「章节总数不能超过 M 章」。不再写死 20 卷 / 100 章。
+
+## v0.5.0 增补（入口化抽屉 + 连写新选项 + 单列圣经 + 口吻字段）
+- 结构/状态：`paintShell()` = `#studioTop` + `#studioDrawerBar`（.studio-toolbar）+ `.studio-workspace`（`#studioCenter` + `#studioDrawer`）；`st.drawer: null|'chapters'|'characters'|'outline'|'bible'|'settings'`；移除 `rightTab/chaptersCollapsed/studioLeft/studioRight`。新增 `chaptersPanelHtml()`、`settingsPanelHtml()`（写作模式/节奏+说明+摘要）、`renderDrawerBar()`、`renderDrawer()`、`setDrawer(k,{focus})`；`renderLeft()/renderRight()` 为重绘入口栏+抽屉的包装。入口按钮 `[data-studio-action="drawer"][data-drawer]`（5 个，aria-expanded/controls），`drawer-close` 关闭；Esc 关闭；打开聚焦抽屉关闭按钮、关闭回原入口；仅一个 `st.drawer`。`openChapter()` 自动清空 `st.drawer`；`generateOutline()` 完成切 `st.drawer='outline'`。
+- 连写：`autoPendingCount()`、`autoLimitValue()`、`autoLimitLabel()`、`autoStartLabel()`；状态 `st.autoLimitMode('all'|'current'|'custom')`、`st.autoCustomN`（localStorage `deepfin.autowrite.customN`，默认 5）、`st.autoAfter('pause'|'cancel')`。`startAutoWrite()` POST `{limit, after}`；`autoBannerHtml()` 输出开始前分段/自定义 N 输入 `#autoCustomN`/开始按钮 `data-auto-start-label`、运行中「本批 x / N 章 · 剩余 y 章」+ 进度、`auto-stop-after`（pause/cancel/空=撤销）待生效与撤销、`auto-cancel`「立即取消连写（中断当前生成）」；`stopAfterChapter(action)` 调 `POST .../stop-after-chapter`；轮询 key 加入 batchWritten/stopReason/afterChapterAction，结束 toast 区分 limit-cancel/after-chapter-cancel/user-cancel/完成。
+- 故事圣经：人物卡新增 口癖（speechTics）、口吻对话示范（speechExamples，每行一句、≤3 句）、禁用腔调（speechAvoid）→ `bfield` 单列；`onInput` 对 speechExamples 按行切数组；`saveBible()` 原样提交；人物详情弹窗显示「口吻设定」；大纲摘要 `.outline-fields` 单列；时间线卡保留 `bible-row-3` 类（布局单列）。
+- 样式：.studio-drawer 为工作区内 absolute 浮层（宽 380/最大 calc(100%-48px)）；`.studio-page` 100% 高（浏览器 100vh）；见 styles.app.css v0.5.0 段。
+

@@ -14,6 +14,7 @@ import {
   buildTasteProfileText, projectUsesSampleTaste, buildRecap, formatStoryBibleText, buildOnstageCharactersText,
   buildRelevantForeshadowingText, buildWorldRulesText, retrieveExamples, formatExamplesForPrompt,
   loadSourceBook, buildFanficChapterSourceRefs, chapterBriefText, buildPovStylesContext,
+  buildCharacterVoiceCards, buildRecentAnchor,
 } from './context.js';
 import { inferSceneTypeFromText } from '../taste/sceneTypes.js';
 import { scanClicheWords, avoidWordsForText } from '../taste/clicheWords.js';
@@ -119,6 +120,9 @@ export class ChapterService {
     const plainChapter = { ...chapter, content: extractPlainText(chapter.content || '') };
     const taste = await buildTasteProfileText({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
     const recap = buildRecap({ chapters: plainChapters, summary, currentIndex: plainChapter.index });
+    // v0.5.0 去 AI 味 P0：人物口吻卡 + 最近原文锚点（只放 user 尾部，不改固定 system 前缀）
+    const voiceCards = buildCharacterVoiceCards(bible, plainChapter, userRequest);
+    const recentAnchor = buildRecentAnchor({ chapters: plainChapters, currentIndex: plainChapter.index, maxChars: forEdit ? 1800 : 2400 });
     const bibleText = formatStoryBibleText(bible, { maxChars: 5600 });
     const query = `${chapter.title} ${chapter.goal || ''} ${chapter.keyEvent || ''} ${userRequest || ''}`.trim();
     const includeSample = await projectUsesSampleTaste({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
@@ -140,6 +144,7 @@ export class ChapterService {
       tasteWarnings: taste.warnings,
       recap, bibleText, examples: ex, examplesText, sourceRefs,
       onstageCharacters: buildOnstageCharactersText(bible, chapter, userRequest),
+      voiceCards, recentAnchor,
       foreshadowingText: buildRelevantForeshadowingText(bible, chapter),
       worldRules: buildWorldRulesText(bible),
     };
@@ -170,6 +175,8 @@ export class ChapterService {
       perspective: project.perspective || '',
       rating: project.rating || '',
       avoidWords,
+      characterVoiceCards: ctx.voiceCards,
+      recentAnchor: ctx.recentAnchor,
     });
     // deepseek-flash 为思考型模型：max_tokens 含 reasoning，按目标字数 ×3 + 2000 估算并保底 4096（实测 3200 只写出约一半字数）
     const res = await this._chatText(messages, {
@@ -187,6 +194,7 @@ export class ChapterService {
       meta: {
         examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings,
         sceneType: ctx.sceneType || null, examplesSceneTypeMatched: ctx.examples.sceneTypeMatched ?? 0, povStylesInjected: Boolean(ctx.povText),
+        voiceCardsInjected: Boolean(ctx.voiceCards), recentAnchorChars: (ctx.recentAnchor || '').length,
       },
     };
   }
@@ -235,6 +243,8 @@ export class ChapterService {
       lengthHint,
       sourceRefs: ctx.sourceRefs,
       avoidWords,
+      characterVoiceCards: ctx.voiceCards,
+      recentAnchor: ctx.recentAnchor,
     });
     const res = await this._chatText(messages, {
       maxTokens, temperature: operation === 'polish' ? 0.5 : 0.75, signal, label: `章节编辑（${operationLabel}）`,
@@ -266,7 +276,7 @@ export class ChapterService {
       meta: {
         examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings,
         sceneType: ctx.sceneType || null, examplesSceneTypeMatched: ctx.examples.sceneTypeMatched ?? 0, povStylesInjected: Boolean(ctx.povText),
-        avoidWords: avoidWords.length,
+        avoidWords: avoidWords.length, voiceCardsInjected: Boolean(ctx.voiceCards), recentAnchorChars: (ctx.recentAnchor || '').length,
       },
     };
   }

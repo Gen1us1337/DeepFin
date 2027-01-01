@@ -61,3 +61,7 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 
 ## v0.3.2 增补
 - 新增忽略 `tests/smoke/last-bigbook-result.json`（大书 536 章真实复现脱敏结果）；其余不变。
+
+## v0.5.0 增补
+- 新增忽略 `tests/smoke/last-ab-voice.json`（去 AI 味真实 A/B 结果，含模型输出片段；不入库）；其它规则不变。
+

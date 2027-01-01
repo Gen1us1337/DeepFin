@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { SettingsStore } from '../src/config/settings.js';
-import { LLMAdapter } from '../src/models/llm.js';
+import { LLMAdapter, DEEPSEEK_MAX_OUTPUT_TOKENS, isOfficialDeepSeekConfig, resolveRequestMaxTokens } from '../src/models/llm.js';
 import { EmbeddingAdapter } from '../src/models/embedding.js';
 import { ImageAdapter, sniffImageMime } from '../src/models/image.js';
 import { makeTempDir, silentLogger, startMockUpstream, modelEnv, chatBody, mockEmbeddingVector, sleep } from './helpers.mjs';
@@ -54,7 +54,8 @@ test('LLMAdapter：chat / chatJson 请求格式、响应解析与 JSON 容错', 
     const req = upstream.requests[0];
     assert.equal(req.headers.authorization, 'Bearer test-llm-key-123456');
     assert.equal(req.body.model, 'deepseek-flash');
-    assert.equal(req.body.max_tokens, 50);
+    // v0.5.0：测试 env 默认 provider=deepseek（官方规则），生成请求 max_tokens 自动 393216
+    assert.equal(req.body.max_tokens, 393216);
     assert.equal(req.body.temperature, 0.2);
     assert.equal(req.body.stream, false);
     assert.equal(req.body.response_format, undefined);
@@ -449,3 +450,50 @@ test('ImageAdapter：b64_json / url 保存本地、参数与请求头、fallback
     await fsp.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('v0.4.3/v0.5.0 LLMAdapter：官方 DeepSeek 生成请求 max_tokens 自动 393216（chat/chatJson/chatStream），testConnection 仍 64；其它供应商保持原值', async () => {
+  const dir = await makeTempDir('llm-max');
+  try {
+    const seen = [];
+    const fetchImpl = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(String(init.body)) : null;
+      seen.push({ url: String(url), body });
+      if (body && body.stream) {
+        const sse = 'data: {"choices":[{"delta":{"content":"好"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}\n\ndata: [DONE]\n\n';
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      const content = body?.response_format ? '{"ok":true}' : '好';
+      return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 }, model: body?.model }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const settings = await makeSettings(dir, { LLM_BASE_URL: 'https://api.deepseek.com/v1', LLM_API_KEY: 'sk-unit-test-123456', LLM_MODEL: 'deepseek-flash', LLM_MODEL_PRO: 'deepseek-v4-pro' });
+    const llm = new LLMAdapter({ settings, logger: silentLogger, fetchImpl, sleepImpl: async () => {} });
+    assert.equal(DEEPSEEK_MAX_OUTPUT_TOKENS, 393216);
+    assert.equal(isOfficialDeepSeekConfig({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1' }), true);
+    assert.equal(isOfficialDeepSeekConfig({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com' }), true);
+    assert.equal(isOfficialDeepSeekConfig({ provider: 'custom', baseUrl: 'https://api.deepseek.com/v1' }), true);
+    // provider 标记为 deepseek 即视为官方通道（v0.4.3 规则）；其它 provider 且非 deepseek.com 主机才保持原值
+    assert.equal(isOfficialDeepSeekConfig({ provider: 'deepseek', baseUrl: 'http://127.0.0.1:9999/v1' }), true);
+    assert.equal(isOfficialDeepSeekConfig({ provider: 'custom', baseUrl: 'http://127.0.0.1:9999/v1' }), false);
+    const customCfg = { provider: 'custom', baseUrl: 'http://127.0.0.1:9/v1' };
+    assert.equal(resolveRequestMaxTokens(customCfg, 700), 700);
+    assert.equal(resolveRequestMaxTokens({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1' }, 700), 393216);
+    assert.equal(resolveRequestMaxTokens({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1' }, 64, { autoMax: false }), 64);
+    const messages = [{ role: 'user', content: 'hi' }];
+    await llm.chat({ messages, maxTokens: 50 });
+    await llm.chatJson({ messages, maxTokens: 700 });
+    await llm.chatStream({ messages, maxTokens: 900, onDelta: () => {} });
+    const calls = seen.filter((x) => x.body && x.body.messages);
+    assert.equal(calls.length, 3, 'chat / chatJson / chatStream 各一次请求');
+    for (const req of calls) {
+      assert.equal(req.body.max_tokens, 393216, '官方 DeepSeek 生成类请求一律 393216');
+      assert.equal('autoMaxTokens' in req.body, false, '内部开关不得进入请求体');
+    }
+    assert.ok(calls[0].url.includes('api.deepseek.com'));
+    // testConnection：保留 max_tokens 64（不受自动上限影响），并关闭思考
+    await llm.testConnection();
+    const tc = seen.filter((x) => x.body && x.body.messages).at(-1);
+    assert.equal(tc.body.max_tokens, 64);
+    assert.equal(tc.body.reasoning_effort, 'none');
+  } finally { await fsp.rm(dir, { recursive: true, force: true }); }
+});
+

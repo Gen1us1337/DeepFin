@@ -27,6 +27,12 @@ const STATUS_LABEL = { pending: '待写', draft: '草稿', done: '已写' };
 const ACTION_LABEL = { generate: '生成', continue: '续写', rewrite: '重写', expand: '扩写', polish: '润色', save: '手动保存', restore: '恢复版本', reply: '回复', write_chapter: '写下一章', custom: '按要求修改' };
 const CHAPTER_ACTION_LABEL = { generate: '生成本章', continue: '续写', rewrite: '重写', expand: '扩写', polish: '润色' };
 const RIGHT_TABS = [['characters', '人物图鉴'], ['outline', '大纲'], ['bible', '故事圣经']];
+// v0.5.0：右侧浮层抽屉（章节 / 人物 / 大纲 / 故事圣经 / 作品设置）；默认全部收起
+const DRAWER_TABS = [['chapters', '章节', 'list'], ['characters', '人物', 'users'], ['outline', '大纲', 'list'], ['bible', '故事圣经', 'book-open'], ['settings', '作品设置', 'sliders']];
+const DRAWER_TITLES = { chapters: '章节目录', characters: '人物图鉴', outline: '大纲', bible: '故事圣经', settings: '作品设置' };
+const AUTO_N_KEY = 'deepfin.autowrite.customN';
+function readAutoCustomN() { try { const n = Number(localStorage.getItem(AUTO_N_KEY)); return Number.isInteger(n) && n >= 1 ? n : 5; } catch { return 5; } }
+function writeAutoCustomN(n) { try { localStorage.setItem(AUTO_N_KEY, String(n)); } catch { /* ignore */ } }
 const THINK_LEVELS = ['auto', 'off', 'low', 'high', 'max'];
 const THINK_LABELS = { auto: 'Auto', off: 'Off', low: 'Low', high: 'High', max: 'Max' };
 const THINK_INDEX = { auto: 0, off: 1, low: 2, high: 3, max: 4 };
@@ -42,12 +48,15 @@ export async function renderWork(container, ctx) {
   let st = {
     loading: true, loadError: '', fatal: false,
     project: null, stats: null, outline: null, chapters: [], messages: [], characters: [], bible: null, bibleDraft: null, images: [], autoWrite: null, autoTask: null,
-    rightTab: 'characters', selectedChapterId: null, chapterFilter: 'all',
+    drawer: null, // 'chapters'|'characters'|'outline'|'bible'|'settings'|null（同时只开一个）
+    selectedChapterId: null, chapterFilter: 'all',
     chapterView: null, // { chapter, mode, blocks, dirty, activeBlock, generating, checking, check, error, saving }
     chatDraft: '', chatBusy: false, chatError: '', lastFailedMessage: null, outlineInstr: '',
     modelSettings: null, chatOverride: { open: false, channelId: null, model: null, thinking: 'auto' },
     outlineBusy: null, outlineError: '', outlineInstrDraft: '',
-    exportOpen: false, chaptersCollapsed: false,
+    exportOpen: false,
+    autoLimitMode: 'all', // all | current | custom
+    autoCustomN: readAutoCustomN(), autoAfter: 'pause',
     autoBusy: false, autoPollTimer: null, charExtractBusy: false,
     bibleBusy: false, savingBible: false,
   };
@@ -170,17 +179,17 @@ export async function renderWork(container, ctx) {
   function paintShell() {
     container.innerHTML = `<div class="page studio-page" data-studio-root>
       <div id="studioTop"></div>
-      <div class="studio-grid">
-        <aside class="studio-left card" id="studioLeft" aria-label="章节目录"></aside>
+      <div class="studio-toolbar" id="studioDrawerBar" aria-label="创作台入口"></div>
+      <div class="studio-workspace">
         <section class="studio-center card" id="studioCenter" aria-label="创作区"></section>
-        <aside class="studio-right card" id="studioRight" aria-label="设定与人物"></aside>
+        <div id="studioDrawer"></div>
       </div>
     </div>`;
   }
 
   function renderAll() {
     if (!isActive() || !container.querySelector('#studioTop')) return;
-    renderTop(); renderLeft(); renderCenter(); renderRight();
+    renderTop(); renderLeft(); renderCenter();
   }
 
   async function reloadChapters() {
@@ -227,11 +236,6 @@ export async function renderWork(container, ctx) {
           <button type="button" class="btn danger-outline sm" data-studio-action="delete-project">${icon('trash')} 删除作品</button>
         </div>
       </div>
-      <div class="studio-switches">
-        <div class="studio-switch"><span class="studio-switch-label">写作模式</span><div class="seg" role="group" aria-label="写作模式"><button type="button" class="${p.writingMode === 'original' ? 'active' : ''}" aria-pressed="${p.writingMode === 'original'}" data-studio-action="set-mode" data-value="original">原创参照</button><button type="button" class="${p.writingMode === 'fanfic' ? 'active' : ''}" aria-pressed="${p.writingMode === 'fanfic'}" data-studio-action="set-mode" data-value="fanfic">同人续写·改写</button></div></div>
-        <div class="studio-switch"><span class="studio-switch-label">创作节奏</span><div class="seg accent" role="group" aria-label="创作节奏"><button type="button" class="${p.pacing === 'collab' ? 'active' : ''}" aria-pressed="${p.pacing === 'collab'}" data-studio-action="set-pacing" data-value="collab">人机协作</button><button type="button" class="${p.pacing === 'auto' ? 'active' : ''}" aria-pressed="${p.pacing === 'auto'}" data-studio-action="set-pacing" data-value="auto">全自动连写</button></div></div>
-        <div class="studio-switch-hint">${icon('info')} <span>${esc(WRITE_LABEL[p.writingMode] || '')} ${esc(PACE_LABEL[p.pacing] || '')}</span></div>
-      </div>
     </div>`;
   }
 
@@ -250,8 +254,7 @@ export async function renderWork(container, ctx) {
     </button>`;
   }
 
-  function renderLeft() {
-    const el = container.querySelector('#studioLeft'); if (!el) return;
+  function chaptersPanelHtml() {
     const volumes = asArray(st.outline?.volumes);
     const seen = new Set();
     const filter = st.chapterFilter || 'all';
@@ -274,9 +277,71 @@ export async function renderWork(container, ctx) {
     if (!st.chapters.length) body = `<div class="studio-side-empty">${icon('book-open')}<p>还没有章节。<br>先生成大纲，章节目录会出现在这里。</p></div>`;
     else if (!body) body = `<div class="studio-side-empty">${icon('list')}<p>没有符合筛选的章节。</p></div>`;
     const filters = [['all', '全部'], ['pending', '待写'], ['draft', '草稿'], ['done', '已写']];
-    el.innerHTML = `<div class="studio-panel-head"><h2 class="studio-panel-title">章节目录</h2><span class="tag">${st.chapters.length} 章</span><button type="button" class="icon-btn sm" data-studio-action="toggle-chapters" title="${st.chaptersCollapsed ? '展开章节目录' : '收起章节目录'}" aria-label="${st.chaptersCollapsed ? '展开章节目录' : '收起章节目录'}">${icon(st.chaptersCollapsed ? 'chevron-right' : 'chevron-down')}</button></div>
+    const cur = st.chapterView?.chapterId ? chapterById(st.chapterView.chapterId) : null;
+    return `<div class="studio-panel-head"><h2 class="studio-panel-title">章节目录</h2><span class="tag">${st.chapters.length} 章</span></div>
+      ${cur ? `<div class="studio-drawer-current">${icon('book-open')} 当前：第 ${(Number(cur.index) || 0) + 1} 章 ${esc(cur.title || '')}</div>` : ''}
       <div class="ch-filters" role="group" aria-label="章节状态筛选">${filters.map(([k, l]) => `<button type="button" class="ch-filter ${filter === k ? 'active' : ''}" data-chapter-filter="${k}" aria-pressed="${filter === k}">${l} <span>${counts[k] || 0}</span></button>`).join('')}</div>
-      ${st.chaptersCollapsed ? `<div class="tiny muted studio-collapsed-hint">章节目录已收起${st.chapterView ? `（当前：第 ${(Number(chapterById(st.chapterView.chapterId)?.index) || 0) + 1} 章）` : ''}</div>` : `<div class="studio-chapters">${body}</div>`}`;
+      <div class="studio-chapters">${body}</div>`;
+  }
+
+  function settingsPanelHtml() {
+    const p = st.project;
+    if (!p) return '';
+    return `<div class="studio-settings-panel">
+      <div class="field"><div class="f-label">写作模式</div>
+        <div class="seg" role="group" aria-label="写作模式"><button type="button" class="${p.writingMode === 'original' ? 'active' : ''}" aria-pressed="${p.writingMode === 'original'}" data-studio-action="set-mode" data-value="original">原创参照</button><button type="button" class="${p.writingMode === 'fanfic' ? 'active' : ''}" aria-pressed="${p.writingMode === 'fanfic'}" data-studio-action="set-mode" data-value="fanfic">同人续写·改写</button></div>
+        <div class="field-note">${esc(WRITE_LABEL[p.writingMode] || '')}</div>
+      </div>
+      <div class="field"><div class="f-label">创作节奏</div>
+        <div class="seg accent" role="group" aria-label="创作节奏"><button type="button" class="${p.pacing === 'collab' ? 'active' : ''}" aria-pressed="${p.pacing === 'collab'}" data-studio-action="set-pacing" data-value="collab">人机协作</button><button type="button" class="${p.pacing === 'auto' ? 'active' : ''}" aria-pressed="${p.pacing === 'auto'}" data-studio-action="set-pacing" data-value="auto">全自动连写</button></div>
+        <div class="field-note">${esc(PACE_LABEL[p.pacing] || '')}</div>
+      </div>
+      <div class="studio-settings-meta">
+        <div><span class="tiny muted">题材</span><b>${esc(p.genre || '—')}</b></div>
+        <div><span class="tiny muted">每章字数</span><b>${fmtNum(p.chapterLength || 0)} 字</b></div>
+        <div><span class="tiny muted">计划章数</span><b>${fmtNum(p.plannedChapters || 0)} 章</b></div>
+        <div><span class="tiny muted">叙事视角</span><b>${esc(p.pov || p.perspective || '—')}</b></div>
+      </div>
+      <div class="field-note">切换写作模式或创作节奏后立即保存；全自动连写可在中间创作区开始，并选择本次连写章数与写完后动作。</div>
+    </div>`;
+  }
+
+  function renderDrawerBar() {
+    const el = container.querySelector('#studioDrawerBar'); if (!el) return;
+    if (!st.project) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="studio-toolbar-hint"><span class="studio-toolbar-label">${icon('sliders')} 作品入口</span><span class="tiny muted">点一下展开右侧浮层；再点同一入口、点 ×、点遮罩或按 Esc 收起</span></div>
+      <div class="studio-toolbar-btns" role="group" aria-label="创作台入口">${DRAWER_TABS.map(([k, label, ic]) => `<button type="button" class="studio-drawer-btn ${st.drawer === k ? 'active' : ''}" data-studio-action="drawer" data-drawer="${k}" aria-expanded="${st.drawer === k}" aria-controls="studioDrawerPanel">${icon(ic)} ${label}${k === 'chapters' ? `<span class="tab-count">${st.chapters.length}</span>` : ''}${k === 'characters' ? `<span class="tab-count">${st.characters.length}</span>` : ''}${k === 'outline' && st.outline && !autoConfirmed() ? '<span class="tab-dot" title="大纲待确认"></span>' : ''}</button>`).join('')}</div>`;
+  }
+
+  function renderDrawer() {
+    const root = container.querySelector('#studioDrawer'); if (!root) return;
+    if (!st.drawer) { root.innerHTML = ''; return; }
+    const k = st.drawer;
+    let body = '';
+    if (k === 'chapters') body = chaptersPanelHtml();
+    else if (k === 'characters') body = charactersPanelHtml();
+    else if (k === 'outline') body = outlinePanelHtml();
+    else if (k === 'bible') body = biblePanelHtml();
+    else body = settingsPanelHtml();
+    root.innerHTML = `<div class="studio-drawer-overlay" data-studio-action="drawer-close" aria-hidden="true"></div>
+      <aside class="app-drawer studio-drawer" id="studioDrawerPanel" role="dialog" aria-modal="false" aria-label="${esc(DRAWER_TITLES[k] || '')}">
+        <div class="app-drawer-head"><h2 class="app-drawer-title">${icon(DRAWER_TABS.find((t) => t[0] === k)?.[2] || 'list')} ${esc(DRAWER_TITLES[k] || '')}</h2><button type="button" class="icon-btn app-drawer-close" data-studio-action="drawer-close" aria-label="收起抽屉" title="收起">${icon('x')}</button></div>
+        <div class="app-drawer-body">${body}</div>
+      </aside>`;
+  }
+
+  function renderLeft() { renderDrawerBar(); renderDrawer(); }
+
+  function setDrawer(k, { focus = true } = {}) {
+    const prev = st.drawer;
+    if (prev === k) k = null;
+    st.drawer = k;
+    renderDrawerBar(); renderDrawer();
+    if (focus) setTimeout(() => {
+      if (!isActive()) return;
+      const target = k ? container.querySelector('#studioDrawerPanel .app-drawer-close') : (prev ? container.querySelector(`#studioDrawerBar [data-drawer="${prev}"]`) : null);
+      try { target?.focus(); } catch { /* ignore */ }
+    }, 0);
   }
 
   // ------------------------------------------------------------------ 中间：对话
@@ -309,26 +374,81 @@ export async function renderWork(container, ctx) {
     }).join('');
   }
 
+  function autoPendingCount() {
+    // 章节列表接口只返回摘要（hasContent 布尔，不含正文）——判断待写章节必须用 hasContent
+    return st.chapters.filter((c) => (typeof c.hasContent === 'boolean' ? !c.hasContent : !(c.content && c.content.trim()))).length;
+  }
+  function autoLimitValue() {
+    const pending = autoPendingCount();
+    if (st.autoLimitMode === 'current') return 1;
+    if (st.autoLimitMode === 'custom') {
+      const n = Number.parseInt(String(st.autoCustomN), 10);
+      const fallback = Math.min(5, Math.max(1, pending));
+      // 文案/次数框保留用户填写的 N（默认 5）；实际写入时超过剩余按剩余算（后端与 startAutoWrite 都会夹取）
+      return Number.isInteger(n) && n >= 1 ? n : fallback;
+    }
+    return 'all';
+  }
+  function autoLimitLabel(limit) { return limit === 'all' ? '全部剩余' : `${limit} 章`; }
+  function autoStartLabel() {
+    const what = st.autoLimitMode === 'current' ? '写完本章' : (st.autoLimitMode === 'custom' ? `自定义 ${autoLimitValue()} 章` : '全部剩余');
+    return `开始全自动连写（${what}）`;
+  }
+
   function autoBannerHtml() {
     if (!st.outline) return '';
     const aw = st.autoWrite || {};
     const active = Boolean(aw.active);
     if (st.project.pacing !== 'auto' && !active) return '';
-    // 章节列表接口只返回摘要（hasContent 布尔，不含正文）——判断待写章节必须用 hasContent
-    const pending = st.chapters.filter((c) => (typeof c.hasContent === 'boolean' ? !c.hasContent : !(c.content && c.content.trim())));
+    const pendingCount = autoPendingCount();
     const cur = chapterById(aw.currentChapterId) || outlineChapterById(aw.currentChapterId);
     const task = st.autoTask || aw.task || null;
     const pct = active ? Math.max(0, Math.min(100, Number(task?.progress) || 0)) : 0;
+    const reason = aw.stopReason || aw.result?.stopReason || '';
+    const activeLimit = aw.limit === undefined ? 'all' : aw.limit;
+    const activeAfter = aw.after === 'cancel' ? 'cancel' : 'pause';
+    const pendingAfter = aw.afterChapterAction === 'pause' || aw.afterChapterAction === 'cancel' ? aw.afterChapterAction : null;
+    const remaining = aw.pendingChapterIds?.length ?? pendingCount;
     let stateText;
-    if (active) stateText = aw.cancelling ? '正在取消…' : (aw.paused ? `已暂停${cur ? `（当前章：${cur.title}）` : '（当前章完成后生效）'}` : `正在写作${cur ? `：第 ${(Number(cur.index) || 0) + 1} 章 ${cur.title}` : '…'}`);
-    else if (pending.length === 0 && st.chapters.length > 0) stateText = '全部章节已写完';
-    else stateText = `还有 ${pending.length} 章未写`;
-    const buttons = active
-      ? `<button type="button" class="btn secondary sm" data-studio-action="${aw.paused ? 'auto-resume' : 'auto-pause'}" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>${aw.paused ? `${icon('arrow-right')} 继续` : `${icon('pause')} 暂停`}</button><button type="button" class="btn danger-outline sm" data-studio-action="auto-cancel" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>${icon('x')} 取消连写</button>`
-      : (pending.length > 0 ? `<button type="button" class="btn primary sm" data-studio-action="auto-start" ${st.autoBusy || !autoConfirmed() ? 'disabled' : ''} title="${autoConfirmed() ? '' : '请先确认大纲'}">${icon('zap')} 开始全自动连写</button>` : '');
+    if (active) {
+      if (aw.cancelling) stateText = '正在立即取消（中断当前生成）…';
+      else if (aw.paused) {
+        if (reason === 'limit-pause') stateText = `已达到本批 ${autoLimitLabel(activeLimit)}，已暂停（可点「继续」开始新一批）`;
+        else if (reason === 'after-chapter-pause') stateText = '本章已写完并暂停（可点「继续」）';
+        else stateText = `已暂停${cur ? `（当前章：${cur.title}）` : '（当前章完成后生效）'}`;
+      } else stateText = `正在写作${cur ? `：第 ${(Number(cur.index) || 0) + 1} 章 ${cur.title}` : '…'}`;
+    } else if (pendingCount === 0 && st.chapters.length > 0) {
+      stateText = (reason === 'limit-cancel' || reason === 'after-chapter-cancel') ? '达到本次连写上限已停止 · 全部章节已写完' : '全部章节已写完';
+    } else if (reason === 'limit-cancel') stateText = `达到本次连写 ${autoLimitLabel(aw.result?.limit ?? aw.limit ?? 'all')} 已停止（已写章节保留，可再次开始）`;
+    else if (reason === 'after-chapter-cancel') stateText = '本章写完后已停止（已写章节保留，可再次开始）';
+    else if (reason === 'user-cancel') stateText = '已取消连写（已写章节保留，可再次开始）';
+    else if (reason === 'interrupted') stateText = '上次连写被中断（已写章节保留，可再次开始）';
+    else stateText = `还有 ${pendingCount} 章未写`;
+    const activeButtons = `<button type="button" class="btn secondary sm" data-studio-action="${aw.paused ? 'auto-resume' : 'auto-pause'}" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>${aw.paused ? `${icon('arrow-right')} 继续` : `${icon('pause')} 暂停`}</button><button type="button" class="btn danger-outline sm" data-studio-action="auto-cancel" title="立即中断当前正在生成的章节请求" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>${icon('x')} 立即取消连写（中断当前生成）</button>`;
+    const startButton = (pendingCount > 0 && autoConfirmed() && !active)
+      ? `<button type="button" class="btn primary" data-studio-action="auto-start" ${st.autoBusy ? 'disabled' : ''}>${icon('zap')} <span data-auto-start-label>${esc(autoStartLabel())}</span></button>`
+      : (pendingCount > 0 && !autoConfirmed() && !active ? `<button type="button" class="btn primary" data-studio-action="auto-start" disabled title="请先确认大纲">${icon('zap')} <span data-auto-start-label>${esc(autoStartLabel())}</span></button><span class="tiny muted">确认大纲后才能开始连写</span>` : '');
+    const options = !active ? `<div class="auto-options">
+        <div class="auto-opt-row"><span class="auto-opt-label">本次连写</span>
+          <div class="seg" role="group" aria-label="本次连写章数"><button type="button" class="${st.autoLimitMode === 'all' ? 'active' : ''}" aria-pressed="${st.autoLimitMode === 'all'}" data-studio-action="auto-limit" data-value="all">全部剩余</button><button type="button" class="${st.autoLimitMode === 'current' ? 'active' : ''}" aria-pressed="${st.autoLimitMode === 'current'}" data-studio-action="auto-limit" data-value="current">写完本章</button><button type="button" class="${st.autoLimitMode === 'custom' ? 'active' : ''}" aria-pressed="${st.autoLimitMode === 'custom'}" data-studio-action="auto-limit" data-value="custom">自定义 N 章</button></div>
+          ${st.autoLimitMode === 'custom' ? `<label class="auto-n-wrap" for="autoCustomN"><span class="tiny muted">N</span><input id="autoCustomN" class="input auto-n-input" type="number" min="1" max="${Math.max(1, pendingCount)}" step="1" inputmode="numeric" value="${esc(String(st.autoCustomN))}" aria-label="自定义本次连写章数"><span class="tiny muted">章（1–${Math.max(1, pendingCount)}，默认 5，超过剩余按剩余算）</span></label>` : ''}
+        </div>
+        <div class="auto-opt-row"><span class="auto-opt-label">写完后</span>
+          <div class="seg" role="group" aria-label="达到本次连写章数后"><button type="button" class="${st.autoAfter === 'pause' ? 'active' : ''}" aria-pressed="${st.autoAfter === 'pause'}" data-studio-action="auto-after" data-value="pause">暂停（可继续）</button><button type="button" class="${st.autoAfter === 'cancel' ? 'active' : ''}" aria-pressed="${st.autoAfter === 'cancel'}" data-studio-action="auto-after" data-value="cancel">取消</button></div>
+          <span class="tiny muted">暂停：继续时开启新一批（计数清零，额度仍是同一 limit）；取消：优雅结束，已写章节保留</span>
+        </div>
+        ${pendingCount > 0 ? `<div class="auto-start-row">${startButton}</div>` : ''}
+      </div>` : '';
+    const activeExtra = active ? `${progressHtml('data-auto-fill', pct)}<div class="tiny muted auto-sub">${Math.round(pct)}%${task?.stage ? ` · ${esc(stageLabel(task.stage))}` : ''} · ${activeLimit === 'all' ? `本次已写 ${Number(aw.batchWritten) || 0} 章` : `本批 ${Number(aw.batchWritten) || 0} / ${activeLimit} 章`} · 剩余 ${remaining} 章 · 写完后${activeAfter === 'cancel' ? '取消' : '暂停'}</div>
+      <div class="auto-queue-row">
+        <span class="auto-opt-label">本章写完后</span>
+        <div class="seg sm" role="group" aria-label="本章写完后一次性指令"><button type="button" class="${pendingAfter === 'pause' ? 'active' : ''}" aria-pressed="${pendingAfter === 'pause'}" data-studio-action="auto-stop-after" data-action="pause" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>暂停</button><button type="button" class="${pendingAfter === 'cancel' ? 'active' : ''}" aria-pressed="${pendingAfter === 'cancel'}" data-studio-action="auto-stop-after" data-action="cancel" ${st.autoBusy || aw.cancelling ? 'disabled' : ''}>取消</button></div>
+        ${pendingAfter ? `<span class="tag warn">待生效：本章写完后${pendingAfter === 'pause' ? '暂停' : '取消'}</span><button type="button" class="link-btn tiny" data-studio-action="auto-stop-after" data-action="" ${st.autoBusy ? 'disabled' : ''}>撤销</button>` : '<span class="tiny muted">一次性指令，不打断当前生成；完成后可撤销设置</span>'}
+      </div>` : '';
     return `<div class="auto-banner ${active ? 'is-active' : ''}">
-      <div class="auto-head"><div class="auto-title">${icon('zap')} 全自动连写 <span class="tiny muted">${esc(stateText)}</span></div><div class="row gap-6 wrap">${buttons}</div></div>
-      ${active ? `${progressHtml('data-auto-fill', pct)}<div class="tiny muted auto-sub">${Math.round(pct)}%${task?.stage ? ` · ${esc(stageLabel(task.stage))}` : ''}${aw.pendingChapterIds?.length ? ` · 剩余 ${aw.pendingChapterIds.length} 章` : ''}</div>` : ''}
+      <div class="auto-head"><div class="auto-title">${icon('zap')} 全自动连写 <span class="tiny muted">${esc(stateText)}</span></div><div class="row gap-8 wrap">${active ? activeButtons : ''}</div></div>
+      ${activeExtra}
+      ${options}
     </div>`;
   }
 
@@ -517,19 +637,15 @@ export async function renderWork(container, ctx) {
     applyFitBars();
   }
 
-  // ------------------------------------------------------------------ 右侧 tabs
-  function renderRight() {
-    const el = container.querySelector('#studioRight'); if (!el) return;
-    el.innerHTML = `<div class="studio-tabs" role="tablist" aria-label="设定与人物">
-        ${RIGHT_TABS.map(([k, label]) => `<button type="button" role="tab" aria-selected="${st.rightTab === k}" class="studio-tab ${st.rightTab === k ? 'active' : ''}" data-studio-action="right-tab" data-tab="${k}">${label}${k === 'characters' ? `<span class="tab-count">${st.characters.length}</span>` : ''}${k === 'outline' && st.outline && !autoConfirmed() ? '<span class="tab-dot" title="大纲待确认"></span>' : ''}</button>`).join('')}
-      </div>
-      <div class="studio-tab-body" id="studioTabBody">${renderRightBody()}</div>`;
-  }
+  // ------------------------------------------------------------------ 右侧浮层抽屉（原右栏 tabs 的入口化）
+  function renderRight() { renderDrawerBar(); renderDrawer(); }
 
   function renderRightBody() {
-    if (st.rightTab === 'characters') return charactersPanelHtml();
-    if (st.rightTab === 'outline') return outlinePanelHtml();
-    return biblePanelHtml();
+    if (st.drawer === 'chapters') return chaptersPanelHtml();
+    if (st.drawer === 'characters') return charactersPanelHtml();
+    if (st.drawer === 'outline') return outlinePanelHtml();
+    if (st.drawer === 'bible') return biblePanelHtml();
+    return settingsPanelHtml();
   }
 
   function charactersPanelHtml() {
@@ -557,7 +673,7 @@ export async function renderWork(container, ctx) {
       </div>
       <div class="outline-summary">
         <div class="field"><div class="f-label">核心卖点 / 一句话</div><div class="outline-text">${esc(sc.logline || '—')}</div></div>
-        <div class="grid-2"><div class="field"><div class="f-label">主题</div><div class="outline-text">${esc(sc.theme || '—')}</div></div><div class="field"><div class="f-label">钩子</div><div class="outline-text">${esc(sc.hook || '—')}</div></div></div>
+        <div class="outline-fields"><div class="field"><div class="f-label">主题</div><div class="outline-text">${esc(sc.theme || '—')}</div></div><div class="field"><div class="f-label">钩子</div><div class="outline-text">${esc(sc.hook || '—')}</div></div></div>
         <details class="ev"><summary>主线节拍（${asArray(Object.keys(mp)).length} 项）</summary><div class="outline-beats">${[['inciting', '激励事件'], ['turn1', '转折一'], ['midpoint', '中点'], ['turn2', '转折二'], ['climax', '高潮'], ['ending', '结局']].map(([k, l]) => `<div><b>${l}：</b>${esc(mp[k] || '—')}</div>`).join('')}</div></details>
         ${asArray(o.foreshadowing).length ? `<details class="ev"><summary>伏笔（${o.foreshadowing.length}）</summary><ul class="ev-list">${o.foreshadowing.map((f) => `<li><span class="ev-text">${esc(f.content)}</span><span class="ev-src">埋设：${esc(f.setup || '—')} · 回收：${esc(f.reveal || '—')} · ${esc(f.status || '')}</span></li>`).join('')}</ul></details>` : ''}
       </div>
@@ -575,28 +691,47 @@ export async function renderWork(container, ctx) {
     const d = st.bibleDraft;
     if (!d) return `<div class="studio-side-empty">${icon('book-open')}<p>还没有故事圣经。<br>生成大纲后会自动初始化人物、世界、伏笔与时间线。</p></div>`;
     const chars = asArray(d.characters); const world = d.world || {}; const timeline = asArray(d.timeline); const fores = asArray(d.foreshadowing);
-    return `<div class="right-tools"><span class="tiny muted">可直接编辑人物 / 世界 / 时间线 / 伏笔，保存后写入故事圣经。</span><div class="row gap-6 wrap">
+    // v0.5.0：故事圣经字段全部改为单列纵向（标签一行、控件一行），不再多列硬挤
+    const bf = (label, control) => `<label class="bfield"><span class="bfield-label">${esc(label)}</span>${control}</label>`;
+    return `<div class="right-tools"><span class="tiny muted">可直接编辑人物 / 世界 / 时间线 / 伏笔，保存后写入故事圣经。</span><div class="row gap-8 wrap">
         <button type="button" class="btn secondary sm" data-studio-action="update-bible" ${st.bibleBusy || st.autoWrite?.active ? 'disabled' : ''}>${st.bibleBusy ? '<span class="spinner sm"></span> 更新中…' : `${icon('refresh')} 根据最新章节更新`}</button>
         <button type="button" class="btn primary sm" data-studio-action="save-bible" ${st.savingBible || st.autoWrite?.active ? 'disabled' : ''}>${st.savingBible ? '<span class="spinner sm"></span>' : icon('check')} 保存故事圣经</button>
       </div></div>
       ${st.autoWrite?.active ? '<div class="field-note warn">全自动连写进行中：故事圣经由任务自动维护，手动编辑暂不可用（可暂停并等当前章完成，或取消连写后再改）。</div>' : ''}
       <div class="bible-section"><div class="bible-head"><b>人物（${chars.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-char">${icon('plus')} 添加人物</button></div>
         ${chars.length === 0 ? '<div class="tiny muted">暂无人物</div>' : chars.map((c, i) => `<div class="bible-card">
-          <div class="row gap-6"><input class="input" data-bible-kind="character" data-index="${i}" data-field="name" value="${esc(c.name || '')}" placeholder="姓名" aria-label="人物姓名"><input class="input" data-bible-kind="character" data-index="${i}" data-field="role" value="${esc(c.role || '')}" placeholder="定位/身份" aria-label="人物定位"></div>
-          <div class="row gap-6 u-mt8"><input class="input" data-bible-kind="character" data-index="${i}" data-field="identity" value="${esc(c.identity || '')}" placeholder="身份" aria-label="人物身份"><input class="input" data-bible-kind="character" data-index="${i}" data-field="currentState" value="${esc(c.currentState || '')}" placeholder="当前状态" aria-label="当前状态"></div>
-          <textarea class="input u-mt8" rows="2" data-bible-kind="character" data-index="${i}" data-field="short" placeholder="一句话简介" aria-label="人物简介">${esc(c.short || '')}</textarea>
-          <textarea class="input u-mt8" rows="3" data-bible-kind="character" data-index="${i}" data-field="detailed" placeholder="详细设定（性格、经历、目标…）" aria-label="人物详述">${esc(c.detailed || '')}</textarea>
+          ${bf('姓名', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="name" value="${esc(c.name || '')}" placeholder="姓名" aria-label="人物姓名">`)}
+          ${bf('定位 / 身份', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="role" value="${esc(c.role || '')}" placeholder="例如：主角 / 反派 / 引路人" aria-label="人物定位">`)}
+          ${bf('身份', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="identity" value="${esc(c.identity || '')}" placeholder="身份" aria-label="人物身份">`)}
+          ${bf('当前状态', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="currentState" value="${esc(c.currentState || '')}" placeholder="当前状态" aria-label="当前状态">`)}
+          ${bf('口癖', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="speechTics" value="${esc(c.speechTics || '')}" placeholder="例如：话少、爱用「行吧」" aria-label="人物口癖">`)}
+          ${bf('口吻对话示范（每行一句，最多 3 句）', `<textarea class="input" rows="3" data-bible-kind="character" data-index="${i}" data-field="speechExamples" placeholder="「行吧。」&#10;「……随你。」" aria-label="人物口吻对话示范">${esc(asArray(c.speechExamples).join('\n'))}</textarea>`)}
+          ${bf('禁用腔调（可选）', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="speechAvoid" value="${esc(c.speechAvoid || '')}" placeholder="例如：不说网络热词/文言腔" aria-label="人物禁用腔调">`)}
+          ${bf('一句话简介', `<textarea class="input" rows="2" data-bible-kind="character" data-index="${i}" data-field="short" placeholder="一句话简介" aria-label="人物简介">${esc(c.short || '')}</textarea>`)}
+          ${bf('详细设定', `<textarea class="input" rows="3" data-bible-kind="character" data-index="${i}" data-field="detailed" placeholder="详细设定（性格、经历、目标…）" aria-label="人物详述">${esc(c.detailed || '')}</textarea>`)}
           <div class="row between u-mt8"><span class="tiny muted">出场：${esc(asArray(c.appearIn).join('、') || '—')}</span><button type="button" class="icon-btn sm" data-studio-action="bible-del-char" data-index="${i}" title="删除人物" aria-label="删除人物">${icon('trash')}</button></div>
         </div>`).join('')}</div>
       <div class="bible-section"><div class="bible-head"><b>世界设定</b></div>
-        <div class="bible-card"><input class="input" data-bible-world="era" value="${esc(world.era || '')}" placeholder="时代 / 背景" aria-label="时代背景"><input class="input u-mt8" data-bible-world="powerSystem" value="${esc(world.powerSystem || '')}" placeholder="力量体系 / 特殊规则" aria-label="力量体系"><textarea class="input u-mt8" rows="3" data-bible-world="rules" placeholder="世界规则（每行一条）" aria-label="世界规则">${esc(asArray(world.rules).join('\n'))}</textarea></div>
+        <div class="bible-card">
+          ${bf('时代 / 背景', `<input class="input" data-bible-world="era" value="${esc(world.era || '')}" placeholder="时代 / 背景" aria-label="时代背景">`)}
+          ${bf('力量体系 / 特殊规则', `<input class="input" data-bible-world="powerSystem" value="${esc(world.powerSystem || '')}" placeholder="力量体系 / 特殊规则" aria-label="力量体系">`)}
+          ${bf('世界规则（每行一条）', `<textarea class="input" rows="4" data-bible-world="rules" placeholder="世界规则（每行一条）" aria-label="世界规则">${esc(asArray(world.rules).join('\n'))}</textarea>`)}
+        </div>
       </div>
       <div class="bible-section"><div class="bible-head"><b>时间线（${timeline.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-timeline">${icon('plus')} 添加事件</button></div>
-        ${timeline.length === 0 ? '<div class="tiny muted">暂无时间线</div>' : timeline.map((t, i) => `<div class="bible-card bible-row-3"><input class="input" data-bible-kind="timeline" data-index="${i}" data-field="time" value="${esc(t.time || '')}" placeholder="时间点" aria-label="时间点"><input class="input" data-bible-kind="timeline" data-index="${i}" data-field="event" value="${esc(t.event || '')}" placeholder="事件" aria-label="事件"><input class="input" data-bible-kind="timeline" data-index="${i}" data-field="chapter" value="${esc(t.chapter || '')}" placeholder="章节" aria-label="章节"><button type="button" class="icon-btn sm" data-studio-action="bible-del-timeline" data-index="${i}" title="删除事件" aria-label="删除事件">${icon('trash')}</button></div>`).join('')}</div>
+        ${timeline.length === 0 ? '<div class="tiny muted">暂无时间线</div>' : timeline.map((t, i) => `<div class="bible-card bible-row-3">
+          <div class="row between"><b class="tiny muted">事件 ${i + 1}</b><button type="button" class="icon-btn sm" data-studio-action="bible-del-timeline" data-index="${i}" title="删除事件" aria-label="删除事件">${icon('trash')}</button></div>
+          ${bf('时间点', `<input class="input" data-bible-kind="timeline" data-index="${i}" data-field="time" value="${esc(t.time || '')}" placeholder="时间点" aria-label="时间点">`)}
+          ${bf('事件', `<input class="input" data-bible-kind="timeline" data-index="${i}" data-field="event" value="${esc(t.event || '')}" placeholder="事件" aria-label="事件">`)}
+          ${bf('章节', `<input class="input" data-bible-kind="timeline" data-index="${i}" data-field="chapter" value="${esc(t.chapter || '')}" placeholder="章节" aria-label="章节">`)}
+        </div>`).join('')}</div>
       <div class="bible-section"><div class="bible-head"><b>伏笔（${fores.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-foreshadow">${icon('plus')} 添加伏笔</button></div>
         ${fores.length === 0 ? '<div class="tiny muted">暂无伏笔</div>' : fores.map((f, i) => `<div class="bible-card">
-          <textarea class="input" rows="2" data-bible-kind="foreshadowing" data-index="${i}" data-field="content" placeholder="伏笔内容" aria-label="伏笔内容">${esc(f.content || '')}</textarea>
-          <div class="row gap-6 u-mt8"><input class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="setupChapter" value="${esc(f.setupChapter || '')}" placeholder="埋设章节" aria-label="埋设章节"><input class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="revealChapter" value="${esc(f.revealChapter || '')}" placeholder="回收章节" aria-label="回收章节"><select class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="status" aria-label="伏笔状态">${[['planned', '计划'], ['planted', '已埋设'], ['advanced', '推进中'], ['resolved', '已回收']].map(([k, l]) => `<option value="${k}" ${(f.status || 'planned') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><button type="button" class="icon-btn sm" data-studio-action="bible-del-foreshadow" data-index="${i}" title="删除伏笔" aria-label="删除伏笔">${icon('trash')}</button></div>
+          <div class="row between"><b class="tiny muted">伏笔 ${i + 1}</b><button type="button" class="icon-btn sm" data-studio-action="bible-del-foreshadow" data-index="${i}" title="删除伏笔" aria-label="删除伏笔">${icon('trash')}</button></div>
+          ${bf('伏笔内容', `<textarea class="input" rows="2" data-bible-kind="foreshadowing" data-index="${i}" data-field="content" placeholder="伏笔内容" aria-label="伏笔内容">${esc(f.content || '')}</textarea>`)}
+          ${bf('埋设章节', `<input class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="setupChapter" value="${esc(f.setupChapter || '')}" placeholder="埋设章节" aria-label="埋设章节">`)}
+          ${bf('回收章节', `<input class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="revealChapter" value="${esc(f.revealChapter || '')}" placeholder="回收章节" aria-label="回收章节">`)}
+          ${bf('状态', `<select class="input" data-bible-kind="foreshadowing" data-index="${i}" data-field="status" aria-label="伏笔状态">${[['planned', '计划'], ['planted', '已埋设'], ['advanced', '推进中'], ['resolved', '已回收']].map(([k, l]) => `<option value="${k}" ${(f.status || 'planned') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
         </div>`).join('')}</div>`;
   }
 
@@ -651,7 +786,7 @@ export async function renderWork(container, ctx) {
           if (t.status === 'completed') {
             await reloadOutlineBundle(); renderTop(); renderLeft(); renderRight();
             if (!st.chapterView) renderCenter({ scrollTop: true });
-            st.rightTab = 'outline'; renderRight();
+            st.drawer = 'outline'; renderRight();
             const conf = autoConfirmed();
             toast(st.project.pacing === 'auto' ? (conf ? '大纲已生成并自动确认；可点击「开始全自动连写」' : '大纲已生成') : '大纲已生成；请在右侧查看、编辑并确认', 'success');
           } else {
@@ -811,6 +946,7 @@ export async function renderWork(container, ctx) {
           <div class="char-info-col">
             <div class="char-meta-grid"><div><span class="k">身份</span><span>${esc(c.identity || '—')}</span></div><div><span class="k">定位</span><span>${esc(c.role || '—')}</span></div><div><span class="k">性格</span><span>${esc(asArray(c.traits).join('、') || '—')}</span></div><div><span class="k">剧情作用</span><span>${esc(c.plotFunction || '—')}</span></div><div><span class="k">当前状态</span><span>${esc(c.currentState || '—')}</span></div></div>
             <div class="f-label u-mt8">详细设定</div><div class="char-text">${esc(c.detailed || c.short || '—')}</div>
+            ${(c.speechTics || asArray(c.speechExamples).length || c.speechAvoid) ? `<div class="f-label u-mt8">口吻设定</div><div class="char-text">${[c.speechTics ? `口癖：${esc(c.speechTics)}` : '', asArray(c.speechExamples).length ? `口吻示范：${c.speechExamples.map((x) => `「${esc(x)}」`).join(' ')}` : '', c.speechAvoid ? `禁用腔调：${esc(c.speechAvoid)}` : ''].filter(Boolean).join('<br>')}</div>` : ''}
             ${asArray(c.relations).length ? `<div class="f-label u-mt8">人物关系</div><div class="char-text">${c.relations.map((r) => `${esc(r.with || '')}：${esc(r.relation || '')}`).join('；')}</div>` : ''}
             <div class="f-label u-mt8">出场情节（${apps.length}）</div>
             ${apps.length === 0 ? '<div class="tiny muted">还没有在已写章节中出场。</div>' : apps.map((a) => `<div class="char-appear"><b>第 ${(Number(a.index) || 0) + 1} 章 ${esc(a.title || '')}</b><p>${esc(a.excerpt || '')}</p></div>`).join('')}
@@ -940,17 +1076,22 @@ export async function renderWork(container, ctx) {
         const aw = await api.get(`${base}/auto-write`);
         if (!isActive()) return;
         const wasActive = Boolean(st.autoWrite?.active);
-        const prevKey = `${st.autoWrite?.currentChapterId || ''}|${st.autoWrite?.paused ? 1 : 0}|${st.autoWrite?.cancelling ? 1 : 0}`;
+        const pollKey = (x) => `${x?.currentChapterId || ''}|${x?.paused ? 1 : 0}|${x?.cancelling ? 1 : 0}|${Number(x?.batchWritten) || 0}|${x?.stopReason || ''}|${x?.afterChapterAction || ''}`;
+        const prevKey = pollKey(st.autoWrite);
         st.autoWrite = aw; st.autoTask = aw?.task || st.autoTask;
-        const nextKey = `${aw?.currentChapterId || ''}|${aw?.paused ? 1 : 0}|${aw?.cancelling ? 1 : 0}`;
+        const nextKey = pollKey(aw);
         if (wasActive && !aw.active) {
           stopAutoPolling();
           await Promise.all([reloadOutlineBundle(), reloadMessages(), reloadImages()]);
           if (st.chapterView) await refreshOpenChapter();
           renderTop(); renderLeft(); renderRight(); renderCenter();
+          const sr = aw.stopReason || aw.result?.stopReason || '';
           if (aw.interrupted) toast('全自动连写被中断；已写章节保留，可再次开始', 'warn');
           else if (aw.lastError) toast(`全自动连写结束：${aw.lastError.message || aw.lastError.code || ''}`, 'warn');
-          else toast('全自动连写已完成或停止，已刷新章节', 'success');
+          else if (sr === 'limit-cancel') toast(`已达到本次连写 ${autoLimitLabel(aw.result?.limit ?? aw.limit ?? 'all')} 并停止，已写章节保留`, 'info');
+          else if (sr === 'after-chapter-cancel') toast('本章已写完并停止连写，已写章节保留', 'info');
+          else if (sr === 'user-cancel') toast('已取消连写：已写章节保留，可再次开始', 'info');
+          else toast('全自动连写已完成，已刷新章节', 'success');
         } else {
           await reloadChapters();
           renderLeft();
@@ -965,12 +1106,23 @@ export async function renderWork(container, ctx) {
 
   async function startAutoWrite() {
     if (st.autoBusy) return;
+    const pendingCount = autoPendingCount();
+    if (pendingCount <= 0) { toast('没有待写章节', 'info'); return; }
+    let limit = 'all';
+    if (st.autoLimitMode === 'current') limit = 1;
+    else if (st.autoLimitMode === 'custom') {
+      const n = Number.parseInt(String(st.autoCustomN), 10);
+      if (!Number.isInteger(n) || n < 1) { toast('自定义章数必须是大于 0 的整数', 'error'); return; }
+      writeAutoCustomN(n);
+      limit = Math.min(n, pendingCount);
+    }
+    const after = st.autoAfter === 'cancel' ? 'cancel' : 'pause';
     st.autoBusy = true; renderCenter();
     try {
-      const r = await api.post(`${base}/auto-write`, {});
+      const r = await api.post(`${base}/auto-write`, { limit, after });
       st.autoWrite = { ...r.state, active: true, taskId: r.taskId }; st.autoTask = r.task || { id: r.taskId, status: r.status, progress: 0 };
       st.autoBusy = false;
-      toast('已开始全自动连写；可暂停/继续/取消', 'success');
+      toast(`已开始全自动连写（${limit === 'all' ? '全部剩余' : `本次 ${limit} 章`}，写完后${after === 'cancel' ? '取消' : '暂停'}）`, 'success');
       startAutoPolling();
       // 用任务订阅补足进度事件
       let un = null;
@@ -990,8 +1142,19 @@ export async function renderWork(container, ctx) {
     try {
       const data = await api.post(`${base}/auto-write/${kind}`, {});
       if (data && typeof data === 'object') { const { paused, cancelling, ...rest } = data; st.autoWrite = { ...(st.autoWrite || {}), ...rest }; if (typeof paused === 'boolean') st.autoWrite.paused = paused; if (kind === 'cancel') st.autoWrite.cancelling = true; }
-      toast(kind === 'pause' ? '已请求暂停（当前章完成后生效）' : kind === 'resume' ? '已继续全自动连写' : '已请求取消连写（会中断当前生成）', 'info');
+      toast(kind === 'pause' ? '已请求暂停（当前章完成后生效）' : kind === 'resume' ? '已继续全自动连写（若刚达到本批上限，将开启新一批）' : '已请求立即取消连写（会中断当前生成）', 'info');
       if (kind !== 'cancel') startAutoPolling();
+    } catch (e) { toast(errorText(e), 'error'); }
+    st.autoBusy = false; renderCenter();
+  }
+
+  async function stopAfterChapter(action) {
+    if (st.autoBusy) return;
+    st.autoBusy = true; renderCenter();
+    try {
+      const data = await api.post(`${base}/auto-write/stop-after-chapter`, { action: action || null });
+      if (data && typeof data === 'object') st.autoWrite = { ...(st.autoWrite || {}), ...data };
+      toast(action === 'pause' ? '已设置：写完本章后暂停（可撤销）' : action === 'cancel' ? '已设置：写完本章后取消（可撤销）' : '已撤销「本章写完后」指令', 'info');
     } catch (e) { toast(errorText(e), 'error'); }
     st.autoBusy = false; renderCenter();
   }
@@ -1014,6 +1177,7 @@ export async function renderWork(container, ctx) {
     if (!chapterId) return;
     st.selectedChapterId = chapterId;
     st.exportOpen = false;
+    if (st.drawer) st.drawer = null; // v0.5.0：点击章节后自动收起抽屉，打开阅读/写作
     st.chapterView = { chapterId, chapter: null, mode, blocks: [], dirty: false, activeBlock: -1, generating: null, checking: false, saving: false, check: null, error: '' };
     renderLeft(); renderCenter();
     try {
@@ -1337,13 +1501,16 @@ export async function renderWork(container, ctx) {
     if (action === 'delete-project') { await deleteProject(); return; }
     if (action === 'set-mode') { await onSetMode(btn.dataset.value); return; }
     if (action === 'set-pacing') { await onSetPacing(btn.dataset.value); return; }
-    if (action === 'toggle-chapters') { st.chaptersCollapsed = !st.chaptersCollapsed; renderLeft(); return; }
-    if (action === 'right-tab') { st.rightTab = btn.dataset.tab; renderRight(); return; }
+    if (action === 'drawer') { setDrawer(btn.dataset.drawer); return; }
+    if (action === 'drawer-close') { setDrawer(null); return; }
     if (action === 'open-chapter') { await openChapter(btn.dataset.id, 'read'); return; }
     if (action === 'back-to-chat') { st.chapterView = null; st.exportOpen = false; renderLeft(); renderCenter({ scrollTop: true }); return; }
     if (action === 'generate-outline') { await generateOutline(); return; }
     if (action === 'confirm-outline') { await confirmOutline(); return; }
     if (action === 'outline-edit') { openOutlineEditor(); return; }
+    if (action === 'auto-limit') { st.autoLimitMode = ['all', 'current', 'custom'].includes(btn.dataset.value) ? btn.dataset.value : 'all'; renderCenter(); return; }
+    if (action === 'auto-after') { st.autoAfter = btn.dataset.value === 'cancel' ? 'cancel' : 'pause'; renderCenter(); return; }
+    if (action === 'auto-stop-after') { await stopAfterChapter(btn.dataset.action || null); return; }
     if (action === 'auto-start') { await startAutoWrite(); return; }
     if (action === 'auto-pause') { await autoAction('pause'); return; }
     if (action === 'auto-resume') { await autoAction('resume'); return; }
@@ -1395,6 +1562,15 @@ export async function renderWork(container, ctx) {
   const onInput = (ev) => {
     const t = ev.target;
     if (t.id === 'chatInput') { st.chatDraft = t.value; return; }
+    if (t.id === 'autoCustomN') {
+      const raw = String(t.value || '').replace(/[^\d]/g, '').slice(0, 6);
+      const n = Number.parseInt(raw, 10);
+      st.autoCustomN = Number.isInteger(n) && n >= 1 ? n : 5;
+      writeAutoCustomN(st.autoCustomN);
+      const label = container.querySelector('[data-auto-start-label]');
+      if (label) label.textContent = autoStartLabel();
+      return;
+    }
     if (t.id === 'chatOverrideThink') {
       const level = THINK_LEVELS[Number(t.value)] || 'auto';
       st.chatOverride.thinking = level;
@@ -1422,6 +1598,7 @@ export async function renderWork(container, ctx) {
       // data-bible-kind="character" 对应 draft.characters（复数），timeline / foreshadowing 同名
       const key = t.dataset.bibleKind === 'character' ? 'characters' : t.dataset.bibleKind;
       const list = asArray(d[key]); const item = list[Number(t.dataset.index)]; if (!item) return;
+      if (t.dataset.field === 'speechExamples') { item.speechExamples = String(t.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 3); return; }
       item[t.dataset.field] = t.value; return;
     }
     if (t.dataset.bibleWorld !== undefined) {
@@ -1446,6 +1623,7 @@ export async function renderWork(container, ctx) {
   };
 
   const onKeydown = (ev) => {
+    if (ev.key === 'Escape' && st.drawer) { ev.preventDefault(); setDrawer(null); return; }
     const t = ev.target;
     if (t.id === 'chatInput' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); if (!st.chatBusy) sendChat(st.chatDraft); return; }
     if (t.dataset?.ceBlock !== undefined && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); saveChapter(); }

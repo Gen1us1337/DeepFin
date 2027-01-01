@@ -100,3 +100,7 @@ api.setToken(token);
 
 ## v0.4.2 增补
 - 关于区版本兜底常量由 `0.4.1` 更新为 `0.4.2`（正常仍优先 `/health.version`）。
+
+## v0.5.0 增补
+- 关于页版本兜底 '0.5.0'（health/version 或 appMeta.version 优先）；其余逻辑不变。
+

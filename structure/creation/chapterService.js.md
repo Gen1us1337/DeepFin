@@ -72,3 +72,10 @@ await chapterService.generate({ projectId, chapterId, action:'rewrite', instruct
 - 新方法 'scanChapterCliches(projectId, chapterId) -> {chapterId,total,distinct,hits,wordCount}'：按当前 'analysis.clicheWords' 扫描纯文本。
 - 依赖：'taste/styleFit.js'、'taste/clicheWords.js'、'taste/sceneTypes.js'、'creation/context.js'。
 - 测试：'tests/style-enhance.test.mjs'（自动评估/关闭/手动/LLM 失败/套路词约束/场景与口吻注入）、'tests/ui/real-ui.mjs'（章节视图 S4/S5、润色提示约束）。
+
+## v0.5.0 增补（上下文接入口吻卡/最近原文/避免句式）
+- import `buildCharacterVoiceCards`、`buildRecentAnchor`。
+- `_buildContexts(project, chapter, chapters, bible, summary, userRequest, {forEdit})`：用纯文本章节计算 `voiceCards = buildCharacterVoiceCards(bible, plainChapter, userRequest)`、`recentAnchor = buildRecentAnchor({chapters: plainChapters, currentIndex: plainChapter.index, maxChars: forEdit ? 1800 : 2400})`，返回新增 `voiceCards/recentAnchor`。
+- `_generateText`：buildChapterMessages 传 `characterVoiceCards: ctx.voiceCards, recentAnchor: ctx.recentAnchor`（avoidLine 默认带句式列表）；meta 新增 `voiceCardsInjected/recentAnchorChars`。
+- `_editText`：buildEditMessages 传同样两个字段；meta 同步 voiceCardsInjected/recentAnchorChars；续写仍取原正文最后 2000 字、润色/重写/扩写 8000 字上限与版本/字数保护不变。
+

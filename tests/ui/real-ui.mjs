@@ -57,7 +57,7 @@ const slowHandler = async (rec, ctx2) => {
     const sys = rec.body?.messages?.[0]?.content || '';
     if (slowAnalyze && (sys.includes('你是一位严谨的小说口味分析师') || sys.includes('你是一位严谨的小说逐章分析师') || sys.includes('逐章分析记录'))) await sleep(timing.mapDelayMs || 900);
     if (slowGlobal && sys.includes('你是一位用户偏好分析师')) await sleep(timing.globalDelayMs || 700);
-    if (slowAuto && sys.includes('你是一位小说写手')) await sleep(650); // 05 逐章正文：放慢以便点击暂停/继续/取消
+    if (slowAuto && sys.includes('你是一位小说写手')) await sleep(timing.autoDelayMs || 650); // 05 逐章正文：放慢以便点击暂停/继续/取消/一次性指令
     if (slowOutline && sys.includes('你是一位小说策划')) await sleep(timing.outlineDelayMs || 900); // v0.3.1：放慢大纲生成以便测试作品删除 409
   }
   return creative.handler(rec, ctx2);
@@ -120,6 +120,52 @@ async function setTheme(t) {
   await click(`#sidebar [data-side-action="theme"][data-value="${t}"]`);
   await page.waitForExpression(`document.documentElement.dataset.theme === ${js(t)}`, { label: '主题切换 ' + t });
   await sleep(120);
+}
+// v0.5.0：入口化浮层抽屉辅助
+const STUDIO_DRAWER_LABEL = { chapters: '章节目录', characters: '人物图鉴', outline: '大纲', bible: '故事圣经', settings: '作品设置' };
+async function openStudioDrawer(k) {
+  const want = STUDIO_DRAWER_LABEL[k];
+  const opened = await ev(`document.querySelector('#studioDrawerPanel')?.getAttribute('aria-label') === ${js(want)}`);
+  if (!opened) {
+    await click(`#studioDrawerBar [data-drawer="${k}"]`);
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel')?.getAttribute('aria-label') === ${js(want)}`, { timeoutMs: 5000, label: `创作台抽屉已展开 ${k}` });
+  }
+  await sleep(120);
+}
+async function closeStudioDrawer() {
+  if (await exists('#studioDrawerPanel')) {
+    await click('#studioDrawerPanel .app-drawer-close');
+    await page.waitForExpression(`!document.querySelector('#studioDrawerPanel')`, { timeoutMs: 4000, label: '创作台抽屉收起' });
+  }
+  await sleep(80);
+}
+async function openBookInfo() {
+  if (!(await exists('#bookInfoDrawer'))) {
+    await click('.book-info-toggle');
+    await page.waitForExpression(`document.querySelector('#bookInfoDrawer')`, { timeoutMs: 5000, label: '书籍信息抽屉展开' });
+    await sleep(120);
+  }
+}
+async function closeBookInfo() {
+  if (await exists('#bookInfoDrawer')) {
+    await click('#bookInfoDrawer .app-drawer-close');
+    await page.waitForExpression(`!document.querySelector('#bookInfoDrawer')`, { timeoutMs: 4000, label: '书籍信息抽屉收起' });
+  }
+  await sleep(80);
+}
+async function openArtDrawer() {
+  if (!(await exists('#artDrawerPanel'))) {
+    await click('.art-drawer-toggle');
+    await page.waitForExpression(`document.querySelector('#artDrawerPanel')`, { timeoutMs: 5000, label: '生成设置抽屉展开' });
+    await sleep(120);
+  }
+}
+async function closeArtDrawer() {
+  if (await exists('#artDrawerPanel')) {
+    await click('#artDrawerPanel .app-drawer-close');
+    await page.waitForExpression(`!document.querySelector('#artDrawerPanel')`, { timeoutMs: 4000, label: '生成设置抽屉收起' });
+  }
+  await sleep(80);
 }
 async function shot(name, { keepScroll = false } = {}) {
   if (!keepScroll) await ev(`(() => { window.scrollTo(0, 0); const m = document.getElementById('main'); if (m) m.scrollTop = 0; return true; })()`);
@@ -200,7 +246,10 @@ try {
     await go(`/book/${bookId}`, '.report-page .book-head');
     const head = await textOf('.book-head');
     assert(head.includes('待分析') && head.includes('开始分析'), '书信息头/分析按钮缺失');
-    assert(head.includes('分析方式') && (await ev(`document.querySelector('[data-book-mode]')?.value`)) === 'chapter', '默认分析方式应为逐章分析');
+    // v0.5.0：分析方式/分析选项等书页级信息收进「书籍信息」抽屉
+    await openBookInfo();
+    assert((await textOf('#bookInfoDrawer')).includes('分析方式'), '书籍信息抽屉应包含分析方式');
+    assert((await textOf('#bookInfoDrawer')).includes('分析方式') && (await ev(`document.querySelector('[data-book-mode]')?.value`)) === 'chapter', '默认分析方式应为逐章分析（书籍信息抽屉）');
     const tabs = await textOf('.book-tabs');
     for (const t of ['口味报告', '章节分析', '关键词找情节']) assert(tabs.includes(t), `缺少 tab：${t}`);
     await click('[data-book-tab="keywords"]');
@@ -247,7 +296,8 @@ try {
     assert(!String(mapReq.body.messages?.[0]?.content || '').includes('文笔硬指标'), 'metricsDigest 不应拼进 chapter system');
     const mapUserText = String(mapReq.body.messages?.[1]?.content || '');
     assert(mapUserText.includes('会话滚动摘要') && mapUserText.includes('本批章节') && mapUserText.includes('index=0'), '批次 user 应包含滚动摘要+本批章节 index');
-    assert(mapReq.body.max_tokens === 8192, '逐章分批请求默认 max_tokens 应为 8192');
+    // v0.4.3/v0.5.0：官方 DeepSeek（含 env provider=deepseek 的 mock 通道）生成请求 max_tokens 自动 393216
+    assert(mapReq.body.max_tokens === 393216, '逐章分批请求 max_tokens 应为官方上限 393216');
     assert(reduceReq, '未捕获逐章总评请求');
     assert(reduceReq.body.model === 'deepseek-flash' && reduceReq.body.reasoning_effort === 'low', `本次总评 override 未生效：${reduceReq.body.model}/${reduceReq.body.reasoning_effort}`);
     const stAfterAn = (await api('/api/v1/settings')).body.data.settings;
@@ -256,6 +306,7 @@ try {
     // v0.3.0：书页本次用量（缓存命中/未命中/推理）+ 会话信息（前缀指纹/批次/滚动摘要）
     const runText = await textOf('.bh-run');
     assert(runText.includes('本次用量') && runText.includes('缓存命中') && runText.includes('未命中') && runText.includes('命中率') && runText.includes('其中推理') && runText.includes('会话'), `用量/会话摘要缺失：${runText}`);
+    await closeBookInfo();
     const aAfter = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
     assert(aAfter.lastRun.usage.cacheHitTokens === 700 && aAfter.lastRun.usage.cacheMissTokens === 500 && aAfter.lastRun.usage.reasoningTokens === 0, `usage 缓存/推理字段未汇总：${JSON.stringify(aAfter.lastRun.usage)}`);
     const sess0 = (await api(`/api/v1/books/${bookId}/analysis-session`)).body.data.session;
@@ -447,10 +498,15 @@ try {
     const cardText = await textOf('.guidance-card.summary-failed-card');
     assert(cardText.includes('不需要重新分析章节') && cardText.includes('重试总评') && cardText.includes('立即总评'), `总评失败卡文案/按钮缺失：${cardText.slice(0, 260)}`);
     const headText = await textOf('.book-head');
-    assert(headText.includes('已分析') && headText.includes('3 章'), `书页头部应保留已分析状态与章节数：${headText.slice(0, 160)}`);
+    assert(headText.includes('已分析'), `书页头部应保留已分析状态：${headText.slice(0, 160)}`);
+    await openBookInfo();
+    assert((await textOf('#bookInfoDrawer')).includes('3 章'), '书籍信息抽屉应保留章节数（3 章）');
+    await closeBookInfo();
     assert(await ev(`(() => { const b = document.querySelector('.book-head [data-book-action="summarize"]'); return Boolean(b) && !b.disabled; })()`), '总评失败后书页头部「立即总评」应保持可用');
+    await openBookInfo();
     const runLine = await textOf('.bh-run');
     assert(runLine.includes('立即总评') && runLine.includes('失败') && !runLine.includes('已取消') && !runLine.includes('逐章分析'), `上次运行摘要应为本轮失败总评：${runLine}`);
+    await closeBookInfo();
     const chSummary = await textOf('.ch-summary-card');
     assert(chSummary.includes('上次总评失败') && chSummary.includes('不需要重新分析章节') && !chSummary.includes('总评已是最新'), `章节进度说明应与失败卡一致（不能再显示总评已是最新）：${chSummary.slice(0, 260)}`);
     assert((await ev(`document.querySelectorAll('.ch-row').length`)) === 3 && (await ev(`document.querySelectorAll('.ch-row .tag.ok').length`)) >= 3, '章节列表与已分析状态应保留');
@@ -475,8 +531,10 @@ try {
     assert(aOk.lastRun.usage.calls === 1, '重试总评只应 1 次调用');
     assert((state.tasteState.chapterReduceCalls || 0) === reduceBefore + 3, '重试总评 reduce +1');
     assert((state.tasteState.chapterCalls || 0) === chCallsBefore, '重试总评不应重跑章节抽取');
+    await openBookInfo();
     const runLine2 = await textOf('.bh-run');
     assert(runLine2.includes('完成') && !runLine2.includes('失败'), `重试成功后上次运行应为完成：${runLine2}`);
+    await closeBookInfo();
     return { summary: '总评失败：lastRun=summarize·failed、2 次调用/retries 1、章节 3/3 与旧档案保留、头部立即总评可用、失败卡「重试总评」→ 1 次调用成功且不重跑章节' };
   });
 
@@ -497,11 +555,13 @@ try {
   });
 
   await step('单书页：补充说明保存（PATCH）并展示', async () => {
-    await click('.book-head [data-book-action="edit-supplement"]');
+    await openBookInfo();
+    await click('#bookInfoDrawer [data-book-action="edit-supplement"]');
     await waitModalReady();
     await fill('#noteInput', '请多关注对白里的潜台词，情绪尽量藏在动作里。');
     await click('[data-supplement-save]');
     await waitModalGone();
+    await closeBookInfo();
     await page.waitForExpression(`document.querySelector('.side-card .note-body')?.innerText.includes('请多关注对白里的潜台词')`, { timeoutMs: 5000, label: '补充说明展示' });
     const book = (await api(`/api/v1/books/${bookId}`)).body.data.book;
     assert(book.analysis.supplement.includes('潜台词'), '后端未保存补充说明');
@@ -510,7 +570,8 @@ try {
 
   await step('单书页：手动编辑档案（总体画像）→ 保存 → 显示「已手动修改」，结构化字段与引文保留', async () => {
     const before = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
-    await click('.book-head [data-book-action="edit-profile"]');
+    await openBookInfo();
+    await click('#bookInfoDrawer [data-book-action="edit-profile"]');
     await modalLoaded();
     assert(await exists('#pfOverall'), '编辑档案弹窗未打开');
     const overall = '【手动编辑】偏爱冷色意象、旧物与克制的告别；句子收得干净，不解释情绪。';
@@ -522,6 +583,7 @@ try {
     assert(await exists('[data-pf="povStyles"]'), '编辑档案弹窗应支持视角 / 角色口吻字段');
     await click('[data-pf-action="save"]');
     await waitModalGone();
+    await closeBookInfo();
     await page.waitForExpression(`document.querySelector('.portrait-quote')?.innerText.includes('【手动编辑】')`, { timeoutMs: 8000, label: '手动编辑后的总体画像' });
     await page.waitForExpression(`document.querySelector('.tone-note.manual')?.innerText.includes('已手动修改')`, { timeoutMs: 4000, label: '已手动修改标记' });
     const after = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
@@ -621,8 +683,9 @@ try {
     await page.waitForExpression(`location.hash.startsWith('#/work/')`, { timeoutMs: 8000, label: '跳转到作品页' });
     await page.waitForExpression(`document.querySelector('.studio-page #studioCenter .studio-center-inner')`, { timeoutMs: 15000, label: '创作台加载' });
     const pageText = await textOf('.studio-page');
-    assert(pageText.includes('UI 测试作品·雾港来信') && pageText.includes('对话式创作') && pageText.includes('生成大纲') && pageText.includes('章节目录'), '创作台初始界面不完整');
-    assert(pageText.includes('同人续写·改写') && pageText.includes('全自动连写') && pageText.includes('人物图鉴') && pageText.includes('故事圣经'), '创作台顶部模式/节奏或右侧 tabs 缺失');
+    // v0.5.0：入口化——章节/人物/大纲/故事圣经/作品设置 5 个入口，抽屉默认收起；模式/节奏以状态标签显示在顶部
+    assert(pageText.includes('UI 测试作品·雾港来信') && pageText.includes('对话式创作') && pageText.includes('生成大纲') && pageText.includes('作品入口'), '创作台初始界面不完整');
+    assert(pageText.includes('同人续写·改写') && pageText.includes('全自动连写') && pageText.includes('章节') && pageText.includes('人物') && pageText.includes('大纲') && pageText.includes('故事圣经') && pageText.includes('作品设置'), '创作台顶部状态标签或 5 个入口缺失');
     uiProjectId = (await api('/api/v1/projects')).body.data.items[0].id;
     const detail = (await api(`/api/v1/projects/${uiProjectId}`)).body.data;
     const p = detail.project;
@@ -638,14 +701,17 @@ try {
   // ============================================================ 4.5 对话式创作台（里程碑 4）
   await step('创作台：模式/节奏分段保存（含同人来源书选择）→ 生成大纲（SSE）→ 核对 → 确认', async () => {
     await page.waitForExpression(`document.querySelector('.studio-page #studioCenter')`, { timeoutMs: 8000, label: '创作台就绪' });
+    // v0.5.0：写作模式/创作节奏收进「作品设置」右侧浮层抽屉（默认收起）
+    assert(!(await exists('#studioDrawerPanel')), '创作台抽屉默认应全部收起');
+    await openStudioDrawer('settings');
     // 切到人机协作（PATCH 保存）
-    await click('#studioTop [data-studio-action="set-pacing"][data-value="collab"]');
+    await click('#studioDrawerPanel [data-studio-action="set-pacing"][data-value="collab"]');
     await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.pacing === 'collab', { timeoutMs: 6000, label: '创作节奏保存' });
-    await page.waitForExpression(`document.querySelector('#studioTop [data-studio-action="set-pacing"][data-value="collab"]').classList.contains('active')`, { timeoutMs: 4000, label: '节奏分段高亮' });
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel [data-studio-action="set-pacing"][data-value="collab"]').classList.contains('active')`, { timeoutMs: 4000, label: '节奏分段高亮' });
     // 切原创（同人来源书被清空）→ 再切回同人时弹出选择来源原书弹窗
-    await click('#studioTop [data-studio-action="set-mode"][data-value="original"]');
+    await click('#studioDrawerPanel [data-studio-action="set-mode"][data-value="original"]');
     await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.writingMode === 'original', { timeoutMs: 6000, label: '切到原创参照' });
-    await click('#studioTop [data-studio-action="set-mode"][data-value="fanfic"]');
+    await click('#studioDrawerPanel [data-studio-action="set-mode"][data-value="fanfic"]');
     await page.waitForExpression(`document.querySelector('.modal-sourcebook [data-sb-pick]')`, { timeoutMs: 6000, label: '选择同人来源原书弹窗' });
     const sbText = await textOf('.modal-sourcebook');
     assert(sbText.includes('选择同人来源原书') && sbText.includes('授权'), '来源书弹窗说明缺失');
@@ -653,22 +719,25 @@ try {
     await waitModalGone();
     const pAfter = await waitFor(async () => { const p = (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project; return p.writingMode === 'fanfic' && p.fanficSourceBookId === bookId ? p : false; }, { timeoutMs: 6000, label: '同人模式与来源书保存' });
     assert(pAfter.pacing === 'collab', '节奏应保持人机协作');
+    await closeStudioDrawer();
     // 生成大纲
     const outlineCalls0 = state.outlineCalls;
     await fill('#outlineInstructions', '加强悬疑线，保持克制冷峻的叙述。');
     await click('[data-studio-action="generate-outline"]');
-    await page.waitForExpression(`document.querySelector('#studioRight .outline-ch-row') && document.querySelectorAll('#studioRight .outline-ch-row').length === 5`, { timeoutMs: 20000, label: '生成 5 章大纲（SSE 完成）' });
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .outline-ch-row') && document.querySelectorAll('#studioDrawerPanel .outline-ch-row').length === 5`, { timeoutMs: 20000, label: '生成 5 章大纲（SSE 完成）· 自动展开大纲抽屉' });
     assert(state.outlineCalls > outlineCalls0, '应调用 04 大纲生成');
     const outline = (await api(`/api/v1/projects/${uiProjectId}/outline`)).body.data.outline;
     assert(outline.volumes.flatMap((v) => v.chapters).length === 5 && !outline.confirmedAt, '人机协作模式下大纲应等待确认');
-    const right = await textOf('#studioRight');
-    assert(right.includes('大纲待确认') && right.includes('确认大纲') && right.includes('核心卖点'), '大纲 tab 未展示设定/确认入口');
-    assert((await textOf('#studioLeft')).includes('待写'), '章节目录应显示 5 章待写');
-    await click('#studioRight [data-studio-action="confirm-outline"]');
+    const right = await textOf('#studioDrawerPanel');
+    assert(right.includes('大纲待确认') && right.includes('确认大纲') && right.includes('核心卖点'), '大纲抽屉未展示设定/确认入口');
+    await click('#studioDrawerPanel [data-studio-action="confirm-outline"]');
     await waitFor(async () => Boolean((await api(`/api/v1/projects/${uiProjectId}/outline`)).body.data.outline.confirmedAt), { timeoutMs: 6000, label: '大纲确认保存' });
-    await page.waitForExpression(`document.querySelector('#studioRight .tag.ok') && !document.querySelector('#studioRight [data-studio-action="confirm-outline"]')`, { timeoutMs: 5000, label: '大纲已确认界面' });
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .tag.ok') && !document.querySelector('#studioDrawerPanel [data-studio-action="confirm-outline"]')`, { timeoutMs: 5000, label: '大纲已确认界面' });
+    await openStudioDrawer('chapters');
+    assert((await textOf('#studioDrawerPanel')).includes('待写'), '章节目录抽屉应显示 5 章待写');
+    await closeStudioDrawer();
     await sleep(300);
-    return { summary: '原创↔同人（选来源书）与协作/全自动切换均落库；生成 5 章大纲并确认；章节目录与右侧大纲同步' };
+    return { summary: '原创↔同人（选来源书）与协作/全自动切换均落库（作品设置抽屉）；生成 5 章大纲并确认（自动展开大纲抽屉）；章节抽屉显示 5 章待写' };
   });
 
   await step('创作台：快捷指令写下一章 → 对话改写 → 草稿卡进入章节阅读', async () => {
@@ -696,7 +765,9 @@ try {
     assert(msgs1.length >= 2 && msgs1.at(-2).role === 'user' && msgs1.at(-1).hasDraft === true, '对话消息应持久化（用户 + 带草稿的 AI）');
     let chs = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
     assert(chs.filter((c) => c.hasContent).length === 1, '应写出第 1 章');
-    assert((await textOf('#studioLeft')).includes('草稿'), '章节目录应显示草稿状态');
+    await openStudioDrawer('chapters');
+    assert((await textOf('#studioDrawerPanel')).includes('草稿'), '章节目录抽屉应显示草稿状态');
+    await closeStudioDrawer();
     // 对话改写（依据 mock 意图识别：让某角色更克制 → rewrite）
     const editCalls0 = state.editCalls;
     await fill('#chatInput', '让林晚更克制');
@@ -821,10 +892,10 @@ try {
   });
 
   await step('创作台右栏：人物图鉴详情/生成形象图/上传（进入同一图片库）→ 大纲编辑重确认 → 故事圣经编辑/最新章更新', async () => {
-    // 人物图鉴
-    await click('#studioRight [data-studio-action="right-tab"][data-tab="characters"]');
-    await page.waitForExpression(`document.querySelector('#studioRight .char-card')`, { timeoutMs: 6000, label: '人物卡片' });
-    await click('#studioRight .char-card');
+    // 人物图鉴（抽屉）
+    await openStudioDrawer('characters');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .char-card')`, { timeoutMs: 6000, label: '人物卡片' });
+    await click('#studioDrawerPanel .char-card');
     await page.waitForExpression(`document.querySelector('.modal-character .char-detail-grid')`, { timeoutMs: 8000, label: '人物详情弹窗' });
     const cd = await textOf('.modal-character');
     assert(cd.includes('详细设定') && cd.includes('出场情节') && cd.includes('生成形象图') && cd.includes('上传本地图片'), '人物详情内容不完整');
@@ -841,11 +912,11 @@ try {
     assert(imagesAfter >= imagesBefore + 2, '人物形象图应登记进项目图片库');
     await click('.modal-character [data-char-action="close"]');
     await waitModalGone();
-    await page.waitForExpression(`document.querySelector('#studioRight .char-card img.char-avatar')`, { timeoutMs: 6000, label: '人物卡片显示头像' });
-    // 大纲编辑（增删章节 + 改卷标题 + 保存 → 待重新确认 → 确认）
-    await click('#studioRight [data-studio-action="right-tab"][data-tab="outline"]');
-    await page.waitForExpression(`document.querySelector('#studioRight [data-studio-action="outline-edit"]')`, { timeoutMs: 4000 });
-    await click('#studioRight [data-studio-action="outline-edit"]');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .char-card img.char-avatar')`, { timeoutMs: 6000, label: '人物卡片显示头像' });
+    // 大纲编辑（抽屉：大纲；增删章节 + 改卷标题 + 保存 → 待重新确认 → 确认）
+    await openStudioDrawer('outline');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel [data-studio-action="outline-edit"]')`, { timeoutMs: 4000 });
+    await click('#studioDrawerPanel [data-studio-action="outline-edit"]');
     await page.waitForExpression(`document.querySelector('.modal-outline [data-ol-vol="title"]')`, { timeoutMs: 6000, label: '编辑大纲弹窗' });
     const chCount0 = await ev(`document.querySelectorAll('.modal-outline .ol-chapter').length`);
     await click('.modal-outline [data-ol-action="add-chapter"][data-vi="0"]');
@@ -857,37 +928,68 @@ try {
     await click('.modal-outline [data-ol-action="save"]');
     await waitModalGone();
     await waitFor(async () => { const o = (await api(`/api/v1/projects/${uiProjectId}/outline`)).body.data.outline; return o.volumes[0].title.endsWith('·改') && !o.confirmedAt; }, { timeoutMs: 6000, label: '大纲保存（待重新确认）' });
-    await page.waitForExpression(`document.querySelector('#studioRight [data-studio-action="confirm-outline"]')`, { timeoutMs: 5000, label: '重新确认入口' });
-    await click('#studioRight [data-studio-action="confirm-outline"]');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel [data-studio-action="confirm-outline"]')`, { timeoutMs: 5000, label: '重新确认入口（抽屉）' });
+    await click('#studioDrawerPanel [data-studio-action="confirm-outline"]');
     await waitFor(async () => Boolean((await api(`/api/v1/projects/${uiProjectId}/outline`)).body.data.outline.confirmedAt), { timeoutMs: 6000, label: '大纲重新确认' });
-    // 故事圣经编辑 + 保存 + 根据最新章节更新
-    await click('#studioRight [data-studio-action="right-tab"][data-tab="bible"]');
-    await page.waitForExpression(`document.querySelector('#studioRight [data-bible-kind="character"][data-field="short"]')`, { timeoutMs: 6000, label: '故事圣经编辑区' });
-    await fill('#studioRight [data-bible-kind="character"][data-index="0"][data-field="short"]', '手动补充：沉着寡言的邮局职员');
-    await click('#studioRight [data-studio-action="bible-add-timeline"]');
-    await page.waitForExpression(`document.querySelector('#studioRight .bible-row-3')`, { timeoutMs: 3000, label: '新增时间线行' });
-    const tIdx = (await ev(`document.querySelectorAll('#studioRight [data-bible-kind="timeline"][data-field="time"]').length`)) - 1;
-    await fill(`#studioRight [data-bible-kind="timeline"][data-index="${tIdx}"][data-field="time"]`, '三年前');
-    await fill(`#studioRight [data-bible-kind="timeline"][data-index="${tIdx}"][data-field="event"]`, '周叙白离开雾港');
-    await fill(`#studioRight [data-bible-kind="timeline"][data-index="${tIdx}"][data-field="chapter"]`, '序章');
-    await click('#studioRight [data-studio-action="save-bible"]');
+    // 故事圣经编辑（抽屉：故事圣经；字段为单列纵向）+ 保存 + 根据最新章节更新
+    await openStudioDrawer('bible');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel [data-bible-kind="character"][data-field="short"]')`, { timeoutMs: 6000, label: '故事圣经编辑区' });
+    await fill('#studioDrawerPanel [data-bible-kind="character"][data-index="0"][data-field="short"]', '手动补充：沉着寡言的邮局职员');
+    await click('#studioDrawerPanel [data-studio-action="bible-add-timeline"]');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .bible-row-3')`, { timeoutMs: 3000, label: '新增时间线行' });
+    const tIdx = (await ev(`document.querySelectorAll('#studioDrawerPanel [data-bible-kind="timeline"][data-field="time"]').length`)) - 1;
+    await fill(`#studioDrawerPanel [data-bible-kind="timeline"][data-index="${tIdx}"][data-field="time"]`, '三年前');
+    await fill(`#studioDrawerPanel [data-bible-kind="timeline"][data-index="${tIdx}"][data-field="event"]`, '周叙白离开雾港');
+    await fill(`#studioDrawerPanel [data-bible-kind="timeline"][data-index="${tIdx}"][data-field="chapter"]`, '序章');
+    await click('#studioDrawerPanel [data-studio-action="save-bible"]');
     await waitFor(async () => { const b = (await api(`/api/v1/projects/${uiProjectId}/story-bible`)).body.data.storyBible; return b.characters.some((c) => c.short === '手动补充：沉着寡言的邮局职员') && b.timeline.some((t) => t.event === '周叙白离开雾港'); }, { timeoutMs: 6000, label: '故事圣经保存' });
-    await page.waitForExpression(`!document.querySelector('#studioRight [data-studio-action="save-bible"]')?.disabled`, { timeoutMs: 5000 });
+    await page.waitForExpression(`!document.querySelector('#studioDrawerPanel [data-studio-action="save-bible"]')?.disabled`, { timeoutMs: 5000 });
     const bibleCalls0 = state.bibleUpdateCalls;
-    await click('#studioRight [data-studio-action="update-bible"]');
+    await click('#studioDrawerPanel [data-studio-action="update-bible"]');
     await waitFor(async () => state.bibleUpdateCalls > bibleCalls0, { timeoutMs: 5000, label: '故事圣经更新调用模型' });
-    await page.waitForExpression(`!document.querySelector('#studioRight [data-studio-action="update-bible"]')?.disabled && document.querySelector('#toastRoot')?.innerText.includes('故事圣经已更新')`, { timeoutMs: 10000, label: '故事圣经更新完成' });
+    await page.waitForExpression(`!document.querySelector('#studioDrawerPanel [data-studio-action="update-bible"]')?.disabled && document.querySelector('#toastRoot')?.innerText.includes('故事圣经已更新')`, { timeoutMs: 10000, label: '故事圣经更新完成' });
+    await closeStudioDrawer();
     await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 9000 }).catch(() => {});
     return { summary: '人物详情/生成形象图/上传均进入同一图片库；大纲增删章节+改卷名后重新确认；圣经人物/时间线可编辑保存并按最新章节更新' };
   });
 
-  await step('全自动连写：开始 → 暂停 → 继续 → 取消 → 再次开始完成全部章节；全书导出 EPUB/MD-ZIP/TXT/MD', async () => {
-    await click('#studioTop [data-studio-action="set-pacing"][data-value="auto"]');
+  await step('全自动连写：本次连写/写完后选项 → 开始 → 本章写完后取消/撤销 → 暂停 → 继续 → 立即取消 → 再次开始完成全部章节；全书导出 EPUB/MD-ZIP/TXT/MD', async () => {
+    await openStudioDrawer('settings');
+    await click('#studioDrawerPanel [data-studio-action="set-pacing"][data-value="auto"]');
     await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.pacing === 'auto', { timeoutMs: 6000, label: '切到全自动连写' });
+    await closeStudioDrawer();
     await page.waitForExpression(`document.querySelector('.auto-banner [data-studio-action="auto-start"]')`, { timeoutMs: 6000, label: '全自动连写开始按钮' });
-    slowAuto = true;
+    // v0.5.0：本次连写（全部剩余/写完本章/自定义 N 章，默认 5 且记住上次值）与写完后（暂停默认/取消）
+    assert(await exists('.auto-banner [data-studio-action="auto-limit"][data-value="all"].active'), '默认「本次连写」应为全部剩余');
+    assert(await exists('.auto-banner [data-studio-action="auto-after"][data-value="pause"].active'), '默认「写完后」应为暂停');
+    assert((await ev(`localStorage.getItem('deepfin.autowrite.customN')`)) === null, '自定义 N 初始未填写时不应有旧值');
+    await click('.auto-banner [data-studio-action="auto-limit"][data-value="current"]');
+    await page.waitForExpression(`document.querySelector('[data-auto-start-label]')?.innerText.includes('写完本章')`, { timeoutMs: 3000, label: '写完本章按钮文案' });
+    await click('.auto-banner [data-studio-action="auto-limit"][data-value="custom"]');
+    await page.waitForExpression(`document.querySelector('#autoCustomN')?.value === '5' && document.querySelector('[data-auto-start-label]')?.innerText.includes('自定义 5 章')`, { timeoutMs: 3000, label: '自定义 N 默认 5' });
+    await fill('#autoCustomN', '2');
+    await page.waitForExpression(`document.querySelector('[data-auto-start-label]')?.innerText.includes('自定义 2 章')`, { timeoutMs: 3000, label: '自定义 2 章文案' });
+    await click('.auto-banner [data-studio-action="auto-limit"][data-value="current"]');
+    await click('.auto-banner [data-studio-action="auto-limit"][data-value="custom"]');
+    await page.waitForExpression(`document.querySelector('#autoCustomN')?.value === '2' && document.querySelector('[data-auto-start-label]')?.innerText.includes('自定义 2 章')`, { timeoutMs: 3000, label: '记住上次填的自定义 N' });
+    assert((await ev(`localStorage.getItem('deepfin.autowrite.customN')`)) === '2', '自定义 N 应记住上次填的值（localStorage）');
+    await click('.auto-banner [data-studio-action="auto-after"][data-value="cancel"]');
+    await page.waitForExpression(`document.querySelector('.auto-banner [data-studio-action="auto-after"][data-value="cancel"].active')`, { timeoutMs: 3000, label: '写完后取消选中' });
+    await click('.auto-banner [data-studio-action="auto-after"][data-value="pause"]');
+    await click('.auto-banner [data-studio-action="auto-limit"][data-value="all"]');
+    await page.waitForExpression(`document.querySelector('.auto-banner [data-studio-action="auto-limit"][data-value="all"].active') && document.querySelector('.auto-banner [data-studio-action="auto-after"][data-value="pause"].active')`, { timeoutMs: 3000, label: '选项恢复默认 all/pause' });
+    slowAuto = true; timing.autoDelayMs = 1800;
     await click('.auto-banner [data-studio-action="auto-start"]');
     await page.waitForExpression(`document.querySelector('.auto-banner.is-active [data-studio-action="auto-pause"]')`, { timeoutMs: 8000, label: '全自动连写进行中' });
+    // v0.5.0：运行中一次性指令「本章写完后取消」→ 待生效（不打断当前生成）→ 撤销
+    await click('.auto-banner [data-studio-action="auto-stop-after"][data-action="cancel"]');
+    await page.waitForExpression(`document.querySelector('.auto-queue-row')?.innerText.includes('待生效：本章写完后取消')`, { timeoutMs: 4000, label: '写完本章后取消待生效' });
+    let awNow = (await api(`/api/v1/projects/${uiProjectId}/auto-write`)).body.data;
+    assert(awNow.active === true && awNow.afterChapterAction === 'cancel', '后端应记录一次性指令 cancel 且任务仍在运行');
+    await click('.auto-banner [data-studio-action="auto-stop-after"][data-action=""]');
+    await page.waitForExpression(`!document.querySelector('.auto-queue-row')?.innerText.includes('待生效')`, { timeoutMs: 4000, label: '一次性指令已撤销' });
+    awNow = (await api(`/api/v1/projects/${uiProjectId}/auto-write`)).body.data;
+    assert(awNow.active === true && awNow.afterChapterAction === null, '撤销后 afterChapterAction 应为 null 且任务继续');
     await click('[data-studio-action="auto-pause"]');
     await page.waitForExpression(`document.querySelector('[data-studio-action="auto-resume"]')`, { timeoutMs: 6000, label: '全自动连写已暂停' });
     await click('[data-studio-action="auto-resume"]');
@@ -965,7 +1067,10 @@ try {
     if (!(await exists('.chapter-toggle'))) { await click('[data-book-tab="report"]'); await sleep(150); }
     await page.waitForExpression(`document.querySelector('.chapter-toggle')`, { timeoutMs: 8000, label: '原书章节列表' });
     const headText = await textOf('.book-head');
-    assert(headText.includes('图说雾港') && headText.includes('2 张原书插图'), '书信息头应显示原书插图数量');
+    assert(headText.includes('图说雾港'), '紧凑书页头部应显示书名');
+    await openBookInfo();
+    assert((await textOf('#bookInfoDrawer')).includes('2 张原书插图'), '书籍信息抽屉应显示原书插图数量');
+    await closeBookInfo();
     await click('.chapter-toggle');
     await page.waitForExpression(`document.querySelector('.chapter-text .ce-figure img') && document.querySelectorAll('.chapter-text .ce-figure img').length === 2`, { timeoutMs: 8000, label: '章节预览显示原书插图' });
     await page.waitForExpression(`Array.from(document.querySelectorAll('.chapter-text .ce-figure img')).every(i => i.complete && i.naturalWidth > 0)`, { timeoutMs: 8000, label: '原书插图实际加载' });
@@ -980,7 +1085,13 @@ try {
     const navItems = await ev(`Array.from(document.querySelectorAll('.sidebar .nav .nav-item')).map(a => a.innerText.trim())`);
     assert(navItems.length === 6 && navItems.includes('画图工坊'), `侧栏应新增第 6 个主导航「画图工坊」：${navItems.join('/')}`);
     await click('.sidebar .nav .nav-item[href="#/art"]');
-    await page.waitForExpression(`location.hash === '#/art' && document.querySelector('.art-page .art-setup')`, { timeoutMs: 15000, label: '画图工坊加载' });
+    // v0.5.0：中间 = 生成结果 + 图片库；生成设置收进右侧浮层抽屉（默认收起）
+    await page.waitForExpression(`location.hash === '#/art' && document.querySelector('.art-page .art-summary-bar')`, { timeoutMs: 15000, label: '画图工坊加载' });
+    assert(!(await exists('#artDrawerPanel')), '画图工坊生成设置抽屉默认应收起');
+    const summaryText = await textOf('.art-summary-bar');
+    assert(summaryText.includes('当前配置') && summaryText.includes('生成设置') && summaryText.includes('每次 1 张'), `配置摘要条缺失：${summaryText}`);
+    assert((await textOf('#artResultPanel')).includes('开始画图'), '中间结果区应有「开始画图」主按钮');
+    await openArtDrawer();
     const artText = await textOf('.art-page');
     assert(artText.includes('画图工坊') && artText.includes('人物画图') && artText.includes('自由创作') && artText.includes('画面情节描述') && artText.includes('你的画风提示词优先级最高'), '画图工坊页面内容不完整');
     assert((await ev(`document.querySelectorAll('.style-chip').length`)) === 15, '应渲染 15 个画风预设 chips');
@@ -1001,8 +1112,33 @@ try {
     assert((await textOf('.art-page')).includes('已选人物：'), '应显示已选人物提示');
     // 参考章节 + 补充想法 → 生成画面情节描述
     const chs = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
-    const refCh = chs.find((c) => c.hasContent);
-    await fill('#artChapter', refCh.id);
+    // v0.5.0：参考章节多选（上限 5，可搜索、按卷分组、可移除 chips）
+    const refIds = chs.slice(0, 5).map((c) => c.id);
+    assert(refIds.length === 5, '测试需要 5 章用于参考章节多选');
+    await click('[data-art-action="toggle-chapter-picker"]');
+    await page.waitForExpression(`document.querySelectorAll('#artRefList input[data-art-ref-chapter]').length === ${chs.length}`, { timeoutMs: 4000, label: '参考章节多选列表' });
+    assert(await exists('#artChapterSearch'), '参考章节列表应带搜索框');
+    await fill('#artChapterSearch', '1');
+    await page.waitForExpression(`document.querySelectorAll('#artRefList input[data-art-ref-chapter]').length >= 1 && document.querySelectorAll('#artRefList input[data-art-ref-chapter]').length < ${chs.length}`, { timeoutMs: 3000, label: '参考章节搜索过滤' });
+    await fill('#artChapterSearch', '');
+    await page.waitForExpression(`document.querySelectorAll('#artRefList input[data-art-ref-chapter]').length === ${chs.length}`, { timeoutMs: 3000 });
+    for (const id of refIds) {
+      await ev(`(() => { const cb = document.querySelector('#artRefList input[data-art-ref-chapter][value="${id}"]'); if (!cb) throw new Error('missing ref chapter checkbox'); cb.click(); return true; })()`);
+      await sleep(70);
+    }
+    await page.waitForExpression(`document.querySelectorAll('.ref-chip').length === 5 && document.querySelector('.art-ref-toggle .tag')?.innerText.includes('已选 5/5')`, { timeoutMs: 4000, label: '已选 5 章参考章节' });
+    const chipTexts = await ev(`Array.from(document.querySelectorAll('.ref-chip')).map((c) => c.innerText)`);
+    assert(chipTexts.length === 5 && chipTexts.every((t) => /第 \d+ 章/.test(t)), `已选章节 chips 异常：${chipTexts.join(' | ')}`);
+    const blocked = await ev(`(() => { const all = [...document.querySelectorAll('#artRefList input[data-art-ref-chapter]')]; const unchecked = all.filter((c) => !c.checked); return { total: all.length, unchecked: unchecked.length, allDisabled: unchecked.length > 0 && unchecked.every((c) => c.disabled) }; })()`);
+    assert(blocked.unchecked === chs.length - 5 && (blocked.unchecked === 0 || blocked.allDisabled), `选满 5 章后其余章节应禁用：${JSON.stringify(blocked)}`);
+    // 可移除 chips；移除后恢复可选，再选回（保持 5 章、按章号顺序）
+    await click('.ref-chip .ref-chip-x');
+    await page.waitForExpression(`document.querySelectorAll('.ref-chip').length === 4`, { timeoutMs: 3000, label: '移除已选参考章节' });
+    assert(await ev(`Array.from(document.querySelectorAll('#artRefList input[data-art-ref-chapter]')).some((c) => !c.checked && !c.disabled)`), '移除后应有可再勾选的章节');
+    await ev(`(() => { const cb = document.querySelector('#artRefList input[data-art-ref-chapter][value="${refIds[0]}"]'); if (!cb) throw new Error('missing ref retry'); cb.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelectorAll('.ref-chip').length === 5`, { timeoutMs: 3000, label: '重新选回第 1 章（按章号顺序）' });
+    await click('[data-art-action="toggle-chapter-picker"]');
+    await sleep(120);
     const hint = '站在雾港码头回望，手里捏着一封泛黄退信';
     await fill('#artHint', hint);
     await click('[data-art-action="gen-scene"]');
@@ -1010,6 +1146,7 @@ try {
     assert(state.sceneCalls === sceneBase + 1, '生成画面情节描述应调用 1 次文本模型（mock）');
     const scenePrompt = state.lastScenePrompts[state.lastScenePrompts.length - 1].user;
     assert(scenePrompt.includes(firstChar.name) && scenePrompt.includes(hint) && scenePrompt.includes('参考章节') && (scenePrompt.includes('分章大纲') || scenePrompt.includes('核心卖点')), '场景描述提示词应包含人物/补充想法/参考章节/大纲');
+    assert(scenePrompt.includes('【第 1 章') && scenePrompt.includes('【第 2 章'), '多选参考章节应按章号顺序把多个章节摘录拼进提示词');
     assert(scenePrompt.includes('旧灰大衣') || scenePrompt.includes('橡皮筋') || scenePrompt.includes('蓝布围裙'), '场景描述提示词应带人物外貌设定');
     const generatedScene = await ev(`document.querySelector('#artScene').value`);
     // 用户修改描述 + 点二次元预设 + 追加自定义画风词
@@ -1022,7 +1159,9 @@ try {
     await click('[data-art-action="generate"]');
     await page.waitForExpression(`document.querySelector('.art-result-img img') && !document.querySelector('[data-art-action="generate"] .spinner')`, { timeoutMs: 15000, label: '画图完成并显示结果' });
     await page.waitForExpression(`document.querySelector('.art-result-img img').complete && document.querySelector('.art-result-img img').naturalWidth > 0`, { timeoutMs: 6000 });
-    assert(state.imageCalls === imgBase + 1, '开始画图应调用 1 次画图模型（mock）');
+    assert(state.imageCalls === imgBase + 1, '开始画图应只调用 1 次画图模型（mock）');
+    const artImgReq = mock.requests.filter((r) => r.path === '/v1/images/generations').at(-1);
+    assert(artImgReq.body.batch_size === 1, '每次画图上游 batch_size 必须为 1（只生成一张）');
     assert(state.imageSizes[state.imageSizes.length - 1] === '1024x1536', '默认竖图应请求 1024x1536');
     const imgs = (await api(`/api/v1/projects/${uiProjectId}/images`)).body.data.items;
     const latest = imgs[0];
@@ -1035,7 +1174,8 @@ try {
     assert((await ev(`document.querySelectorAll('.art-card').length`)) >= 1, '图库应出现新图卡片');
     const resultText = await textOf('.art-result');
     assert(resultText.includes('人物图') && resultText.includes('日系二次元') && resultText.includes('插入到章节') && resultText.includes('重画'), '结果卡操作不完整');
-    return { summary: `场景描述 ${state.sceneCalls - sceneBase} 次 + 画图 ${state.imageCalls - imgBase} 次（1024x1536）；记录预设/自定义画风/用户修改描述/宽高 ${latest.width}×${latest.height}；结果与图库显示正常` };
+    await closeArtDrawer();
+    return { summary: `生成设置抽屉 + 配置摘要；参考章节多选 5 章（上限/禁用/移除/搜索/章号顺序）；场景描述 ${state.sceneCalls - sceneBase} 次 + 画图 ${state.imageCalls - imgBase} 次（batch_size=1，1024x1536）；记录预设/自定义画风/用户修改描述/宽高 ${latest.width}×${latest.height}；结果与图库显示正常` };
   });
 
   await step('画图工坊：改图注与情节描述 → 重画 → 复制/下载 → 详情弹窗改图注 → 删除重复图', async () => {
@@ -1093,6 +1233,7 @@ try {
 
   await step('画图工坊：自由创作（AI 写具体→方图）→ 作品默认画风设置/清除/再设置 → 图库筛选 → 上传本地图', async () => {
     const sceneBase = state.sceneCalls; const imgBase = state.imageCalls;
+    await openArtDrawer(); // 人物/自由创作/画风/画幅/临时模型都在「生成设置」抽屉里
     await click('[data-art-action="set-mode"][data-value="freeform"]');
     await page.waitForExpression(`document.querySelector('[data-art-action="gen-scene"]')?.innerText.includes('写得更具体')`, { timeoutMs: 3000, label: '自由创作模式' });
     assert((await ev(`document.querySelectorAll('.art-char').length`)) === 0, '自由创作不显示人物列表');
@@ -1164,6 +1305,7 @@ try {
     const upBadges = await ev(`Array.from(document.querySelectorAll('.art-card .art-card-badge:not(.right)')).map(b => b.innerText.trim())`);
     assert(upBadges.every((b) => b === '本地上传'), '上传筛选卡片应全部标为「本地上传」');
     await click('[data-art-action="filter-gallery"][data-value="all"]');
+    await closeArtDrawer();
     return { summary: `自由创作：AI 写具体 ${state.sceneCalls - sceneBase} 次 + 方图 1024x1024 生成；默认画风保存/清除/再保存（国风二次元）；图库筛选计数 ${JSON.stringify(expectCounts)}；本地上传 256×256 入库` };
   });
 
@@ -1197,12 +1339,11 @@ try {
 
     // 人物图鉴快捷生成：走画面情节描述 + 画风 → 作为该人物形象图并进同一图库
     await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
-    await page.waitForExpression(`document.querySelector('#studioRight [data-studio-action="right-tab"][data-tab="characters"]')`, { timeoutMs: 8000 });
-    await click('#studioRight [data-studio-action="right-tab"][data-tab="characters"]');
-    await page.waitForExpression(`document.querySelector('#studioRight .char-card')`, { timeoutMs: 6000 });
+    await openStudioDrawer('characters');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .char-card')`, { timeoutMs: 6000 });
     const chars = (await api(`/api/v1/projects/${uiProjectId}/characters`)).body.data.characters;
     const char = chars[0];
-    await click(`#studioRight .char-card[data-id="${char.id}"]`);
+    await click(`#studioDrawerPanel .char-card[data-id="${char.id}"]`);
     await page.waitForExpression(`document.querySelector('.modal-character .char-detail-grid') && document.querySelector('#charScene') && document.querySelector('#charStylePreset')`, { timeoutMs: 8000, label: '人物详情（新流程）' });
     const modalTxt = await textOf('.modal-character');
     assert(modalTxt.includes('画面情节描述') && modalTxt.includes('画风预设') && modalTxt.includes('画风提示词') && modalTxt.includes('生成画面情节描述'), '人物详情应包含画面情节描述与画风');
@@ -1239,7 +1380,8 @@ try {
     assert(await ev(`document.querySelector('.modal-character img.char-portrait') !== null`), '弹窗应显示新形象图');
     await click('.modal-character [data-char-action="close"]');
     await waitModalGone();
-    await page.waitForExpression(`document.querySelector('#studioRight .char-card[data-id="${char.id}"] img.char-avatar') !== null`, { timeoutMs: 6000, label: '人物卡显示最新形象图' });
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel .char-card[data-id="${char.id}"] img.char-avatar') !== null`, { timeoutMs: 6000, label: '人物卡显示最新形象图' });
+    await closeStudioDrawer();
     return { summary: `插入图 ${resultImg.id} 到第 ${(Number(target.index) || 0) + 1} 章文末并生成版本（${beforeVers}→${afterVers.length}）；人物「${char.name}」图鉴快捷生成：画面描述可改+国风二次元画风→形象图（source=character）并纳入同一图库（共 ${lib.length} 张）` };
   });
 
@@ -1334,9 +1476,10 @@ try {
     await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已删除《待删书A》')`, { timeoutMs: 5000, label: '删除书籍成功 toast' });
     assert((await api(`/api/v1/books/${delBookA}`)).status === 404, '确认删除后书籍应 404');
     const booksAfter = (await api('/api/v1/books')).body.data;
+    // 等待界面刷新完成后再断言统计/筛选计数（避免删除后异步刷新竞态）
+    await waitFor(async () => (await textOf('.library-page .lib-toolbar')).replace(/\s+/g, '').includes(`全部${booksAfter.total}`), { timeoutMs: 6000, label: '书库筛选“全部”计数同步' });
     const libStats = await textOf('.library-page .stat-row');
     assert(libStats.includes(`${booksAfter.total} 本`), `删除后统计条未同步：期望 ${booksAfter.total} 本，实际 ${libStats.slice(0, 60)}`);
-    assert((await textOf('.library-page .lib-toolbar')).replace(/\s+/g, '').includes(`全部${booksAfter.total}`), `删除后筛选“全部”计数未同步：期望 ${booksAfter.total}`);
     // 侧栏小删除图标：确认后删除待删书B，列表与侧栏同步
     await click(`#sidebar [data-side-action="delete-book"][data-id="${delBookB}"]`);
     await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="book"]') && document.querySelector('.overlay .modal')?.innerText.includes('待删书B')`, { timeoutMs: 4000, label: '侧栏书籍删除确认' });
@@ -1377,7 +1520,7 @@ try {
     await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已删除作品《待删作品卡》')`, { timeoutMs: 5000, label: '删除作品成功 toast' });
     assert((await api(`/api/v1/projects/${delWorkCard}`)).status === 404, '确认删除后作品应 404');
     const worksAfter = (await api('/api/v1/projects')).body.data;
-    assert((await textOf('.works-page .lib-toolbar')).replace(/\s+/g, '').includes(`全部${worksAfter.total}`), `删除后作品筛选“全部”计数未同步：期望 ${worksAfter.total}`);
+    await waitFor(async () => (await textOf('.works-page .lib-toolbar')).replace(/\s+/g, '').includes(`全部${worksAfter.total}`), { timeoutMs: 6000, label: '作品筛选“全部”计数同步' });
     // 侧栏作品目录小删除
     await click(`#sidebar [data-side-action="delete-project"][data-id="${delWorkSide}"]`);
     await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="project"]') && document.querySelector('.overlay .modal')?.innerText.includes('待删作品侧栏')`, { timeoutMs: 4000, label: '侧栏作品删除确认' });
@@ -1491,7 +1634,8 @@ try {
     await page.waitForExpression(`document.querySelector('.studio-page .chat-view, .studio-page .chapter-view')`, { timeoutMs: 10000, label: '创作台就绪' });
     if (await exists('.chapter-view')) { await click('[data-studio-action="back-to-chat"]'); await sleep(200); }
     const firstCh = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items[0];
-    await click(`#studioLeft [data-studio-action="open-chapter"][data-id="${firstCh.id}"]`);
+    await openStudioDrawer('chapters');
+    await click(`#studioDrawerPanel [data-studio-action="open-chapter"][data-id="${firstCh.id}"]`);
     await page.waitForExpression(`document.querySelector('.chapter-view .chapter-read') && document.querySelector('.chapter-insights .cliche-box')`, { timeoutMs: 8000, label: '章节视图 S4 套路词框' });
     await page.waitForExpression(`document.querySelector('.chapter-insights .stylefit-panel')`, { timeoutMs: 5000, label: '章节视图 S5 贴合度面板' });
     const cl = await textOf('.chapter-insights .cliche-box');
@@ -1776,9 +1920,10 @@ try {
     assert(extra.analysis.supplement.includes('我的评分：★★★★☆（4/5）') && extra.analysis.supplement.includes('我的说明：'), '评分/说明未写入补充说明系统块');
     extraBookId = extra.id;
 
-    // 主书头部评分 + 我的说明
+    // 主书评分 + 我的说明（v0.5.0：评分/我的说明在「书籍信息」抽屉里）
     await go(`/book/${bookId}`, '.portrait-card');
-    await click('.bh-rating [data-book-action="rate-book"][data-star="4"]');
+    await openBookInfo();
+    await click('#bookInfoDrawer .bh-rating [data-book-action="rate-book"][data-star="4"]');
     await page.waitForExpression(`document.querySelector('.bh-rating')?.dataset.bookRating === '4'`, { timeoutMs: 8000, label: '头部评分更新' });
     let bMeta = (await api(`/api/v1/books/${bookId}`)).body.data.book;
     assert(bMeta.userRating === 4, '头部点星未保存评分');
@@ -1787,9 +1932,10 @@ try {
     await fill('#userNoteInput', '主书说明：喜欢克制留白，结构略散。');
     await click('[data-note-save]');
     await waitModalGone();
-    await page.waitForExpression(`document.querySelector('.bh-note')?.innerText.includes('主书说明')`, { timeoutMs: 8000, label: '我的说明显示' });
+    await page.waitForExpression(`document.querySelector('#bookInfoDrawer .bh-note')?.innerText.includes('主书说明')`, { timeoutMs: 8000, label: '我的说明显示' });
     bMeta = (await api(`/api/v1/books/${bookId}`)).body.data.book;
     assert(String(bMeta.userNote).includes('主书说明') && bMeta.analysis.supplement.includes('我的说明：主书说明'), '我的说明未写入补充说明');
+    await closeBookInfo();
 
     // 报告原地编辑第一条文风条目（亮/暗截图）
     const beforeProfile = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
@@ -2112,12 +2258,16 @@ try {
         }
         // 本次分析选项（临时模型/思考档）截图（在单书页）
         if (name === 'report') {
-          await click('.book-head [data-book-action="toggle-analysis-options"]');
+          // v0.5.0：书籍信息/分析选项都在右侧抽屉；抽屉打开时截图并检查
+          await openBookInfo();
+          await click('#bookInfoDrawer [data-book-action="toggle-analysis-options"]');
           await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]')`, { timeoutMs: 4000, label: '本次分析选项截图就绪' });
           await sleep(180);
           await shot(`${theme}-book-analysis-override.png`, { keepScroll: true });
-          await click('.book-head [data-book-action="toggle-analysis-options"]');
+          await shot(`${theme}-book-info.png`, { keepScroll: true });
+          await click('#bookInfoDrawer [data-book-action="toggle-analysis-options"]');
           await sleep(120);
+          await closeBookInfo();
           // 新增：文笔指纹 / 文风打分 / 视角口吻卡片截图（滚动到 S1 卡片）
           await ev(`(() => { const el = document.querySelector('.fp-card'); if (el) el.scrollIntoView({ block: 'start' }); return true; })()`);
           await sleep(220);
@@ -2161,10 +2311,20 @@ try {
       await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
       await page.waitForExpression(`document.querySelector('.studio-page .chat-view, .studio-page .chapter-view')`, { timeoutMs: 10000, label: '创作台截图就绪' });
       if (await exists('.chapter-view')) { await click('[data-studio-action="back-to-chat"]'); await sleep(220); }
-      await click('#studioRight [data-studio-action="right-tab"][data-tab="characters"]');
-      await page.waitForExpression(`document.querySelector('#studioRight .char-card')`, { timeoutMs: 6000, label: '人物卡截图就绪' });
+      // v0.5.0：入口化抽屉截图（人物 / 作品设置 / 大纲），再关闭抽屉截中间对话
+      await openStudioDrawer('characters');
+      await page.waitForExpression(`document.querySelector('#studioDrawerPanel .char-card')`, { timeoutMs: 6000, label: '人物卡截图就绪' });
       await sleep(260);
       await shot(`${theme}-studio-chat.png`);
+      await openStudioDrawer('settings');
+      await page.waitForExpression(`document.querySelector('#studioDrawerPanel [data-studio-action="set-pacing"]')`, { timeoutMs: 4000, label: '作品设置抽屉截图就绪' });
+      await sleep(200);
+      await shot(`${theme}-studio-settings-drawer.png`, { keepScroll: true });
+      await openStudioDrawer('outline');
+      await page.waitForExpression(`document.querySelector('#studioDrawerPanel .outline-ch-row')`, { timeoutMs: 4000, label: '大纲抽屉截图就绪' });
+      await sleep(200);
+      await shot(`${theme}-studio-outline-drawer.png`, { keepScroll: true });
+      await closeStudioDrawer();
       // 本次模型/思考强度（仅本次有效）展开截图
       await click('[data-studio-action="toggle-chat-override"]');
       await page.waitForExpression(`document.querySelector('#chatOverrideModel') && document.querySelector('#chatOverrideThink')`, { timeoutMs: 4000, label: '本次模型选择器截图就绪' });
@@ -2173,7 +2333,8 @@ try {
       await click('[data-studio-action="toggle-chat-override"]');
       await sleep(120);
       const firstCh = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items[0];
-      await click(`#studioLeft [data-studio-action="open-chapter"][data-id="${firstCh.id}"]`);
+      await openStudioDrawer('chapters');
+      await click(`#studioDrawerPanel [data-studio-action="open-chapter"][data-id="${firstCh.id}"]`);
       await page.waitForExpression(`document.querySelector('.chapter-view .chapter-read') && document.querySelectorAll('.chapter-read .ce-figure img').length >= 2`, { timeoutMs: 8000, label: '章节阅读截图就绪' });
       await page.waitForExpression(`Array.from(document.querySelectorAll('.chapter-read .ce-figure img')).every(i => i.complete && i.naturalWidth > 0)`, { timeoutMs: 6000 });
       await ev(`(() => { const sc = document.getElementById('studioCenter'); const el = sc?.querySelector('.chapter-read .ce-figure'); if (!sc || !el) return false; const sr = sc.getBoundingClientRect(); const er = el.getBoundingClientRect(); sc.scrollTop += (er.top - sr.top) - Math.max(16, (sc.clientHeight - er.height) / 2); return true; })()`);
@@ -2188,16 +2349,17 @@ try {
       await click('[data-studio-action="cancel-edit"]');
       await sleep(180);
       if (await exists('.overlay [data-confirm="no"]')) { await click('[data-confirm="no"]'); await sleep(120); }
-      // 人物详情（优先选有形象图的人物）
-      await click('#studioRight [data-studio-action="right-tab"][data-tab="characters"]');
-      await page.waitForExpression(`document.querySelector('#studioRight .char-card')`, { timeoutMs: 5000 });
-      await ev(`(()=>{ const cards=[...document.querySelectorAll('#studioRight .char-card')]; const withImg=cards.find(c=>c.querySelector('img.char-avatar')); (withImg||cards[0])?.click(); return true; })()`);
+      // 人物详情（优先选有形象图的人物）——从人物抽屉打开
+      await openStudioDrawer('characters');
+      await page.waitForExpression(`document.querySelector('#studioDrawerPanel .char-card')`, { timeoutMs: 5000 });
+      await ev(`(()=>{ const cards=[...document.querySelectorAll('#studioDrawerPanel .char-card')]; const withImg=cards.find(c=>c.querySelector('img.char-avatar')); (withImg||cards[0])?.click(); return true; })()`);
       await page.waitForExpression(`document.querySelector('.modal-character .char-detail-grid') && document.querySelector('.modal-character .char-portrait')`, { timeoutMs: 8000, label: '人物详情截图就绪' });
       await page.waitForExpression(`Array.from(document.querySelectorAll('.modal-character img')).every(i => i.complete)`, { timeoutMs: 5000 }).catch(() => {});
       await sleep(320);
       await shot(`${theme}-studio-character.png`);
       await click('.modal-character [data-char-action="close"]');
       await waitModalGone();
+      await closeStudioDrawer();
       if (await exists('.chapter-view')) { await click('[data-studio-action="back-to-chat"]'); await sleep(200); }
       await click('[data-studio-action="toggle-export"]');
       await page.waitForExpression(`document.querySelector('.export-menu [data-export="epub"]')`, { timeoutMs: 4000, label: '导出菜单截图就绪' });
@@ -2206,12 +2368,20 @@ try {
       await click('[data-studio-action="toggle-export"]');
       await sleep(120);
 
-      // 画图工坊截图：主页、图库、图片详情、插入弹窗
-      await go('/art', '.art-page .art-setup');
-      await page.waitForExpression(`document.querySelectorAll('.art-char').length >= 2 && document.querySelectorAll('.art-card').length >= 2 && document.querySelectorAll('.style-chip').length === 15`, { timeoutMs: 9000, label: '画图工坊截图就绪' });
+      // 画图工坊截图：主页（中间结果+图库）、生成设置抽屉（含参考章节多选）、图库、图片详情、插入弹窗
+      await go('/art', '.art-page .art-summary-bar');
+      await page.waitForExpression(`document.querySelectorAll('.art-card').length >= 2`, { timeoutMs: 9000, label: '画图工坊截图就绪' });
       await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 9000 }).catch(() => {});
       await sleep(260);
       await shot(`${theme}-art-main.png`);
+      await openArtDrawer();
+      await page.waitForExpression(`document.querySelectorAll('.art-char').length >= 2 && document.querySelectorAll('.style-chip').length === 15`, { timeoutMs: 6000, label: '生成设置抽屉就绪' });
+      await click('[data-art-action="toggle-chapter-picker"]');
+      await page.waitForExpression(`document.querySelector('#artRefList input[data-art-ref-chapter]')`, { timeoutMs: 4000, label: '参考章节多选列表截图就绪' });
+      await ev(`(() => { const cb = document.querySelector('#artRefList input[data-art-ref-chapter]'); if (cb) cb.click(); return true; })()`);
+      await sleep(240);
+      await shot(`${theme}-art-drawer.png`, { keepScroll: true });
+      await closeArtDrawer();
       await ev(`(() => { const el = document.getElementById('artGallery'); const m = document.getElementById('main'); if (el && m) m.scrollTop = el.offsetTop - 12; return true; })()`);
       await page.waitForExpression(`document.querySelector('.art-card img') && Array.from(document.querySelectorAll('.art-card img')).every(i => i.complete && i.naturalWidth > 0)`, { timeoutMs: 6000 }).catch(() => {});
       await sleep(260);
@@ -2233,18 +2403,12 @@ try {
     return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+单书本次分析选项/关键词找情节+创作台 6 视角+画图工坊 4 视角`).join(' / ')}）` };
   });
 
-  // ============================================================ v0.4.2：1100×720 比例/自适应（亮/暗关键页 + 1440 回归）
-  await step('v0.4.2 1100×720 自适应：单书页头部重排/封面 3:4/标题不竖排/操作区下移/按钮可见/字号不缩小；书库、我的口味、设置、导入问卷、创作台、画图工坊、作品页无横向溢出；1440 三栏回归', async () => {
-    await setTheme('light');
-    await page.setViewport(1440, 900);
-    await go(`/book/${bookId}`, '.book-head');
-    await sleep(200);
-    const fontSel = { body: 'body', bhTitle: '.bh-title', headBtn: '.bh-actions .btn.lg', bookTab: '.book-tab', navItem: '.nav-item', bhMeta: '.bh-meta' };
+  // ============================================================ v0.5.0：1263×812 / 1100×720（亮/暗）+ 新入口/抽屉/多选 + 1440 回归
+  await step('v0.5.0 布局与入口：1263×812 与 1100×720（亮/暗）无横向溢出/重叠/裁切；书籍信息/创作台/画图抽屉与参考章节多选可开合；字号不缩小（最小 12px）；1440 回归', async () => {
+    const FLOORS = { body: 14, bhTitle: 22, headBtn: 14, bookTab: 13.5, navItem: 14, infoBtn: 13.5, drawerMeta: 12.5, qOption: 13 };
+    const fontSel = { body: 'body', bhTitle: '.bh-title', headBtn: '.book-head .btn.primary.lg', bookTab: '.book-tab', navItem: '.nav-item', infoBtn: '.book-info-toggle' };
     const readFonts = async () => ev(`(() => { const sel = ${js(fontSel)}; const out = {}; for (const k of Object.keys(sel)) { const el = document.querySelector(sel[k]); out[k] = el ? parseFloat(getComputedStyle(el).fontSize) : 0; } return out; })()`);
-    const baseline = await readFonts();
-    const wide = await ev(`(() => { const r = (s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; return { main: r('.bh-main'), actions: r('.bh-actions'), title: r('.bh-title'), vw: innerWidth }; })()`);
-    assert(wide && wide.main && wide.actions && wide.actions.left > wide.main.right - 4, `1440 宽屏单书页应保持三栏（操作区在信息右侧）：${JSON.stringify(wide)}`);
-    assert(wide.title.width > 300, `1440 标题宽度异常：${wide.title.width}`);
+    const rectOf = (sel) => ev(`(() => { const el = document.querySelector(${js(sel)}); if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; })()`);
     const probe = async (label) => {
       const o = await ev(`(() => { const de = document.documentElement; const main = document.getElementById('main'); const view = document.getElementById('view'); const vw = window.innerWidth; const over = []; for (const el of document.querySelectorAll('body *')) { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.position === 'fixed') continue; const r = el.getBoundingClientRect(); if (r.width < 2) continue; if (r.right > vw + 1.5 || r.left < -1.5) { const cls = typeof el.className === 'string' ? el.className.slice(0, 40) : el.tagName; over.push(cls + '[' + Math.round(r.left) + ',' + Math.round(r.right) + ']'); if (over.length >= 6) break; } } return { doc: de.scrollWidth - de.clientWidth, main: main ? main.scrollWidth - main.clientWidth : 0, view: view ? view.scrollWidth - view.clientWidth : 0, over, vw }; })()`);
       assert(o.doc <= 1, `${label}：文档出现横向溢出 ${o.doc}px`);
@@ -2252,10 +2416,49 @@ try {
       assert(o.over.length === 0, `${label}：以下元素超出视口：${o.over.join('；')}`);
       return o;
     };
+    const drawerProbe = async (label, sel) => {
+      const o = await ev(`(() => { const el = document.querySelector(${js(sel)}); if (!el) return null; const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, vw: innerWidth, vh: innerHeight, sw: el.scrollWidth, cw: el.clientWidth, overflowX: cs.overflowX }; })()`);
+      assert(o, `${label}：抽屉 ${sel} 未找到`);
+      assert(o.left >= -0.5 && o.right <= o.vw + 0.5, `${label}：抽屉超出视口 ${JSON.stringify(o)}`);
+      assert(o.width <= 381 && o.width <= o.vw - 48 + 0.5, `${label}：抽屉宽度应约 380px 且不超过 calc(100vw - 48px)，实际 ${o.width}`);
+      assert(o.height > 200, `${label}：抽屉高度异常 ${o.height}`);
+      assert(o.sw <= o.cw + 2, `${label}：抽屉内容横向溢出 ${o.sw - o.cw}px`);
+      return o;
+    };
+    const minFont = async (label) => {
+      const o = await ev(`(() => { const out = []; for (const root of ['.studio-page', '.art-page', '.report-page', '.app-drawer']) { for (const r of document.querySelectorAll(root)) { for (const el of r.querySelectorAll('*')) { if (getComputedStyle(el).position !== 'fixed' && !el.offsetParent) continue; if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue; const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') continue; const fs = parseFloat(cs.fontSize); if (fs > 0 && fs < 12 - 0.01) { out.push({ tag: el.tagName, cls: String(el.className || '').slice(0, 40), fs, text: (el.textContent || '').trim().slice(0, 18) }); if (out.length >= 8) break; } } if (out.length >= 8) break; } if (out.length >= 8) break; } return out; })()`);
+      assert(o.length === 0, `${label}：存在小于 12px 的文字：${o.map((x) => `${x.cls || x.tag} ${x.fs}px「${x.text}」`).join('；')}`);
+    };
+    const headerMetrics = () => ev(`(() => { const q = (s) => document.querySelector(s); const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; const title = q('.bh-title'); const cs = getComputedStyle(title); const head = q('.book-head'); const actions = q('.bh-compact-actions'); const main = q('.bh-compact-main'); const btns = [...document.querySelectorAll('.book-head .btn, .book-tabs .book-tab')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => ({ text: (b.innerText || '').trim().slice(0, 14), ...r(b) })); return { vw: innerWidth, vh: innerHeight, head: r(head), main: r(main), actions: r(actions), title: r(title), titleLines: Math.round(r(title).height / parseFloat(cs.lineHeight || '28')), btns, font: { body: parseFloat(getComputedStyle(document.body).fontSize), bhTitle: parseFloat(cs.fontSize), headBtn: parseFloat(getComputedStyle(q('.book-head .btn.primary.lg')).fontSize), bookTab: parseFloat(getComputedStyle(q('.book-tab')).fontSize), navItem: parseFloat(getComputedStyle(q('.nav-item')).fontSize), infoBtn: parseFloat(getComputedStyle(q('.book-info-toggle')).fontSize) } }; })()`);
+    const checkHeader = (h, label, maxLines = 2) => {
+      assert(h.head && h.title && h.actions, `${label}：紧凑书页头部元素缺失`);
+      assert(h.head.left >= -1 && h.head.right <= h.vw + 1, `${label}：书页头部超出视口 ${JSON.stringify(h.head)}`);
+      assert(h.title.width > 200 && h.titleLines <= maxLines, `${label}：标题宽度 ${h.title.width}px / ${h.titleLines} 行（应 >200px 且 ≤${maxLines} 行）`);
+      const overlap = !(h.actions.left >= h.title.right || h.title.left >= h.actions.right || h.actions.top >= h.title.bottom || h.title.top >= h.actions.bottom);
+      assert(!overlap, `${label}：标题与操作区重叠 title=${JSON.stringify(h.title)} actions=${JSON.stringify(h.actions)}`);
+      assert(h.actions.left >= h.head.left - 1 && h.actions.right <= h.head.right + 1 && h.actions.bottom <= h.head.bottom + 1, `${label}：操作区超出头部或视口 ${JSON.stringify(h.actions)}`);
+      assert(h.btns.length >= 3 && h.btns.every((b) => b.left >= -1 && b.right <= h.vw + 1 && b.height >= 32), `${label}：主要按钮超出视口或过小 ${JSON.stringify(h.btns)}`);
+      for (const [k, floor] of Object.entries(FLOORS)) {
+        if (!(k in h.font)) continue;
+        assert(h.font[k] >= floor, `${label}：字号小于下限 ${k}=${h.font[k]} < ${floor}`);
+      }
+    };
+
+    await setTheme('light');
+    await page.setViewport(1440, 900);
+    await go(`/book/${bookId}`, '.book-head');
+    await page.waitForExpression(`document.querySelector('.portrait-card')`, { timeoutMs: 8000, label: '单书页报告（1440）' });
+    await sleep(220);
+    const baseline = await readFonts();
+    await probe('1440 单书页');
+    const wide = await headerMetrics();
+    checkHeader(wide, '1440 单书页', 2);
+    assert(wide.actions.left >= wide.main.right - 4, `1440：操作区应位于标题信息右侧：${JSON.stringify({ main: wide.main, actions: wide.actions })}`);
+    const metrics = { baseline, at1100: null, at1263: null, header1100: null, header1263: null, wide1440: { titleWidth: Math.round(wide.title.width), actionsLeft: Math.round(wide.actions.left), mainRight: Math.round(wide.main.right) }, drawers: {} };
+
+    // ---------------- 1100×720（亮/暗） ----------------
     await page.setViewport(1100, 720);
     await sleep(220);
-    const floors = { body: 14, bhTitle: 23, headBtn: 13.5, bookTab: 14, navItem: 14, bhMeta: 12.5, qOption: 13 };
-    const metrics = { baseline, at1100: null, header: null, wide: { titleWidth: Math.round(wide.title.width), actionsLeft: Math.round(wide.actions.left), mainRight: Math.round(wide.main.right) } };
     for (const theme of ['light', 'dark']) {
       await setTheme(theme);
       // 书库
@@ -2267,90 +2470,174 @@ try {
       await click('[data-side-action="open-import"]');
       await waitModalReady();
       await page.waitForExpression(`document.querySelector('.modal-import [data-import-q-slot]') && (document.querySelector('.modal-import [data-import-action="q-toggle"]') || document.querySelector('.modal-import .import-q-msg'))`, { timeoutMs: 8000, label: '导入弹窗问卷区' });
-      if (await exists('.modal-import [data-import-action="q-toggle"]') && !(await exists('.modal-import [data-import-q-body]'))) {
-        await click('.modal-import [data-import-action="q-toggle"]');
-      }
+      if (await exists('.modal-import [data-import-action="q-toggle"]') && !(await exists('.modal-import [data-import-q-body]'))) await click('.modal-import [data-import-action="q-toggle"]');
       await page.waitForExpression(`document.querySelectorAll('.modal-import [data-import-q-body] .q-item').length === 10`, { timeoutMs: 6000, label: '导入弹窗问卷展开' });
       await probe(`${theme} 导入问卷`);
       const qFont = await ev(`parseFloat(getComputedStyle(document.querySelector('.modal-import .q-option')).fontSize)`);
-      const qModal = await ev(`(() => { const m = document.querySelector('.modal-import'); const b = m.getBoundingClientRect(); return { width: b.width, left: b.left, right: b.right, vw: innerWidth, bodyOverflow: document.body.scrollWidth - document.body.clientWidth }; })()`);
-      assert(qModal.left >= 0 && qModal.right <= qModal.vw + 0.5 && qModal.bodyOverflow <= 1, `${theme} 导入问卷弹窗超出视口：${JSON.stringify(qModal)}`);
-      assert(qFont >= floors.qOption, `${theme} 导入问卷选项字号 ${qFont} < ${floors.qOption}`);
-      if (theme === 'light') { metrics.qOptionFont = qFont; await shot('light-1100-import-questionnaire.png'); }
-      else await shot('dark-1100-import-questionnaire.png');
+      assert(qFont >= FLOORS.qOption, `${theme} 导入问卷选项字号 ${qFont} < ${FLOORS.qOption}`);
+      if (theme === 'light') metrics.qOptionFont = qFont;
+      await shot(`${theme}-1100-import-questionnaire.png`);
       await click('.modal-import [data-import-action="cancel"]');
       await waitModalGone();
-      // 单书页（口味报告）
+      // 单书页（紧凑头部 + 书籍信息抽屉）
       await go(`/book/${bookId}`, '.book-head');
       await page.waitForExpression(`document.querySelector('.portrait-card')`, { timeoutMs: 8000, label: '单书页报告就绪（1100）' });
-      await sleep(280);
+      await sleep(260);
       await probe(`${theme} 单书页报告`);
-      const h = await ev(`(() => { const q = (s) => document.querySelector(s); const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; const title = q('.bh-title'); const cs = getComputedStyle(title); const cover = q('.book-head .cover'); const main = q('.bh-main'); const actions = q('.bh-actions'); const btns = [...document.querySelectorAll('.bh-actions .btn, .book-tabs .book-tab')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => ({ text: (b.innerText || '').trim().slice(0, 14), ...r(b) })); const cr = r(cover); return { vw: innerWidth, vh: innerHeight, title: r(title), titleLines: Math.round(title.getBoundingClientRect().height / parseFloat(cs.lineHeight || '28')), cover: cr, coverAspect: cr ? cr.width / cr.height : 0, main: r(main), actions: r(actions), head: r(q('.book-head')), btns, font: { body: parseFloat(getComputedStyle(document.body).fontSize), bhTitle: parseFloat(cs.fontSize), headBtn: parseFloat(getComputedStyle(q('.bh-actions .btn.lg')).fontSize), bookTab: parseFloat(getComputedStyle(q('.book-tab')).fontSize), navItem: parseFloat(getComputedStyle(q('.nav-item')).fontSize), bhMeta: parseFloat(getComputedStyle(q('.bh-meta')).fontSize) } }; })()`);
-      assert(h.title.width > 200, `${theme} 单书页标题宽度仅 ${h.title.width}px（疑似被挤压）`);
-      assert(h.titleLines <= 3, `${theme} 单书页标题折行 ${h.titleLines} 行（应 ≤3 行）`);
-      assert(h.cover && Math.abs(h.cover.width - 72) <= 2 && Math.abs(h.cover.height - 96) <= 2 && h.coverAspect >= 0.70 && h.coverAspect <= 0.79, `${theme} 封面尺寸/比例异常：${JSON.stringify(h.cover)} aspect=${h.coverAspect}`);
-      assert(h.actions.top >= h.main.bottom - 6, `${theme} 1100 宽下操作区应换到信息下方：main.bottom=${Math.round(h.main.bottom)} actions.top=${Math.round(h.actions.top)}`);
-      assert(h.actions.width >= 560, `${theme} 操作区未占满信息下方：${h.actions.width}`);
-      assert(h.btns.length >= 4 && h.btns.every((b) => b.left >= 0 && b.right <= h.vw + 0.5 && b.top >= 0 && b.height >= 28), `${theme} 主要按钮超出视口或过小：${JSON.stringify(h.btns)}`);
-      for (const [k, floor] of Object.entries(floors)) {
-        if (k === 'qOption') continue;
+      await minFont(`${theme} 1100 单书页`);
+      const h = await headerMetrics();
+      checkHeader(h, `${theme} 1100 单书页`, 2);
+      for (const [k, floor] of Object.entries(FLOORS)) {
         if (!(k in h.font)) continue;
-        assert(h.font[k] >= floor, `${theme} 字号缩小：${k}=${h.font[k]} < ${floor}`);
         if (baseline[k]) assert(h.font[k] >= baseline[k] - 0.01, `${theme} 字号小于 1440 基线：${k} ${h.font[k]} < ${baseline[k]}`);
       }
-      if (theme === 'light') { metrics.header = { titleWidth: Math.round(h.title.width), titleLines: h.titleLines, cover: `${Math.round(h.cover.width)}×${Math.round(h.cover.height)}`, actionsTop: Math.round(h.actions.top), mainBottom: Math.round(h.main.bottom), actionsWidth: Math.round(h.actions.width), fonts: h.font }; metrics.at1100 = h.font; }
+      if (theme === 'light') { metrics.header1100 = h; metrics.at1100 = h.font; }
       await shot(`${theme}-1100-book-head.png`);
+      assert(!(await exists('#bookInfoDrawer')), '书籍信息抽屉应默认收起');
+      assert((await ev(`document.querySelector('.book-info-toggle')?.getAttribute('aria-expanded')`)) === 'false', '书籍信息入口 aria-expanded 初始应为 false');
+      // 展开书籍信息抽屉：书页级信息全部在抽屉中，宽 380 浮层不挤压中间
+      await openBookInfo();
+      assert((await ev(`document.querySelector('.book-info-toggle')?.getAttribute('aria-expanded')`)) === 'true', '展开后 aria-expanded 应为 true');
+      const bd = await drawerProbe(`${theme} 书籍信息抽屉`, '#bookInfoDrawer');
+      const info = await ev(`(() => { const q = (s) => document.querySelector(s); const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; const cover = q('#bookInfoDrawer .cover'); const meta = q('#bookInfoDrawer .bh-meta'); const exp = [...document.querySelectorAll('#bookInfoDrawer [data-book-action="toggle-analysis-options"], #bookInfoDrawer [data-book-action="edit-supplement"], #bookInfoDrawer [data-book-action="edit-profile"], #bookInfoDrawer [data-book-action="profile-versions"]')].map((b) => ({ text: (b.innerText || '').trim().slice(0, 10), ...r(b) })); return { cover: r(cover), rating: r(q('#bookInfoDrawer .bh-rating')), run: r(q('#bookInfoDrawer .bh-run')), mode: r(q('#bookInfoDrawer [data-book-mode]')), est: r(q('#bookInfoDrawer [data-book-price-estimate]')), metaFont: meta ? parseFloat(getComputedStyle(meta).fontSize) : 0, exp, stars: q('#bookInfoDrawer .rating-stars')?.querySelectorAll('.star-btn').length || 0, noteBtn: Boolean(q('#bookInfoDrawer [data-book-action="edit-user-note"]')) }; })()`);
+      assert(info.cover && Math.abs(info.cover.width - 72) <= 2 && Math.abs(info.cover.height - 96) <= 2, `${theme} 书籍信息抽屉封面尺寸异常：${JSON.stringify(info.cover)}`);
+      assert(info.rating && info.run && info.mode && info.est, '书籍信息抽屉应包含我的评分/本次用量/分析方式/费用估算');
+      assert(info.stars === 5 && info.noteBtn, '书籍信息抽屉应包含我的评分（5 星）与我的说明入口');
+      assert(info.metaFont >= 12, `${theme} 书籍信息 meta 字号 ${info.metaFont} < 12`);
+      assert(info.exp.length === 4 && info.exp.every((b) => b.left >= bd.left - 1 && b.right <= bd.right + 1 && b.width >= 24), `${theme} 书籍信息抽屉操作按钮超出抽屉：${JSON.stringify(info.exp)}`);
+      await minFont(`${theme} 书籍信息抽屉`);
+      await shot(`${theme}-1100-book-info.png`, { keepScroll: true });
+      await click('#bookInfoDrawer .app-drawer-close');
+      await page.waitForExpression(`!document.querySelector('#bookInfoDrawer')`, { timeoutMs: 4000, label: '书籍信息抽屉关闭' });
       // 章节分析 / 关键词 tab 同页检查
       await click('[data-book-tab="chapters"]');
       await page.waitForExpression(`document.querySelectorAll('.ch-row').length >= 1`, { timeoutMs: 6000, label: '章节 tab（1100）' });
-      await probe(`${theme} 单书页章节 tab`);
+      await probe(`${theme} 单书页章节 tab`); await minFont(`${theme} 章节分析 tab`);
       await click('[data-book-tab="keywords"]');
       await page.waitForExpression(`document.querySelector('.kw-query-card [data-kw-input]')`, { timeoutMs: 5000, label: '关键词 tab（1100）' });
       await probe(`${theme} 单书页关键词 tab`);
-      await click('[data-book-tab="report"]');
-      // 我的口味
+      // 我的口味 / 设置
       await go('/taste', '.taste-hero');
       await page.waitForExpression(`document.querySelector('.taste-hero') && !document.querySelector('.pref-exs .spinner')`, { timeoutMs: 9000, label: '我的口味（1100）' });
-      await sleep(220);
-      await probe(`${theme} 我的口味`);
-      await shot(`${theme}-1100-taste.png`);
-      // 设置
+      await sleep(200); await probe(`${theme} 我的口味`); await shot(`${theme}-1100-taste.png`);
       await go('/settings', '#apiBox .api-card');
       await page.waitForExpression(`document.querySelectorAll('#tasksCard .task-row').length === 16 && document.querySelector('#personasBox') && document.querySelector('#appearBox')`, { timeoutMs: 12000, label: '设置页（1100）' });
-      await sleep(200);
-      await probe(`${theme} 设置`);
-      await shot(`${theme}-1100-settings.png`);
-      // 创作台 / 画图工坊 / 我的作品
+      await sleep(200); await probe(`${theme} 设置`); await shot(`${theme}-1100-settings.png`);
+      // 创作台：中间占满 + 右侧浮层抽屉（章节/人物/大纲/故事圣经/作品设置）
       await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
       await page.waitForExpression(`document.querySelector('.studio-page .chat-view, .studio-page .chapter-view')`, { timeoutMs: 10000, label: '创作台（1100）' });
+      if (await exists('.chapter-view')) { await click('[data-studio-action="back-to-chat"]'); await sleep(160); }
       await sleep(180);
-      await probe(`${theme} 创作台`);
-      await go('/art', '.art-page .art-setup');
-      await page.waitForExpression(`document.querySelectorAll('.style-chip').length === 15`, { timeoutMs: 9000, label: '画图工坊（1100）' });
-      await probe(`${theme} 画图工坊`);
+      await probe(`${theme} 创作台`); await minFont(`${theme} 1100 创作台`);
+      const stBar = await ev(`(() => ({ btns: [...document.querySelectorAll('#studioDrawerBar [data-drawer]')].map((b) => b.dataset.drawer), expanded: [...document.querySelectorAll('#studioDrawerBar [data-drawer]')].filter((b) => b.getAttribute('aria-expanded') === 'true').length, bar: document.getElementById('studioDrawerBar')?.getBoundingClientRect().top, top: document.getElementById('studioTop')?.getBoundingClientRect().bottom, center: document.getElementById('studioCenter')?.getBoundingClientRect().toJSON?.() }))()`);
+      assert(stBar.btns.join(',') === 'chapters,characters,outline,bible,settings', `创作台入口应为 5 个：${stBar.btns.join(',')}`);
+      assert(stBar.expanded === 0 && !(await exists('#studioDrawerPanel')), '创作台抽屉默认应全部收起');
+      assert(stBar.bar >= stBar.top - 2, `创作台入口工具条被顶部裁切：bar=${stBar.bar} top=${stBar.top}`);
+      assert((await ev(`document.querySelector('.studio-page')?.getBoundingClientRect().bottom <= innerHeight + 1`)), '创作台高度不应超过可用视口（100vh 顶出裁切）');
+      if (theme === 'light') await shot('light-1100-studio.png');
+      metrics.drawers.creative = [];
+      for (const k of ['chapters', 'characters', 'outline', 'bible', 'settings']) {
+        await openStudioDrawer(k);
+        await drawerProbe(`${theme} 创作台抽屉 ${k}`, '#studioDrawerPanel');
+        await minFont(`${theme} 创作台抽屉 ${k}`);
+        metrics.drawers.creative.push(k);
+      }
+      assert((await ev(`[...document.querySelectorAll('#studioDrawerBar [data-drawer]')].filter((b) => b.getAttribute('aria-expanded') === 'true').map((b) => b.dataset.drawer).join(',')`)) === 'settings', '同时只应展开一个抽屉（最后一个：settings）');
+      await shot(`${theme}-1100-studio-settings-drawer.png`, { keepScroll: true });
+      await closeStudioDrawer();
+      assert(!(await exists('#studioDrawerPanel')), '关闭后抽屉应消失');
+      // 画图工坊：中间结果+图库 + 生成设置抽屉（参考章节多选）
+      await go('/art', '.art-page .art-summary-bar');
+      await page.waitForExpression(`document.querySelector('.art-result-topbar [data-art-action="generate"]') && document.querySelector('#artGallery')`, { timeoutMs: 9000, label: '画图工坊（1100）' });
+      await probe(`${theme} 画图工坊`); await minFont(`${theme} 1100 画图工坊`);
+      const artSum = await ev(`(() => { const r = (s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width }; }; return { sum: r('.art-summary-bar'), toggle: r('.art-drawer-toggle'), result: r('#artResultPanel'), gen: r('#artResultPanel [data-art-action="generate"]'), vw: innerWidth }; })()`);
+      assert(artSum.gen && artSum.gen.left >= 0 && artSum.gen.right <= artSum.vw, '画图中间主按钮超出视口');
+      assert(artSum.toggle && artSum.toggle.right <= artSum.vw && artSum.toggle.width >= 80, '生成设置入口不可见');
+      assert(!(await exists('#artDrawerPanel')), '生成设置抽屉应默认收起');
+      if (theme === 'light') await shot('light-1100-art.png');
+      await openArtDrawer();
+      await page.waitForExpression(`document.querySelectorAll('.style-chip').length === 15 && document.querySelectorAll('.art-char').length >= 1`, { timeoutMs: 6000, label: '生成设置内容' });
+      await drawerProbe(`${theme} 生成设置抽屉`, '#artDrawerPanel');
+      await click('[data-art-action="toggle-chapter-picker"]');
+      await page.waitForExpression(`document.querySelector('#artRefList input[data-art-ref-chapter]') && document.querySelector('#artChapterSearch')`, { timeoutMs: 4000, label: '参考章节多选面板' });
+      await drawerProbe(`${theme} 参考章节多选面板`, '#artDrawerPanel');
+      await minFont(`${theme} 生成设置抽屉`);
+      await shot(`${theme}-1100-art-drawer.png`, { keepScroll: true });
+      await click('#artDrawerPanel .app-drawer-close');
+      await page.waitForExpression(`!document.querySelector('#artDrawerPanel')`, { timeoutMs: 4000, label: '生成设置抽屉关闭' });
+      // 我的作品
       await go('/works', '.work-card');
       await probe(`${theme} 我的作品`);
-      // 编辑档案弹窗（半宽 820）在 1100 下也应可见
+      // 编辑档案弹窗（从书籍信息抽屉打开）在 1100 下可见
       await go(`/book/${bookId}`, '.book-head');
-      await click('.book-head [data-book-action="edit-profile"]');
+      await openBookInfo();
+      await click('#bookInfoDrawer [data-book-action="edit-profile"]');
       await waitModalReady();
       await page.waitForExpression(`document.querySelector('.modal-profile-edit .pf-section') || document.querySelector('.modal-profile-edit .empty') || document.querySelector('.modal-profile-edit .modal-note')`, { timeoutMs: 6000, label: '编辑档案弹窗（1100）' }).catch(() => {});
       await probe(`${theme} 编辑档案弹窗`);
       await ev(`(() => { const b = document.querySelector('.modal-profile-edit [data-modal-close]') || document.querySelector('.modal-profile-edit [data-pf-action="cancel"]'); if (b) b.click(); return true; })()`);
       await waitModalGone();
+      await closeBookInfo();
     }
-    // 1440×900 回归：三栏布局不劣化
+
+    // ---------------- 1263×812（用户截图尺寸；亮/暗） ----------------
+    await page.setViewport(1263, 812);
+    await sleep(200);
+    for (const theme of ['light', 'dark']) {
+      await setTheme(theme);
+      await go(`/book/${bookId}`, '.book-head');
+      await page.waitForExpression(`document.querySelector('.portrait-card')`, { timeoutMs: 8000, label: '单书页（1263）' });
+      await sleep(220);
+      await probe(`${theme} 1263 单书页`); await minFont(`${theme} 1263 单书页`);
+      const h12 = await headerMetrics();
+      checkHeader(h12, `${theme} 1263 单书页`, 2);
+      if (theme === 'light') metrics.header1263 = { titleWidth: Math.round(h12.title.width), titleLines: h12.titleLines, fonts: h12.font };
+      await shot(`${theme}-1263-book-head.png`);
+      await openBookInfo();
+      await drawerProbe(`${theme} 1263 书籍信息`, '#bookInfoDrawer');
+      await minFont(`${theme} 1263 书籍信息`); await closeBookInfo();
+      await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
+      await page.waitForExpression(`document.querySelector('.studio-page .chat-view, .studio-page .chapter-view')`, { timeoutMs: 10000, label: '创作台（1263）' });
+      if (await exists('.chapter-view')) { await click('[data-studio-action="back-to-chat"]'); await sleep(140); }
+      await sleep(180);
+      await probe(`${theme} 1263 创作台`); await minFont(`${theme} 1263 创作台`);
+      assert((await ev(`document.querySelector('.studio-page')?.getBoundingClientRect().bottom <= innerHeight + 1`)), '1263 创作台高度不应超过可用视口');
+      await shot(`${theme}-1263-studio.png`);
+      await openStudioDrawer('chapters');
+      await drawerProbe(`${theme} 1263 章节抽屉`, '#studioDrawerPanel');
+      await minFont(`${theme} 1263 章节抽屉`);
+      await shot(`${theme}-1263-studio-drawer.png`, { keepScroll: true });
+      await closeStudioDrawer();
+      await go('/art', '.art-summary-bar');
+      await page.waitForExpression(`document.querySelector('.art-result-topbar [data-art-action="generate"]')`, { timeoutMs: 9000, label: '画图工坊（1263）' });
+      await probe(`${theme} 1263 画图工坊`);
+      await openArtDrawer();
+      await page.waitForExpression(`document.querySelectorAll('.style-chip').length === 15`, { timeoutMs: 6000 });
+      await click('[data-art-action="toggle-chapter-picker"]');
+      await page.waitForExpression(`document.querySelector('#artRefList input[data-art-ref-chapter]')`, { timeoutMs: 4000 });
+      await drawerProbe(`${theme} 1263 生成设置`, '#artDrawerPanel');
+      await minFont(`${theme} 1263 生成设置`);
+      await shot(`${theme}-1263-art-drawer.png`, { keepScroll: true });
+      await closeArtDrawer();
+    }
+
+    // ---------------- 1440×900 回归 ----------------
     await page.setViewport(1440, 900);
     await setTheme('light');
     await sleep(200);
     await go(`/book/${bookId}`, '.book-head');
-    await sleep(200);
+    await page.waitForExpression(`document.querySelector('.portrait-card')`, { timeoutMs: 8000 });
+    await sleep(220);
     await probe('1440 单书页回归');
-    const wide2 = await ev(`(() => { const r = (s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; return { main: r('.bh-main'), actions: r('.bh-actions'), title: r('.bh-title'), cover: r('.book-head .cover'), vw: innerWidth }; })()`);
-    assert(wide2.actions.left > wide2.main.right - 4, `1440 回归：操作区应回到信息右侧 ${JSON.stringify(wide2)}`);
+    const wide2 = await headerMetrics();
+    checkHeader(wide2, '1440 单书页回归', 2);
+    assert(wide2.actions.left >= wide2.main.right - 4, `1440 回归：操作区应位于标题信息右侧 ${JSON.stringify(wide2)}`);
     assert(Math.abs(wide2.title.width - wide.title.width) <= 8, `1440 回归：标题宽度变化过大 ${wide.title.width} → ${wide2.title.width}`);
-    assert(Math.abs(wide2.cover.width - 72) <= 2 && Math.abs(wide2.cover.height - 96) <= 2, `1440 回归：封面尺寸异常 ${JSON.stringify(wide2.cover)}`);
-    return { summary: `1100×720：无横向溢出；单书页头部重排（标题宽 ${metrics.header.titleWidth}px / ${metrics.header.titleLines} 行，封面 ${metrics.header.cover}，操作区下移 ${metrics.header.actionsTop >= metrics.header.mainBottom - 6 ? '是' : '否'}、宽 ${metrics.header.actionsWidth}px）；字号 1440→1100 无缩小（body ${baseline.body}→${metrics.at1100.body}、标题 ${baseline.bhTitle}→${metrics.at1100.bhTitle}、主按钮 ${baseline.headBtn}→${metrics.at1100.headBtn}、tab ${baseline.bookTab}→${metrics.at1100.bookTab}、问卷选项 ${metrics.qOptionFont}）；1440 三栏回归（标题宽 ${Math.round(wide2.title.width)}px）` };
+    for (const k of ['body', 'bhTitle', 'headBtn', 'bookTab', 'navItem']) {
+      const after = await ev(`parseFloat(getComputedStyle(document.querySelector(${js(fontSel[k])})).fontSize)`);
+      assert(after >= baseline[k] - 0.01, `1440 回归：字号变小 ${k} ${baseline[k]} → ${after}`);
+    }
+    return { summary: `1100×720 / 1263×812 亮暗：无横向溢出、无重叠裁切；书页紧凑头部（1100 标题 ${Math.round(metrics.header1100.title.width)}px / ${metrics.header1100.titleLines} 行；1263 标题 ${metrics.header1263.titleWidth}px / ${metrics.header1263.titleLines} 行）；书籍信息抽屉含封面 72×96/作者字数章数格式插图/评分说明/上次总评/本次用量/分析方式/临时模型/分析选项/编辑档案/历史版本/费用估算；创作台 5 个入口抽屉逐一开合并通过（宽度 ≤380、无横向溢出）；画图生成设置抽屉+参考章节多选；三处与抽屉最小字号 ≥12px；字号 1440→1100 无缩小（body ${baseline.body}→${metrics.at1100.body}、标题 ${baseline.bhTitle}→${metrics.at1100.bhTitle}、主按钮 ${baseline.headBtn}→${metrics.at1100.headBtn}、tab ${baseline.bookTab}→${metrics.at1100.bookTab}、问卷选项 ${metrics.qOptionFont}）；1440 回归（标题宽 ${Math.round(wide2.title.width)}px）` };
   });
 
   // ============================================================ 8. 路由直链 / 刷新 / ?theme= / 键盘 Esc / 无报错汇总
@@ -2454,12 +2741,14 @@ try {
     await waitPage('.report-page .portrait-card');
     assert((await ev('location.hash')).startsWith('#/book/'), '刷新后应停留在当前 hash 路由');
     assert((await textOf('.portrait-quote')).includes('【手动编辑】'), '刷新后档案应仍存在');
-    // Esc 关闭弹窗
-    await click('.book-head [data-book-action="edit-profile"]');
+    // Esc 关闭弹窗（从书籍信息抽屉打开编辑档案）
+    await openBookInfo();
+    await click('#bookInfoDrawer [data-book-action="edit-profile"]');
     await modalLoaded();
     await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await waitModalGone();
+    await closeBookInfo();
     // 重置回亮色（截图/后续默认）
     await click('#sidebar [data-side-action="theme"][data-value="light"]');
     await page.waitForExpression(`document.documentElement.dataset.theme === 'light'`, { timeoutMs: 3000, label: '恢复亮色' });

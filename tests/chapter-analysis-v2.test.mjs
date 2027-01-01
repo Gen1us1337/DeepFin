@@ -98,7 +98,8 @@ test('S1 styleMetrics：确定性、对话占比、句长、人称、标点、�
 });
 
 test('S4 clicheWords：内置词表 50~100 条；长词优先非重叠计数；上下文片段；词表规范化', () => {
-  assert.ok(DEFAULT_CLICHE_WORDS.length >= 50 && DEFAULT_CLICHE_WORDS.length <= 100, `内置词表应 50~100 条，实际 ${DEFAULT_CLICHE_WORDS.length}`);
+  // v0.5.0 去 AI 味 P1：词表增补高频万能声线/心理告知/升华预告（上限放宽到 140；句式另见 DEFAULT_CLICHE_PATTERNS）
+  assert.ok(DEFAULT_CLICHE_WORDS.length >= 50 && DEFAULT_CLICHE_WORDS.length <= 140, `内置词表应 50~140 条，实际 ${DEFAULT_CLICHE_WORDS.length}`);
   assert.equal(new Set(DEFAULT_CLICHE_WORDS).size, DEFAULT_CLICHE_WORDS.length, '内置词表不应重复');
   const text = '他瞳孔骤缩，嘴角勾起一抹冷笑。她瞳孔骤缩，呼吸一滞。';
   const scan = scanClicheWords(text, ['瞳孔骤缩', '嘴角勾起一抹', '嘴角勾起', '呼吸一滞']);
@@ -680,9 +681,10 @@ test('v0.2.1 逐章总评：首轮预算耗尽（finish_reason=length/空内容�
     assert.equal(t.status, 'completed', JSON.stringify(t.error));
     const reduceReqs = upstream.requests.slice(before).filter((x) => x.path === '/v1/chat/completions' && (x.body?.messages?.[0]?.content || '').includes('逐章分析记录'));
     assert.equal(reduceReqs.length, 2, '首轮截断后应兜底重试 1 次');
-    assert.equal(reduceReqs[0].body.max_tokens, REDUCE_MAX_TOKENS);
+    // v0.4.3/v0.5.0：官方 DeepSeek 生成类请求 max_tokens 自动取 384K（393216），不再受调用方 32768 等旧预算限制
+    assert.equal(reduceReqs[0].body.max_tokens, 393216);
     assert.equal(reduceReqs[0].body.reasoning_effort, 'high', '首轮尊重任务配置的思考强度');
-    assert.equal(reduceReqs[1].body.max_tokens, REDUCE_RETRY_MAX_TOKENS);
+    assert.equal(reduceReqs[1].body.max_tokens, 393216);
     assert.equal(reduceReqs[1].body.reasoning_effort, 'none', '预算兜底应关闭思考（DeepSeek 官方 off→none）');
     assert.equal(t.result.usage.calls, 2, '失败的首轮调用也应计入用量');
     assert.equal(t.result.usage.retries, 1, '分析级重试 +1');

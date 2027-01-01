@@ -290,13 +290,15 @@ test('context：口味档案/前情/人物/伏笔/例句/同人原书素材', as
   assert.ok(bibleText.includes('林晚') && bibleText.includes('旧钟停摆'));
   const chapter = { index: 0, title: '雾起', goal: '目标', keyEvent: '发现旧钟', endHook: '钩子' };
   const onstage = buildOnstageCharactersText(bible, chapter, '让周叙白更克制');
-  assert.ok(onstage.includes('林晚') && onstage.includes('周叙白') && onstage.includes('口癖') && !onstage.includes('沈青'));
+  // v0.5.0：出场人物卡改为「口吻」字段（speechTics 优先，缺省用 traits/detailed 组合）
+  assert.ok(onstage.includes('林晚') && onstage.includes('周叙白') && onstage.includes('口吻') && !onstage.includes('沈青'));
   const fore = buildRelevantForeshadowingText(bible, { index: 0 });
   assert.ok(fore.includes('旧钟指针'));
   const world = buildWorldRulesText(bible);
   assert.ok(world.includes('港口') && world.includes('旧钟停摆') && world.includes('代存信'));
   const ex = formatExamplesForPrompt([{ kind: 'style', type: '句法', text: '短句留白。', bookTitle: '参考书' }, { kind: 'plot_type', type: '克制留白', text: '用信物承担情绪。', bookTitle: '参考书' }]);
-  assert.ok(ex.includes('短句留白') && ex.includes('克制留白') && ex.includes('参考书'));
+  // v0.5.0：检索例句改为短锚点（[叙述/对话/情节] + 原文），不再带「（场景·文风…）」鉴赏格式与书名
+  assert.ok(ex.includes('短句留白') && ex.includes('用信物承担情绪') && ex.includes('[') && !ex.includes('参考书') && !ex.includes('（'));
 
   // 同人原书素材（BM25 段落检索 + 开头节选）
   const sourceBook = {

@@ -46,7 +46,9 @@ export async function renderArt(container, ctx) {
     project: null, characters: [], images: [], chapters: [], presets: null, presetMap: new Map(),
     modelSettings: null, imageOverride: '',
     models: { text: true, image: true },
-    mode: 'character', selectedCharId: null, hint: '', chapterId: '', scene: '',
+    mode: 'character', selectedCharId: null, hint: '', chapterIds: [], scene: '',
+    chapterPickerOpen: false, chapterSearch: '',
+    drawerOpen: false, // v0.5.0：生成设置右侧浮层抽屉，默认收起
     stylePresetId: null, stylePrompt: '', aspect: 'portrait',
     sceneBusy: false, genBusy: false, uploadBusy: false, extractBusy: false, defaultBusy: false,
     sceneError: '', sceneErrorCode: '', genError: '', genErrorCode: '', projectError: '',
@@ -116,7 +118,8 @@ export async function renderArt(container, ctx) {
       st.selectedCharId = st.characters[0]?.id || null;
       st.mode = 'character';
       st.imageOverride = ''; // 临时画图模型不跨作品保留（不落盘）
-      st.scene = ''; st.hint = ''; st.chapterId = '';
+      st.scene = ''; st.hint = ''; st.chapterIds = []; st.chapterPickerOpen = false; st.chapterSearch = '';
+      st.drawerOpen = false;
       st.sceneError = ''; st.sceneErrorCode = ''; st.genError = ''; st.genErrorCode = ''; st.projectError = '';
       st.resultId = null; st.resultEdit = { caption: '', sceneDescription: '' };
       st.galleryFilter = 'all';
@@ -231,12 +234,96 @@ export async function renderArt(container, ctx) {
     </div>`;
   }
 
+  // ---------------------------------------------------------------- v0.5.0：配置摘要 / 生成设置抽屉 / 参考章节多选
+  const MAX_REF_CHAPTERS = 5;
+  function orderedChapters() {
+    return [...st.chapters].sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+  }
+  /** 已选参考章节（按章号顺序、过滤掉不存在的）。 */
+  function selectedRefChapters() {
+    return orderedChapters().filter((c) => st.chapterIds.includes(c.id));
+  }
+  /** 已选章节按章号排序后的 id（最多 5）。 */
+  function orderedRefIds() {
+    return selectedRefChapters().map((c) => c.id);
+  }
+  function currentStyleLabel() {
+    if (st.stylePresetId) return st.presetMap.get(st.stylePresetId)?.name || '预设画风';
+    return st.stylePrompt.trim() ? '自定义画风' : '默认画风';
+  }
+  function aspectLabelOf(id) { const f = ASPECTS.find(([k]) => k === id); return f ? f[1] : '竖图'; }
+  function configSummaryHtml() {
+    const sel = selectedRefChapters();
+    const who = st.mode === 'character'
+      ? (st.characters.find((c) => c.id === st.selectedCharId)?.name || '未选人物')
+      : '自由创作';
+    const ref = st.mode === 'character' ? (sel.length ? `参考 ${sel.length} 章` : '仅参考大纲') : '直接描述';
+    return `<span class="art-summary-item">${icon(st.mode === 'character' ? 'users' : 'sparkles')} ${st.mode === 'character' ? '人物画图' : '自由创作'} · ${esc(who)}</span><span class="art-summary-item">${esc(ref)}</span><span class="art-summary-item">${icon('image')} ${esc(currentStyleLabel())} · ${esc(aspectLabelOf(st.aspect))}</span><span class="art-summary-item">每次 1 张</span>`;
+  }
+  function chapterPickerListHtml() {
+    const q = String(st.chapterSearch || '').trim().toLowerCase();
+    const list = orderedChapters().filter((c) => {
+      if (!q) return true;
+      const label = `第 ${(Number(c.index) || 0) + 1} 章 ${c.title || ''}`.toLowerCase();
+      return label.includes(q) || String((Number(c.index) || 0) + 1) === q;
+    });
+    if (!st.chapters.length) return '<div class="tiny muted art-ref-empty">这部作品还没有章节。</div>';
+    if (!list.length) return '<div class="tiny muted art-ref-empty">没有匹配的章节。</div>';
+    const groups = [];
+    for (const c of list) {
+      const key = c.volumeTitle || '正文';
+      let g = groups.find((x) => x.title === key);
+      if (!g) { g = { title: key, chapters: [] }; groups.push(g); }
+      g.chapters.push(c);
+    }
+    const atMax = st.chapterIds.length >= MAX_REF_CHAPTERS;
+    return groups.map((g) => `<div class="art-ref-group"><div class="art-ref-group-title">${esc(g.title)} <span class="tiny muted">${g.chapters.length} 章</span></div>${g.chapters.map((c) => {
+      const checked = st.chapterIds.includes(c.id);
+      const disabled = !checked && atMax;
+      return `<label class="art-ref-option ${checked ? 'is-checked' : ''} ${disabled ? 'is-disabled' : ''}"><input type="checkbox" data-art-ref-chapter value="${esc(c.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span class="art-ref-no">${String((Number(c.index) || 0) + 1).padStart(2, '0')}</span><span class="art-ref-title">${esc(c.title || '未命名章节')}</span>${c.hasContent ? '' : '<span class="tag">待写</span>'}</label>`;
+    }).join('')}</div>`).join('');
+  }
+  function chapterPickerHtml() {
+    const sceneDisabled = st.mode === 'character' && st.characters.length === 0;
+    const sel = selectedRefChapters();
+    const atMax = sel.length >= MAX_REF_CHAPTERS;
+    return `<div class="field art-ref-chapters">
+      <div class="f-label">参考章节 <span class="opt">可多选，最多 ${MAX_REF_CHAPTERS} 章；不选＝只参考大纲</span></div>
+      <button type="button" class="btn secondary art-ref-toggle" data-art-action="toggle-chapter-picker" aria-expanded="${st.chapterPickerOpen}" ${sceneDisabled ? 'disabled' : ''}>${icon('list')} 选择参考章节（可多选）<span class="tag">已选 ${sel.length}/${MAX_REF_CHAPTERS}</span></button>
+      <div class="art-ref-chips" aria-label="已选参考章节">${sel.length ? sel.map((c) => `<span class="ref-chip"><span class="ref-chip-text">第 ${(Number(c.index) || 0) + 1} 章 ${esc(c.title || '')}</span><button type="button" class="ref-chip-x" data-art-action="remove-ref-chapter" data-id="${esc(c.id)}" aria-label="移除第 ${(Number(c.index) || 0) + 1} 章 ${esc(c.title || '')}" title="移除">×</button></span>`).join('') : '<span class="tiny muted">未选择：只参考人物设定与作品大纲。</span>'}</div>
+      ${st.chapterPickerOpen ? `<div class="art-ref-picker" role="group" aria-label="参考章节多选">
+        <input id="artChapterSearch" class="input sm" type="search" placeholder="搜索章节标题或章号…" value="${esc(st.chapterSearch)}" aria-label="搜索参考章节" ${sceneDisabled ? 'disabled' : ''}>
+        <div class="art-ref-list" id="artRefList">${chapterPickerListHtml()}</div>
+        <div class="tiny muted art-ref-note">按章号顺序读取所选章节正文摘录（每章 ≤1500 字，合计 ≤4500 字）；已达上限时需先移除已选章节才能再选。</div>
+      </div>` : ''}
+      ${atMax ? '<div class="field-note">已选满 5 章（上限）。点上方已选章节右侧的 × 可移除。</div>' : ''}
+    </div>`;
+  }
+  function syncRefPickerDom() {
+    // 局部刷新已选 chips 与列表（保留搜索框输入焦点）
+    const host = container.querySelector('.art-ref-chapters'); if (!host) return;
+    const sel = selectedRefChapters();
+    const chips = host.querySelector('.art-ref-chips');
+    if (chips) chips.innerHTML = sel.length ? sel.map((c) => `<span class="ref-chip"><span class="ref-chip-text">第 ${(Number(c.index) || 0) + 1} 章 ${esc(c.title || '')}</span><button type="button" class="ref-chip-x" data-art-action="remove-ref-chapter" data-id="${esc(c.id)}" aria-label="移除第 ${(Number(c.index) || 0) + 1} 章 ${esc(c.title || '')}" title="移除">×</button></span>`).join('') : '<span class="tiny muted">未选择：只参考人物设定与作品大纲。</span>';
+    const tag = host.querySelector('.art-ref-toggle .tag');
+    if (tag) tag.textContent = `已选 ${sel.length}/${MAX_REF_CHAPTERS}`;
+    const list = host.querySelector('#artRefList');
+    if (list) list.innerHTML = chapterPickerListHtml();
+  }
+  function drawerHtml() {
+    if (!st.drawerOpen) return '';
+    return `<div class="app-drawer-overlay art-drawer-overlay" data-art-action="close-drawer" aria-hidden="true"></div>
+      <aside class="app-drawer art-drawer" id="artDrawerPanel" role="dialog" aria-modal="false" aria-label="生成设置">
+        <div class="app-drawer-head"><h2 class="app-drawer-title">${icon('sliders')} 生成设置</h2><button type="button" class="icon-btn app-drawer-close" data-art-action="close-drawer" aria-label="收起生成设置" title="收起">${icon('x')}</button></div>
+        <div class="app-drawer-body">${setupPanelHtml()}</div>
+      </aside>`;
+  }
+
   function setupPanelHtml() {
     const p = st.project;
     const isChar = st.mode === 'character';
     const sceneDisabled = isChar && st.characters.length === 0;
     const selected = st.characters.find((c) => c.id === st.selectedCharId) || null;
-    const chapterOptions = `<option value="">参考大纲（不指定章节）</option>${st.chapters.map((c) => `<option value="${esc(c.id)}" ${st.chapterId === c.id ? 'selected' : ''}>第 ${(Number(c.index) || 0) + 1} 章 ${esc(c.title || '')}${c.hasContent ? '' : '（待写）'}</option>`).join('')}`;
     return `<section class="art-panel card art-setup" aria-label="画图设置">
       <div class="art-step">
         <div class="art-step-head"><span class="art-step-no">1</span><b>画什么</b><div class="seg sm" role="group" aria-label="画图对象"><button type="button" class="${isChar ? 'active' : ''}" aria-pressed="${isChar}" data-art-action="set-mode" data-value="character">人物画图</button><button type="button" class="${!isChar ? 'active' : ''}" aria-pressed="${!isChar}" data-art-action="set-mode" data-value="freeform">自由创作</button></div></div>
@@ -246,7 +333,7 @@ export async function renderArt(container, ctx) {
       ${isChar ? `<div class="art-step">
         <div class="art-step-head"><span class="art-step-no">2</span><b>画面情节描述</b><span class="tiny muted">生成后可随意修改，以你写的为准</span></div>
         <div class="art-refs">
-          <div class="field"><label class="f-label" for="artChapter">参考章节</label><select id="artChapter" class="input" ${sceneDisabled ? 'disabled' : ''}>${chapterOptions}</select></div>
+          ${chapterPickerHtml()}
           <div class="field"><label class="f-label" for="artHint">补充想法 <span class="opt">可选 · 最高优先</span></label><input id="artHint" class="input" type="text" maxlength="900" value="${esc(st.hint)}" placeholder="例如：站在雾港码头回望，手里捏着一封退信" ${sceneDisabled ? 'disabled' : ''}></div>
         </div>
         <div class="field"><label class="f-label" for="artScene">画面情节描述 <span class="opt">可编辑 · ≤1200 字</span></label><textarea id="artScene" class="input art-textarea" rows="4" maxlength="1200" placeholder="${sceneDisabled ? '先提取人物，或直接手写画面描述' : '点「生成画面情节描述」，或直接在这里写下你想要的画面…'}" ${sceneDisabled ? 'disabled' : ''}>${esc(st.scene)}</textarea></div>
@@ -275,7 +362,7 @@ export async function renderArt(container, ctx) {
           <div class="seg sm" role="group" aria-label="画幅">${ASPECTS.map(([id, label, size]) => `<button type="button" class="${st.aspect === id ? 'active' : ''}" aria-pressed="${st.aspect === id}" data-art-action="set-aspect" data-value="${id}" title="${size}">${label} <span class="tiny muted">${size}</span></button>`).join('')}</div>
           <button type="button" class="btn primary art-generate" data-art-action="generate" ${st.genBusy || !st.models.image ? 'disabled' : ''}>${st.genBusy ? '<span class="spinner sm"></span> 正在画图…' : `${icon('sparkles')} 开始画图`}</button>
         </div>
-        <div class="tiny muted art-gen-hint">${st.genBusy ? '正在调用画图模型（约 10–60 秒），请稍候；完成后会保存到本项目图片库。' : (!st.models.image ? '画图模型未配置：请到设置页配置后回来画图。' : (st.scene.trim() ? '画好后可放大、改图注/情节描述、重画、下载、删除或插入章节。' : '写好画面情节描述（或先点「生成画面情节描述」）后，点「开始画图」。'))}</div>
+        <div class="tiny muted art-gen-hint">${st.genBusy ? '正在调用画图模型（约 10–60 秒），请稍候；每次只生成一张并保存到本项目图片库。' : (!st.models.image ? '画图模型未配置：请到设置页配置后回来画图。' : (st.scene.trim() ? '每次点击只生成一张、只调用一次图像模型；画好后可放大、改图注/情节描述、重画、下载、删除或插入章节。' : '写好画面情节描述（或先点「生成画面情节描述」）后，点「开始画图」。每次只生成一张。'))}</div>
         ${st.genError ? `<div class="art-inline-error" role="alert">${icon('info')}<div class="grow"><b>画图失败</b><div>${esc(st.genError)}</div></div>${st.genErrorCode === 'IMAGE_MODEL_NOT_CONFIGURED' ? '<a class="btn secondary sm" href="#/settings">去设置配置画图模型</a>' : `<button type="button" class="btn secondary sm" data-art-action="generate">${icon('refresh')} 重试</button>`}</div>` : ''}
       </div>
     </section>`;
@@ -358,11 +445,24 @@ export async function renderArt(container, ctx) {
       ${modelWarnHtml()}
       ${st.projectError ? `<div class="import-error" role="alert">${icon('info')}<div class="grow"><b>作品数据加载失败</b><div>${esc(st.projectError)}</div></div><button type="button" class="btn secondary sm" data-art-action="reload-project">${icon('refresh')} 重试</button></div>` : ''}
       ${(!p || st.projectLoading) ? `<div class="loading-block"><span class="spinner"></span> 正在读取作品、人物与图片库…</div>` : `
-        <div class="art-layout">
-          ${setupPanelHtml()}
-          <section class="art-panel card art-result-panel" id="artResultPanel" aria-label="生成结果">${resultCardHtml()}</section>
+        <div class="art-summary-bar card">
+          <div class="art-summary-main"><span class="art-summary-label">${icon('sliders')} 当前配置</span><div class="art-summary-items">${configSummaryHtml()}</div></div>
+          <button type="button" class="btn secondary art-drawer-toggle" data-art-action="toggle-drawer" aria-expanded="${st.drawerOpen}" aria-controls="artDrawerPanel">${icon('sliders')} ${st.drawerOpen ? '收起生成设置' : '生成设置'}</button>
         </div>
-        ${galleryHtml()}
+        <div class="art-layout art-layout-single">
+          <section class="art-panel card art-result-panel" id="artResultPanel" aria-label="生成结果">
+            <div class="art-result-topbar">
+              <div><h2 class="art-section-title">${icon('image')} 生成结果</h2><p class="tiny muted art-section-sub">每次点击「开始画图 / 重画」只生成一张图片、只调用一次图像模型；失败会给出错误提示，不会产生多张候选。</p></div>
+              <div class="row gap-8 wrap art-result-primary">
+                <button type="button" class="btn primary" data-art-action="generate" ${st.genBusy || !st.models.image ? 'disabled' : ''}>${st.genBusy ? '<span class="spinner sm"></span> 正在画图…' : `${icon('sparkles')} 开始画图`}</button>
+                ${st.images.some((x) => x.id === st.resultId) ? `<button type="button" class="btn secondary" data-art-action="redraw" ${st.genBusy ? 'disabled' : ''} title="按已保存的画面情节描述与画风再生成一张">${icon('refresh')} 重画</button>` : ''}
+              </div>
+            </div>
+            ${resultCardHtml()}
+          </section>
+          ${galleryHtml()}
+        </div>
+        ${drawerHtml()}
       `}
     </div>`;
   }
@@ -375,8 +475,7 @@ export async function renderArt(container, ctx) {
   // ------------------------------------------------------------------ 动作
   function updateSceneCount() { const c = container.querySelector('#artSceneCount'); if (c) c.textContent = `${st.scene.length}/1200`; }
   function syncGenerateBtn() {
-    const btn = container.querySelector('[data-art-action="generate"]');
-    if (btn) btn.disabled = Boolean(st.genBusy || !st.models.image);
+    container.querySelectorAll('[data-art-action="generate"]').forEach((btn) => { btn.disabled = Boolean(st.genBusy || !st.models.image); });
     const polish = container.querySelector('[data-art-action="gen-scene"]');
     if (polish && st.mode === 'freeform') polish.disabled = Boolean(st.sceneBusy || !st.scene.trim());
   }
@@ -388,8 +487,9 @@ export async function renderArt(container, ctx) {
       if (!st.selectedCharId) { toast('请先选择一位人物', 'warn'); return; }
     } else if (!st.scene.trim()) { toast('请先写下画面描述，再让 AI 写得更具体', 'warn'); return; }
     if (st.scene.trim().length > 1200) { toast('画面情节描述不能超过 1200 字', 'warn'); return; }
+    const refIds = orderedRefIds();
     const body = st.mode === 'character'
-      ? { characterId: st.selectedCharId, ...(st.chapterId ? { chapterId: st.chapterId } : {}), ...(st.hint.trim() ? { hint: st.hint.trim() } : {}) }
+      ? { characterId: st.selectedCharId, ...(refIds.length ? { chapterIds: refIds } : {}), ...(st.hint.trim() ? { hint: st.hint.trim() } : {}) }
       : { freeform: true, hint: st.scene.trim() };
     st.sceneBusy = true; render();
     try {
@@ -710,8 +810,37 @@ export async function renderArt(container, ctx) {
     if (action === 'set-mode') {
       const mode = btn.dataset.value === 'freeform' ? 'freeform' : 'character';
       if (st.mode === mode) return;
-      st.mode = mode; st.scene = ''; st.hint = ''; st.chapterId = ''; st.sceneError = ''; st.sceneErrorCode = ''; st.genError = ''; st.genErrorCode = '';
+      st.mode = mode; st.scene = ''; st.hint = ''; st.chapterIds = []; st.chapterPickerOpen = false; st.chapterSearch = ''; st.sceneError = ''; st.sceneErrorCode = ''; st.genError = ''; st.genErrorCode = '';
       render(); return;
+    }
+    if (action === 'toggle-drawer' || action === 'close-drawer') {
+      const wantOpen = action === 'toggle-drawer' ? !st.drawerOpen : false;
+      if (st.drawerOpen === wantOpen) return;
+      st.drawerOpen = wantOpen;
+      render();
+      setTimeout(() => {
+        if (!isActive()) return;
+        const target = wantOpen ? container.querySelector('#artDrawerPanel .app-drawer-close') : container.querySelector('.art-drawer-toggle');
+        try { target?.focus(); } catch { /* ignore */ }
+      }, 0);
+      return;
+    }
+    if (action === 'toggle-chapter-picker') {
+      st.chapterPickerOpen = !st.chapterPickerOpen;
+      render();
+      setTimeout(() => {
+        if (!isActive()) return;
+        const target = st.chapterPickerOpen ? container.querySelector('#artChapterSearch') : container.querySelector('[data-art-action="toggle-chapter-picker"]');
+        try { target?.focus(); } catch { /* ignore */ }
+      }, 0);
+      return;
+    }
+    if (action === 'remove-ref-chapter') {
+      const id = btn.dataset.id;
+      st.chapterIds = st.chapterIds.filter((x) => x !== id);
+      syncRefPickerDom();
+      const sum = container.querySelector('.art-summary-items'); if (sum) sum.innerHTML = configSummaryHtml();
+      return;
     }
     if (action === 'pick-character') { st.selectedCharId = btn.dataset.id; st.sceneError = ''; st.sceneErrorCode = ''; st.genError = ''; st.genErrorCode = ''; render(); return; }
     if (action === 'extract-characters') {
@@ -765,6 +894,7 @@ export async function renderArt(container, ctx) {
       if (defBtn) defBtn.disabled = Boolean(st.defaultBusy || !(st.stylePresetId || st.stylePrompt.trim()));
       return;
     }
+    if (t.id === 'artChapterSearch') { st.chapterSearch = t.value; const list = container.querySelector('#artRefList'); if (list) list.innerHTML = chapterPickerListHtml(); return; }
     if (t.id === 'artResCaption') { st.resultEdit.caption = t.value; return; }
     if (t.id === 'artResScene') { st.resultEdit.sceneDescription = t.value; return; }
   };
@@ -772,7 +902,20 @@ export async function renderArt(container, ctx) {
   const onChange = async (ev) => {
     const t = ev.target;
     if (t.id === 'artProject') { if (t.value) await selectProject(t.value); return; }
-    if (t.id === 'artChapter') { st.chapterId = t.value; return; }
+    if (t.matches?.('input[data-art-ref-chapter]')) {
+      const id = t.value;
+      if (!id) return;
+      const set = new Set(st.chapterIds);
+      if (t.checked) {
+        if (set.size >= MAX_REF_CHAPTERS && !set.has(id)) { t.checked = false; toast(`参考章节最多选择 ${MAX_REF_CHAPTERS} 章`, 'warn'); return; }
+        set.add(id);
+      } else set.delete(id);
+      // 始终按章号顺序保存
+      st.chapterIds = orderedChapters().filter((c) => set.has(c.id)).map((c) => c.id);
+      syncRefPickerDom();
+      const sum = container.querySelector('.art-summary-items'); if (sum) sum.innerHTML = configSummaryHtml();
+      return;
+    }
     if (t.id === 'artUpload') {
       const file = t.files?.[0]; t.value = '';
       if (file) await uploadLocal(file);
@@ -781,6 +924,7 @@ export async function renderArt(container, ctx) {
   };
 
   const onKeydown = (ev) => {
+    if (ev.key === 'Escape' && st.drawerOpen) { ev.preventDefault(); st.drawerOpen = false; render(); setTimeout(() => { if (isActive()) container.querySelector('.art-drawer-toggle')?.focus(); }, 0); return; }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's' && ev.target.id === 'artResScene') { ev.preventDefault(); saveResult(); }
   };
 

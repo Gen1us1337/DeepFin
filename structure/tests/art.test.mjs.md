@@ -28,3 +28,7 @@ npm.cmd test                       # 全量（91 用例）
 
 ## 里程碑 6 增补
 - 第 4 用例末尾新增旧记录宽高回填断言：直接用 `app.services.projectStore.mutateImageIndex` 写入两条 width/height=null 的旧记录（`img_legacy_old` 有真实 `build/icon.png` 文件；`img_legacy_missing` 文件不存在），`GET /projects/:id/images` 后：前者 width/height 回填为 256 并写回 `images.json`，再次读取保持 256；后者仍为 null 且请求不报错。
+
+## v0.5.0 增补
+- 画面情节描述用例适配 `chapterId` 兼容（返回新增 chapterIds）；新增「参考章节多选（≤5、去重、按章号顺序、每章 ≤1500 字、旧 chapterId 兼容、合并去重、超 5/非数组/非法元素 400、不存在 404 且不调用模型）与每次只生成一张（生成调用一次、上游 batch_size=1、只新增 1 张图片）」用例。
+

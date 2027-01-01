@@ -50,3 +50,8 @@ if (window.deepfinDesktop?.isDesktop) console.log('运行在知鱼 DeepFin 桌�
 
 ## v0.4.2 合并收尾增补（保存桥 saveFile）
 - deepfinDesktop.saveFile(payload) -> Promise：仅接受 data 为 ArrayBuffer 或 TypedArray（否则返回 {saved:false,error:'文件内容无效'}）；filters 仅保留 {name, extensions[]}；以 ipcRenderer.invoke('file:save', {suggestedName, filters, data}) 交给主进程。仍不暴露 ipcRenderer/fs；渲染层无法指定任意保存路径（DEEPFIN_SAVE_DIR 仅来自主进程环境变量）。
+
+## v0.5.0 增补（关闭提示框 ack 白名单）
+- 新增 `deepfinDesktop.ackCloseRequest(payload)`：仅取 `requestId` 字符串（截断 120 字）→ `ipcRenderer.send('close:ack', { requestId })`。
+- `onCloseDismiss(cb)` 回调改为传入主进程 payload（`{requestId}`）；其余白名单 IPC 不变。
+

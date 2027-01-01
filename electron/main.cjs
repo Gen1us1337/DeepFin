@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const { collectActiveTasks, buildClosePrompt, nextCloseAction, fitWindowBounds } = require('./closeFlow.cjs');
+const { collectActiveTasks, buildClosePrompt, nextCloseAction, fitWindowBounds, CloseGate } = require('./closeFlow.cjs');
 const { sanitizeFileName, sanitizeFilters, toBuffer, pickDefaultDir, writeExportFile } = require('./saveFlow.cjs');
 
 // ---------------------------------------------------------------------------
@@ -77,8 +77,20 @@ if (!gotLock) {
   let startupError = null;
   // v0.4.2 关闭流程状态
   let allowClose = false;
-  let closePending = null; // { win, stage:'prompt'|'confirm', tasks:[], mode:'renderer'|'native', timer }
+  let closePending = null; // { win, stage:'prompt'|'confirm', tasks:[], mode:'renderer'|'native', requestId, acked }
+  let closeSeq = 0;
   const CLOSE_RENDERER_TIMEOUT_MS = 1500;
+  // v0.5.0：关闭提示框应答闸门——渲染层显示后立即 ack（close:ack）取消 1.5s 原生回退，避免双弹。
+  const closeGate = new CloseGate({
+    timeoutMs: CLOSE_RENDERER_TIMEOUT_MS,
+    onFallback: (requestId) => {
+      const pending = closePending;
+      if (!pending || pending.requestId !== requestId || pending.mode !== 'renderer') return;
+      pending.mode = 'native';
+      logStartup(`[close] renderer ack timeout; native fallback requestId=${requestId}`);
+      void runNativeCloseFlow(pending);
+    },
+  });
   const DEFAULT_WINDOW = Object.freeze({ width: 1100, height: 720, minWidth: 1100, minHeight: 720 });
 
   app.on('second-instance', () => {
@@ -197,7 +209,7 @@ if (!gotLock) {
   }
 
   function clearClosePending() {
-    if (closePending?.timer) { try { clearTimeout(closePending.timer); } catch { /* ignore */ } }
+    try { closeGate.finish(); } catch { /* ignore */ }
     closePending = null;
   }
 
@@ -251,8 +263,8 @@ if (!gotLock) {
         const choice = await nativeClosePrompt(pending.win, pending.stage, pending.tasks);
         if (closePending !== pending) return;
         const action = nextCloseAction({ stage: pending.stage, choice, hasActiveTasks: pending.tasks.length > 0 });
-        if (action === 'minimize') { clearClosePending(); dismissRendererCloseDialog(pending.win); try { if (pending.win && !pending.win.isDestroyed()) pending.win.minimize(); } catch { /* ignore */ } return; }
-        if (action === 'cancel') { clearClosePending(); dismissRendererCloseDialog(pending.win); return; }
+        if (action === 'minimize') { clearClosePending(); dismissRendererCloseDialog(pending.win, pending.requestId); try { if (pending.win && !pending.win.isDestroyed()) pending.win.minimize(); } catch { /* ignore */ } return; }
+        if (action === 'cancel') { clearClosePending(); dismissRendererCloseDialog(pending.win, pending.requestId); return; }
         if (action === 'confirm') { pending.stage = 'confirm'; continue; }
         approveAndClose(pending.win);
         return;
@@ -260,36 +272,37 @@ if (!gotLock) {
     } catch { clearClosePending(); }
   }
 
-  function dismissRendererCloseDialog(win) {
+  function dismissRendererCloseDialog(win, requestId) {
     try {
-      if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) win.webContents.send('close:dismiss');
+      if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) win.webContents.send('close:dismiss', { requestId: requestId || null });
     } catch { /* ignore */ }
   }
 
   function sendCloseRequestToRenderer(pending) {
     const win = pending.win;
-    const payload = buildClosePrompt({ stage: pending.stage, tasks: pending.tasks });
-    const fallback = () => {
+    const payload = { ...buildClosePrompt({ stage: pending.stage, tasks: pending.tasks }), requestId: pending.requestId };
+    const fallbackNow = () => {
       if (closePending !== pending || pending.mode !== 'renderer') return;
+      closeGate.finish();
       pending.mode = 'native';
-      if (pending.timer) { try { clearTimeout(pending.timer); } catch { /* ignore */ } pending.timer = null; }
       void runNativeCloseFlow(pending);
     };
     pending.mode = 'renderer';
-    if (pending.timer) { try { clearTimeout(pending.timer); } catch { /* ignore */ } }
-    pending.timer = setTimeout(fallback, CLOSE_RENDERER_TIMEOUT_MS);
+    pending.acked = false;
+    closeGate.begin(pending.requestId);
     try {
       const wc = win && !win.isDestroyed() ? win.webContents : null;
-      if (!wc || wc.isDestroyed() || wc.isCrashed?.()) { fallback(); return; }
+      if (!wc || wc.isDestroyed() || wc.isCrashed?.()) { fallbackNow(); return; }
       wc.send('close:request', payload);
-    } catch { fallback(); }
+    } catch { fallbackNow(); }
   }
 
   function requestClose(win) {
     if (!win || win.isDestroyed()) return;
-    if (closePending) return; // 弹窗已打开/等待选择：防重复叠加
+    if (closePending) return; // 弹窗已打开/等待选择：防重复叠加，也不重开定时器
     const tasks = activeTasksSnapshot();
-    closePending = { win, stage: 'prompt', tasks, mode: 'renderer', timer: null };
+    closeSeq += 1;
+    closePending = { win, stage: 'prompt', tasks, mode: 'renderer', requestId: `close_${Date.now().toString(36)}_${closeSeq}`, acked: false };
     try {
       if (win.isMinimized()) win.restore();
       if (!win.isVisible()) win.show();
@@ -397,6 +410,21 @@ if (!gotLock) {
   ipcMain.on('window:close', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) win.close(); // 统一走 'close' 拦截（弹提示框）
+  });
+  // v0.5.0：渲染层关闭提示框「已显示」确认（受控频道）。收到即取消 1.5s 原生回退定时器；
+  // 若原生回退已弹出（迟到 ack）则通知渲染层收起应用内弹窗，保证同一时间只有一个提示框。
+  ipcMain.on('close:ack', (event, payload) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || (mainWindow && win !== mainWindow)) return;
+    const requestId = payload && typeof payload.requestId === 'string' ? payload.requestId : null;
+    const action = closeGate.ack(requestId);
+    if (action === 'cancel-timer') {
+      if (closePending && closePending.win === win) closePending.acked = true;
+      logStartup(`[close] renderer ack received; fallback timer canceled requestId=${requestId}`);
+    } else if (action === 'dismiss-renderer') {
+      dismissRendererCloseDialog(win, requestId);
+      logStartup(`[close] late ack requestId=${requestId}; renderer close dialog dismissed`);
+    }
   });
   // v0.4.2：渲染层关闭提示框的选择回传（受控频道，仅当前待处理窗口有效）
   ipcMain.on('close:respond', (event, payload) => {

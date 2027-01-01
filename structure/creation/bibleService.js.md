@@ -44,3 +44,10 @@ const r = await bibleService.updateFromChapter(pid, { source:'manual_update' });
 ### 增补（v0.2.0）
 - `updateFromChapter(projectId, {chapterId, signal, source='auto_update', override=null}) -> {storyBible,changes,summary,chapterId,chapterNumber,chapterSummary,endingState,warnings,model}`：`this.llm.ensureConfigured('bible.update', override)`；`llm.chatJson({messages, taskId:'bible.update', override, temperature:0.2,maxTokens:8192,timeoutMs:180000,retries:1,signal})`（移除硬编码 thinking:false）。其余合并/摘要/manual 逻辑不变。
 
+
+## v0.5.0 增补（口吻字段持久化）
+- `CHARACTER_TEXT_LIMITS` 新增 `speechAvoid: 120`；`normalizeCharacter(raw, base, nowIso)` 新增 `speechExamples`（raw.speechExamples / raw.speech_examples → toStrArray maxItems 3 maxLen 120；缺省保留 base 或 []）与 `speechAvoid`（pick 120；兼容 snake_case；缺省保留 base 或 ''）；`deriveCharacterText` 的 detailed 兜底补充「口吻示范」「禁用腔调」。
+- `buildBibleFromOutline` 初始化人物时传入 outline 的 speechExamples/speechAvoid（保留 base 旧值）。
+- `mergeBibleUpdate` 新增人物传入 speechExamples/speechAvoid（清洗器不产出时为空）；已有旧字段不变。
+- `PUT /story-bible`（patch.characters）经 normalizeCharacter 可写入/清空这两个字段；人物 API 返回 story-bible/characters 时带出。
+

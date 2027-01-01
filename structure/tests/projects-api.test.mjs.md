@@ -75,3 +75,9 @@ npm.cmd test
 
 ## v0.4.2 合并收尾增补
 - 原「新建只有 1 章」用例 plannedChapters: 1 改为 2（新规则要求 ≥2）；其余断言不变。更完整的计划章数校验/旧数据兼容在 tests/planned-chapters.test.mjs（v0.4.2 合并收尾增补）。
+
+## v0.5.0 增补
+- 版本/UA 断言 0.5.0；更新检查 mock 最新版 v0.6.0（currentVersion 0.5.0 / latest 0.6.0 / hasUpdate true 等）。
+- 人物形象图旧接口断言 `batch_size=1`（每次单张）。
+- 新增「全自动连写 limit/after 校验与默认值；limit=1 写完本章暂停→继续开启新一批（计数清零）；limit 超剩余按剩余」与「after=cancel 达到 limit 优雅结束；跳过已有章不计数；一次性写完本章后暂停/取消/撤销；立即取消仍中断（stopReason=user-cancel）」；断言 state/result 字段 limit/after/batchWritten/writtenThisRun/limitReached/afterChapterAction/stopReason；旧 autowrite.json 兼容。
+

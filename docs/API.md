@@ -1910,3 +1910,29 @@ v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的
 - 说明：`rating/note` 变化不会自动触发重新归纳；下一次分析书籍完成或手动「重新归纳」时生效。
 
 
+
+---
+
+## v0.5.0 增补（抽屉入口 / 参考章节多选 / 连写限额 / 去 AI 味）
+
+### 画面情节描述（参考章节多选）
+- `POST /api/v1/projects/:id/scene-description` 新增可选 `chapterIds: string[]`（≤5 个非空字符串，去重；**原始数组长度 >5 → 400 VALIDATION_ERROR**，空串/非字符串 → 400）。兼容旧 `chapterId`；两者可同时传，合并去重后仍 ≤5（否则 400）。
+- 章节不存在 → 404 `CHAPTER_NOT_FOUND`（details.chapterId/chapterIds），不调用模型。按章节 `index` 升序读取正文摘录：每章 ≤1500 字、合计 ≤4500 字，带 `【第 N 章 标题】` 拼进提示词（`prompts.buildSceneDescriptionMessages` 的 chapterText 上限 4600 字符）。
+- 返回新增 `chapterIds`（按章号顺序的实际参考章节）；`chapterId` 保留为旧单值兼容（多选时为首章，无则 null）。
+- 生成图片 `POST /api/v1/projects/:id/images/generate` 与旧人物接口 `POST /api/v1/projects/:id/characters/:cid/image/generate`：每次请求只调用 1 次图像生成、只保存 1 张（上游 `batch_size: 1`，即 `n:1`；无多张/多候选参数）；失败仍走原有换尺寸/备用模型重试，不产生多张。
+
+### 全自动连写（limit / after / 一次性指令）
+- `POST /api/v1/projects/:id/auto-write`：`fromChapterId?` 之外新增可选 `limit`（`'all'` 默认 | 正整数，1=写完本章）与 `after`（`'pause'` 默认 | `'cancel'`）；非法 → 400 `VALIDATION_ERROR`（details.field=limit/after）。limit 超过剩余按剩余算；默认 all/pause 与旧行为一致。
+- 语义：只统计本次**新写完**的章（已有正文在 start 时就不进入 pending，不计数）；每写完一章（含自检/圣经更新后）检查：一次性指令 → limit。
+  - after=pause：达到 limit 置 `paused`（任务仍 active，可继续）；`POST .../auto-write/resume` 开启新一批（`batchWritten=0`、`limitReached=false`，额度仍同一 limit）。
+  - after=cancel：优雅结束（`active=false`，`result.stopReason='limit-cancel'`，任务 completed，已写章节保留，不中断当前已完成章）。
+  - 剩余不足时写完自然结束（`stopReason='all-done'`），不误判为达到上限停止。
+- `POST /api/v1/projects/:id/auto-write/stop-after-chapter`：body `{ action: 'pause' | 'cancel' | null }`（null/省略=撤销；其它值 400）。仅对运行中任务有效（否则 409 `AUTO_WRITE_NOT_ACTIVE`）；不打断当前生成，在本章写完后生效：pause 置 paused（可继续）；cancel 优雅结束（`result.stopReason='after-chapter-cancel'`，active=false，已写保留，可再次开始）。
+- `POST .../auto-write/cancel`（立即取消）保留：abort 当前 LLM 请求，任务 completed + `result.cancelled=true` + `result.stopReason='user-cancel'`。
+- `GET/POST` 状态与 `autowrite.json` 新增字段：`limit`、`after`、`batchWritten`、`writtenThisRun`、`limitReached`、`afterChapterAction`、`stopReason`（取值 all-done | limit-pause | limit-cancel | after-chapter-pause | after-chapter-cancel | user-pause | user-cancel | interrupted | error）；旧 autowrite.json 缺字段时按默认值补齐（all/pause/0/false/null）。
+- result 新增：`limit`、`after`、`batchWritten`、`writtenThisRun`、`limitReached`、`stopReason`（旧字段 writtenChapterIds/skippedChapterIds/cancelled/nothingToDo/totalPending/warnings 保留）。
+
+### 人物口吻字段（可选，旧数据兼容）
+- 大纲人物卡与人物图鉴新增可选 `speechExamples: string[]`（最多 3 句，每句 ≤120 字；提示词取 2 句作口吻示范）与 `speechAvoid: string`（禁用腔调 ≤120 字）。`PUT /projects/:id/story-bible` 的 characters 可读写这两个字段；缺省/旧档案为空数组/空串，不报错。
+- 写作/编辑上下文：新增人物口吻卡（speechTics 优先，缺省用 traits/detailed 组合；每人 ≤300 字）与最近原文锚点（上一章结尾 1300 字 + 开头 300 字 + 上上章结尾 500 字，总长 ≤2400 字）；`buildRecap` 的上一章结尾由 800→1300 字并补开头 300 字；口味档案结论后附 2–4 条原文口吻锚点（每条 ≤80 字，跳过升华/金句型）；检索例句改为最多 3 条短锚点（`[叙述/对话/情节] “原文≤110字”`，不含书名/场景鉴赏格式）。上述均在 user 易变尾部，固定 system 前缀保持稳定（缓存友好）。
+

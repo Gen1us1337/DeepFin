@@ -22,3 +22,7 @@ node --test --test-concurrency=1 tests/style-enhance.test.mjs
 - 参考书档案的 `povStyles` 与逐章 `sceneType` 来自 `createTasteMockHandler` 的 chapter / chapter-reduce 分支（林晚、第三人称限知；对话场景来自含引号的章节）。
 - 作品创建必须至少一个 profileId（`profileIds: []` 会被 400 拒绝）；「无口吻档案」场景用 `/demo/seed` 后的 `profileIds:['global']`。
 - 测试只访问本地 mock 上游并清理临时目录。
+
+## v0.5.0 增补
+- 例句格式断言由「（对话·」改为短标签「[对话]」（formatExamplesForPrompt 去鉴赏格式）；其余 S3/S6/S4/S5 断言未变。
+

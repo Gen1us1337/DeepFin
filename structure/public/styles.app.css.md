@@ -107,3 +107,11 @@
 
 ### v0.4.2 合并收尾增补（改存提示弹窗样式）
 - 追加 .modal-save-fallback：.save-fallback-note（13.5px 说明）、.save-fallback-path（完整路径块：等宽 13px、user-select:all、自动换行、最大高 160px 内滚）、.save-fallback-filename（12px 辅助说明）。主题变量、无内联样式。
+
+## v0.5.0 增补（放松排版 + 浮层抽屉）
+- 文末 `v0.5.0` 段：通用抽屉 `.app-drawer-overlay/.app-drawer/.app-drawer-head/.app-drawer-title/.app-drawer-close/.app-drawer-body/.drawer-entry-btn`（fixed 遮罩 z-index 90、抽屉 93、宽 380/max-width calc(100vw-48px)、桌面壳 top 38px、入场动画在 prefers-reduced-motion 关闭）；三处页面字号/行高/控件基线（正文 14px、行高 1.65、`.tiny/.field-note/.chip-mini/.opt/.tab-count/.tag` ≥12px、按钮/输入/分段 36px、`.btn.sm` 34、`.btn.lg` 36、`.icon-btn` 34/.sm 32）；`.page-head` gap 14px。
+- 创作台：`.main .view:has(> .studio-page)` 100% 高；`.studio-page` 100% 高（非 desk-mode 浏览器 100vh）、`.studio-toolbar/.studio-drawer-btn/.studio-workspace/.studio-drawer-overlay/.studio-drawer`（工作区内 absolute 浮层 380px/最大 calc(100%-48px)）；消息/气泡/草稿卡/chips/连写卡/抽屉内人物卡/圣经 `.bfield` 单列/大纲 `.outline-fields`/设置面板样式；`.studio-drawer .bible-card` 等字号≥12px。
+- 画图工坊：`.art-page` padding、`.art-summary-bar`（relative z-index 92）、`.art-summary-item/.art-drawer-toggle/.art-layout-single/.art-result-topbar/.art-result-fields/.art-result-actions/.art-panel.card/.art-setup`、`.art-ref-chapters/.art-ref-toggle/.ref-chip/.ref-chip-x/.art-ref-picker/.art-ref-list/.art-ref-group/.art-ref-option/.art-ref-no/.art-ref-title` 等。
+- 单书页：`.report-page` padding 20×26、`.book-head.book-head-compact`（relative z-index 92；flex、标题 22px、操作区右对齐/≤900px 全宽换行）、`.book-drawer`（封面 72×96、`.bh-main/.bh-meta/.bh-time/.bh-rating/.bh-run/.book-info-section/.book-info-title/.bh-mode`）、`.book-tabs/.book-tab`、report-grid/report-main gap 16、`.pref-ex-title/.tone-sub/.persona-ex/.ev-src/.chapter-more` ≥12px、`.report-page .card` radius 16。
+- 未改其它页面布局结构；无 zoom/transform:scale；亮/暗均使用现有 CSS 变量。
+

@@ -82,3 +82,11 @@ node tests/ui/desktop-smoke.mjs
 - 目标路径：若环境变量 DEEPFIN_SAVE_DIR 非空（仅自动化/自测钩子，跳过原生对话框）→ path.resolve(testDir)/suggestedName；否则 pickDefaultDir({candidates:[app.getPath('desktop'), downloads, documents], exportsDir: path.join(dataDir,'exports')}) 选真实可写默认目录 → dialog.showSaveDialog(win,{title:'保存文件',defaultPath,filters})；取消返回 {saved:false,canceled:true}。
 - 写入：writeExportFile(targetPath, buffer, {exportsDir})；权限/只读/同名文件夹错误自动回退 <dataDir>/exports（重名加 (2) 等），返回 {saved:true,path,fallback,originalPath}；其它 IO 错误/回退仍失败返回 {saved:false,error:中文}；异常不吞，logStartup 记录 [save] saved|fallback|error（仅路径/字节数，不含内容/密钥）。
 - 单测 tests/save-flow.test.mjs；桌面冒烟用 DEEPFIN_SAVE_DIR 验证正常落盘与只读目标回退。
+
+## v0.5.0 增补（关闭提示框 ack 与单框保证）
+- `closePending` 新增 `requestId`（`close_<ts>_<seq>`）与 `acked`；`closeGate = new CloseGate({timeoutMs:1500, onFallback})`：超时回调置 mode=native、写启动日志 `[close] renderer ack timeout; native fallback requestId=…` 后调用 `runNativeCloseFlow`。
+- `sendCloseRequestToRenderer(pending)`：payload 追加 `requestId`；`closeGate.begin(pending.requestId)`；webContents 异常时立刻走 native 回退；不再用裸 setTimeout/pending.timer。
+- 新增 `ipcMain.on('close:ack', (event, payload))`（仅主窗口，requestId 截断）：`cancel-timer` → 标 acked 并记日志 `[close] renderer ack received; fallback timer canceled requestId=…`；`dismiss-renderer` → `dismissRendererCloseDialog(win, requestId)` 并记 `[close] late ack requestId=…; renderer close dialog dismissed`。
+- `dismissRendererCloseDialog(win, requestId)` 发 `close:dismiss {requestId}`；`runNativeCloseFlow` 的 minimize/cancel 分支带 requestId；`clearClosePending()` 调 `closeGate.finish()`；`requestClose` 在已有 closePending 时直接 return（不叠框/不重开计时）；confirm 阶段重发会 `closeGate.begin` 重置回退。
+- 其余窗口/保存/后端逻辑不变；日志只记 requestId/阶段，不含文件内容或密钥。
+

@@ -528,3 +528,39 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - `docs/API.md`：`POST /projects` `plannedChapters(大于 1 的整数,不设上限,默认12)`；`PATCH /projects/:id` 说明旧值兼容；`PUT /projects/:id/outline` 上限随 plannedChapters 动态放宽的公式。
 - **测试**：`tests/planned-chapters.test.mjs` 4 用例（0/1/2.5/字符串/null 等 400；2/12/250/100000 创建回读；PATCH 1 400 / 300 成功；旧数据 1 读取与更新其它字段保留；sanitizeOutline 默认接受 120 章/25 卷且显式上限可截断；PUT outline 250 章作品保存 25 卷/120 章并回读一致，260 卷/101 卷超限 400）；`tests/projects-api.test.mjs` 既有 plannedChapters:1 改 2；E2E 新建作品步骤断言 min=2/无 max/默认 12/标签文案与填 1 报错。
 - **最终验证（v0.4.2 合并收尾）**：`npm test` **163/163 通过**（100.3s；148 旧 + 5 close-flow + 6 save-flow + 4 planned-chapters）；浏览器 E2E **46/46 步通过**（305.6s；84 次截图/82 个浏览器 PNG）；desktop-smoke 结果见 `docs/DESKTOP.md §19`。
+
+---
+
+## §21 v0.5.0：UI 放松 + 入口化（三处）/ 抽屉 / 参考章节多选 / 连写新选项 / 去 AI 味展示点
+
+### 通用浮层抽屉
+- 三处页面共用样式：`.app-drawer-overlay`（fixed 遮罩，z-index 90；桌面壳 top 38px）、`.app-drawer`（fixed 右侧、宽 380px、窄窗口 `max-width: calc(100vw - 48px)`、z-index 93）、`.app-drawer-head/.app-drawer-title/.app-drawer-close/.app-drawer-body`；创作台的 `.studio-drawer-overlay/.studio-drawer` 改为工作区内 `.studio-workspace` 的 absolute 浮层（z-index 40/41），不盖顶部工具条，不挤压中间。
+- 开合：点入口展开；再点同一入口 / × / 遮罩 / Esc 收起；同时只开一个（`st.drawer` 单值）；默认全部收起；入口 `aria-expanded` + `aria-controls`；打开后焦点到抽屉关闭按钮，关闭后回到原入口；Esc 由各页 keydown 处理；遮罩/关闭按钮均带 `data-*-action` 可点。
+- 入口按钮（画图工坊 `.art-drawer-toggle`、单书页 `.book-info-toggle`）z-index 高于遮罩（书页头部/画图摘要条 `position:relative; z-index:92`），画图与书页在抽屉打开时仍可点同一入口收起；抽屉本体内可滚动、`scrollbar-gutter: stable`。
+
+### 创作台 `public/js/pages/work.js`
+- 顶部（`#studioTop`）：返回 / 作品名 / 状态标签（模式、节奏、同人来源书）/ 导出 / 删除作品；原写作模式+创作节奏分段与说明移入「作品设置」抽屉（`settingsPanelHtml()`：模式/节奏分段 + 说明 + 题材/每章字数/计划章数/视角摘要）。
+- 结构：`paintShell()` → `#studioTop` + `#studioDrawerBar`（`.studio-toolbar`）+ `.studio-workspace`（`#studioCenter` + `#studioDrawer`）；`renderLeft()`/`renderRight()` 改为重绘入口栏+抽屉的包装；新增 `chaptersPanelHtml() / settingsPanelHtml() / renderDrawerBar() / renderDrawer() / setDrawer(k,{focus}) / renderRightBody()`（按 `st.drawer` 分发）；状态 `st.drawer: null|'chapters'|'characters'|'outline'|'bible'|'settings'`，移除 `rightTab/chaptersCollapsed`。
+- 入口栏 5 项：章节（数量）/ 人物（数量）/ 大纲（待确认圆点）/ 故事圣经 / 作品设置；> `data-studio-action="drawer" data-drawer="..."`。点击章节行 → `openChapter()` 自动清空 `st.drawer` 后打开阅读/写作视图；`generateOutline()` 完成自动切到 `st.drawer='outline'`。
+- 全自动连写卡（`autoBannerHtml`，中间更宽松）：`st.autoLimitMode`（all|current|custom）、`st.autoCustomN`（localStorage `deepfin.autowrite.customN`，默认 5）、`st.autoAfter`（pause|cancel）。开始前分段「本次连写」「写完后」+ 自定义 N 输入 `#autoCustomN` + 按钮文案 `data-auto-start-label`；开始 POST `{limit, after}`。运行中显示本批/本次计数、剩余、进度；`auto-stop-after`（pause/cancel/空=撤销）调 `POST .../stop-after-chapter` 并显示待生效 tag 与撤销；「立即取消连写（中断当前生成）」保留 `auto-cancel`。轮询 key 含 currentChapterId/paused/cancelling/batchWritten/stopReason/afterChapterAction；结束 toast 区分 limit-cancel/after-chapter-cancel/user-cancel/完成。
+- 故事圣经人物卡新增字段：口癖（`speechTics`）、口吻对话示范（`speechExamples` textarea 每行一句最多 3 句）、禁用腔调（`speechAvoid`）；`onInput` 对 speechExamples 按行切数组；人物详情弹窗显示「口吻设定」（口癖/口吻示范/禁用腔调）。所有字段单列纵向 `.bfield`；大纲摘要 `.outline-fields` 单列。
+
+### 画图工坊 `public/js/pages/art.js`
+- 页头下新增 `.art-summary-bar`（当前配置摘要：模式/人物或自由创作/参考几章或仅大纲/画风/画幅/每次 1 张 + 「生成设置」入口）；中间 `.art-layout.art-layout-single` = `#artResultPanel`（`.art-result-topbar` 含「开始画图」「重画」+ 说明「每次只生成一张、只调用一次图像模型」+ `resultCardHtml()`）→ `#artGallery`。
+- `setupPanelHtml()` 现在只在抽屉里渲染（`drawerHtml()`，`st.drawerOpen` 默认 false）；参考章节 #artChapter 单选改为 `chapterPickerHtml()`：`[data-art-action="toggle-chapter-picker"]` 按钮、已选 `.ref-chip` + `.ref-chip-x` 移除、可搜索 `#artChapterSearch`、按 `volumeTitle` 分组复选列表 `#artRefList input[data-art-ref-chapter]`（最多 5，满 5 后未选禁用；空选=仅大纲；按章节 index 排序）。
+- 状态：`st.chapterIds: string[] / chapterPickerOpen / chapterSearch / drawerOpen`；`genScene()` 人物模式传 `chapterIds`（按章号顺序，非空时）；`syncRefPickerDom()` 局部刷新 chips/计数/列表并更新摘要；复选框 change 与移除动作都维护 `st.chapterIds` 顺序；切换作品/切模式清空已选与搜索。
+- 事件：`toggle-drawer / close-drawer / toggle-chapter-picker / remove-ref-chapter`；Esc 收起抽屉；输入 `#artChapterSearch` 局部过滤列表；`syncGenerateBtn()` 更新所有 generate 按钮（抽屉+中间各一个）。`redrawRecord/generate` 每点一次只发一次请求。
+
+### 单书页 `public/js/pages/book.js`
+- 顶部 `.book-head.book-head-compact`（`position:relative; z-index:92`）：状态标签（分析中/已分析/待分析/总评过期/示例数据）+ 书名 + 主按钮「开始/继续/重新开始分析」「立即总评」（保留准备中/禁用态 `actionIcon/actionLabel/prepDisabled`）+ 「书籍信息」入口 `.book-info-toggle[data-book-action="toggle-info"]`（`aria-expanded`）；`prepareCalloutHtml()` 仍在头部下方显示准备提示。
+- 书籍信息抽屉 `#bookInfoDrawer`：`infoDrawerHtml`（`state.drawerOpen`，默认 false）内含封面、标签、作者/字数/章数/原书插图数/格式、上次总评时间、我的评分（5 星+清除）/我的说明、本次用量 `.bh-run`、分析方式 `[data-book-mode]`、分析选项按钮+面板（含临时模型/分批等）、补充说明、编辑档案、历史版本按钮、`[data-book-price-estimate]` 费用估算、说明文字；版本/报告 tab 中心内容与 report-side 不动。
+- 状态 `state.drawerOpen`；动作 `toggle-info / close-info`；Esc 收起抽屉（`onBookKeydown` 开头）；打开聚焦抽屉关闭按钮，关闭回入口；`html()` 的 `.page` 带 `has-info-drawer` 类。
+- 报告内原有「历史版本」按钮保留；抽屉中新增同名入口（`data-book-action="profile-versions"`）。
+
+### 样式 `public/styles.app.css`（v0.5.0 段）
+- 三处页面字号/行高/控件：正文 14px、行高 1.65（气泡 1.7）；`.tiny/.field-note/.chip-mini/.opt/.tab-count/.tag` → 12px 起；`.btn` 36px（`.sm` 34、`.lg` 36）、`.input` 36px、`.seg` 36px、`.icon-btn` 34px（`.sm` 32px）；提示/标签字号不降低，新增抽屉与正文 14px。
+- 创作台：`.main .view:has(> .studio-page){height:100%}`；`.studio-page{height:100%; max-height:100%; min-height:0; padding:14px 18px 16px; gap:10px}`（非 desk-mode 浏览器用 100vh）；顶部/入口栏 flex:none；`.studio-workspace{position:relative; flex:1; min-height:0; display:flex}`；`.studio-center{flex:1; overflow-y:auto; scrollbar-gutter:stable}`。对话气泡 12×16、消息 gap 14、chips gap 8 可换行、草稿卡 `.draft-main` flex 换行 + `.draft-open` nowrap 防叠字；入口按钮 36px；连写卡 padding 14×16、选项分段/自定义 N 输入样式；抽屉内人物卡单列留白 14px、圣经 `.bfield` 单列、大纲单列。
+- 画图工坊：摘要条与结果 topbar、抽屉内 `.art-step` 分隔、参考章节/选择器/chips/复选列表样式。
+- 单书页：`.report-page` padding 20×26；`.book-head-compact` flex 布局、标题 22px、操作区右侧（≤900px 换行）；抽屉内封面 72×96、meta 12.5px、评分/用量卡、分析设置区；`.book-tabs`/`.book-tab` 最小高度 36px；报告与侧栏间距 16/14；全局最小 12px（旧 10–11.5px 元素在三处与抽屉内统一提升）。
+- 未改其它页面布局，仅 `.page-head` gap 14px 轻量调整；无 zoom/transform:scale。
+

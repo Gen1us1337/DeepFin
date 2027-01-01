@@ -111,6 +111,8 @@ function render(payload) {
   // 默认聚焦安全选项「最小化到任务栏」
   const prefer = host.querySelector('[data-close-choice="minimize"]') || host.querySelector('[data-close-choice]');
   try { prefer?.focus(); } catch { /* ignore */ }
+  // v0.5.0：弹窗已在屏幕上显示 → 立即 ack，主进程取消 1.5s 原生回退定时器（避免双弹）。
+  try { window.deepfinDesktop?.ackCloseRequest?.({ requestId: data.requestId }); } catch { /* ignore */ }
 }
 
 /** 初始化（仅桌面壳）：订阅主进程关闭提示请求；重复调用幂等。 */
@@ -124,5 +126,12 @@ export function initCloseDialog() {
     if (!current) lastFocus = document.activeElement;
     render(payload);
   });
-  try { desk.onCloseDismiss?.(() => { if (current) teardown(); }); } catch { /* ignore */ }
+  try {
+    desk.onCloseDismiss?.((payload) => {
+      if (!current) return;
+      // 只收起对应请求的弹窗，避免上一轮迟到的 dismiss 误关新提示框
+      if (payload?.requestId && current.requestId && payload.requestId !== current.requestId) return;
+      teardown();
+    });
+  } catch { /* ignore */ }
 }
