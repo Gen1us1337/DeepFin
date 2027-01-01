@@ -25,3 +25,8 @@
 - 进度信息来自列表摘要（`writtenChapters/plannedChapters/wordCount`）；创作台尚未上线（里程碑 4），当前作品均为 0 章进度。
 - 「已完结」筛选依据 `project.status === 'completed'`；当前后端新建作品默认 `status='draft'`（或 `writing/planning`），故通常为空。
 - 空状态区分「无作品」与「筛选无匹配」。
+
+## v0.3.1 增补（作品卡删除入口）
+- `workCard(w)` 改为 `<article class="work-card" data-work-card="id">`：`<a class="work-card-main">` 承载封面/标题/标签/进度；底部 `.work-foot` 独立为时间 + `.work-foot-actions`（`<a class="book-link">打开作品 →` + `<button class="card-delete" data-works-action="delete-project" data-id="id" data-delete-project="id" title/aria-label="删除作品《书名》">trash 删除</button>`）。
+- import `deleteProjectFlow`、`toast`；`onClick` 改为 async，新增 `delete-project` → 从 state.works 查作品后 `await deleteProjectFlow(project)`；确认/409/404/请求禁用/toast/列表与侧栏刷新统一由 deleteFlow.js + `works:changed` 完成。
+- 相关测试：tests/ui/real-ui.mjs（作品卡删除取消/409/确认、侧栏作品删除、截图）；tests/ui/desktop-smoke.mjs 不直接点击作品卡。

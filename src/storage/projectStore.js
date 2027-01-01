@@ -1,6 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { atomicWriteFile, readJson, writeJson, ensureDir, removePath } from '../core/atomic.js';
+import { atomicWriteFile, readJson, writeJson, ensureDir, removePath, exists } from '../core/atomic.js';
 import { AppError, ErrorCodes } from '../core/errors.js';
 
 const ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
@@ -161,7 +161,15 @@ export class ProjectStore {
   async deleteProject(id) {
     return this._exclusive(id, async () => {
       const project = await this.getProject(id);
-      await removePath(this._dir(id));
+      const dir = this._dir(id);
+      // v0.3.1：整作品目录级联删除（project.json / outline / story-bible / chapters / versions / images / 对话与连写状态等）；
+      // 失败或仍有残留时给出明确错误，不静默成功。
+      try { await removePath(dir); } catch (err) {
+        throw new AppError(ErrorCodes.INTERNAL_ERROR, '删除作品目录失败：文件可能被占用或权限不足，请关闭占用后重试', { status: 500, details: { id, cause: err?.code || null } });
+      }
+      if (await exists(dir)) {
+        throw new AppError(ErrorCodes.INTERNAL_ERROR, '删除作品目录失败：目录仍有残留文件，请检查文件权限后重试', { status: 500, details: { id } });
+      }
       return project;
     });
   }

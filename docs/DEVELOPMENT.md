@@ -482,3 +482,30 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 ### 21.3 发布后收尾
 - 浏览器 E2E（real-ui mock）、最终 v0.3.0 exe 的 electron-builder 打包/desktop-smoke、文档/README/RELEASE_NOTES/结构文档与提交记录见 `docs/RELEASE_NOTES_v0.3.0.md`、`docs/DESKTOP.md §14` 与本轮最终回报。
 
+
+## 22. v0.3.1：删除入口补齐的实现自检、验证与发布核查
+
+### 22.1 自动化测试
+- 新增 `tests/delete-flow.test.mjs`（2 用例）覆盖：书籍/作品整目录删除（含 chapters/ 独立 txt、profile、chapter-analyses、session、source；作品 images/ 等）不残留；口味例句与向量随书清理；404；运行中书籍分析/作品大纲任务返回 409 且不删除，取消分析/任务结束后可删除。
+- 全量 `npm.cmd test`：**137/137 通过**（67.5s；旧 135 用例回归 + 新 2 用例）。
+- 静态自检：`node --check` 通过新增/修改前端与后端 JS（deleteFlow/library/works/work/app/bookStore/projectStore/routes/测试/E2E），`import('./src/app.js')` 通过。
+
+### 22.2 浏览器 E2E（mock，`tests/ui/real-ui.mjs`）
+- 新增步骤「删除入口（v0.3.1）」：
+  - API 导入《待删书A》《待删书B》、创建《待删作品卡》《待删作品侧栏》，派发 books/works:changed 使外壳缓存失效；
+  - 书卡删除：断言卡片按钮可见（非 hover-only）/aria-label/title、确认框含标题/书名/原文件/章节正文/chapters/口味档案/章节分析/例句与向量/分析会话/不可恢复；取消后书仍在；慢分析任务（4s mock 延迟）中确认删除 → 409 toast「正在分析中…请先取消分析再删除」且书未删；取消分析任务后确认 → 卡片与侧栏移除、toast「已删除《待删书A》」、统计条与筛选「全部」计数同步、API 404；侧栏书小删除《待删书B》→ 确认 → 侧栏/卡片移除 404。
+  - 作品卡删除：慢大纲任务（4s mock 延迟）中确认 → 409 toast（正在运行的任务）且作品未删；任务结束后取消→确认→卡片/侧栏移除、toast「已删除作品《待删作品卡》」、作品筛选计数同步、API 404；侧栏作品目录小删除《待删作品侧栏》→ 确认 → 移除 404。
+  - 既有创作台删除步骤：确认文案统一为「不可恢复」并验证成功 toast「已删除作品《待删除的原创作品》」。
+- 截图：循环新增 `{light,dark}-delete-confirm-book.png`、`{light,dark}-delete-confirm-work.png`；刷新 `{light,dark}-library.png`、`{light,dark}-works.png`（显示删除按钮）与其他页面截图。
+- 偶发修复：`tests/ui/cdp.mjs` `setFileInput` 对弹窗异步重绘导致 nodeId 失效重试 4 次/160ms（第一次重跑在“章节在线编辑”步骤曾遇“Could not find node with given id”）。
+- 最终：**40/40 步通过，164.2s，50 张浏览器截图**（docs/screenshots 共 61 张 = 50 浏览器 + 5 最终 exe + 6 开发 Electron；无失败图）；JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条为测试主动触发的 401 鉴权与 409 删除探测网络日志，按既有 401 过滤机制列为预期内）；结果 `tests/smoke/last-ui-result.json`（gitignore）。
+
+### 22.3 最终 exe 与桌面自测
+- 构建：electron-builder 26.18.0 / Electron 33.4.11 / `--config.electronDist=node_modules/electron/dist`，清 ELECTRON_RUN_AS_NODE/代理、CSC_IDENTITY_AUTO_DISCOVERY=false；`make-icon` → nsis+portable → `build-launcher`。旧 0.3.0 exe 清理，保留 `dist\data` 与 `.deepfin-runtime`。
+- 产物：`DeepFin-0.3.1-portable.exe` 80,498,340 B / `d150bd30a5aa28b21048b60363af6fdb7b1a14aca6398c798a22bb2cac606cb4`；`DeepFin-Setup-0.3.1.exe` 87,890,205 B / `79533e0cd90510e22a4e601000d1319fe60ebb6ce1c570118abae5a28d4667f0`；`知鱼 DeepFin.exe` 14,336 B / `f66dea1cd1219d7c79d1106a53d9b17ae44aec1884391172eae2687ddf18013b`（FileVersion 0.3.1.0）；构建时间 12:50:19 / 12:55:17 / 12:55:44。
+- `desktop-smoke`（副本 `tests\.tmp\desktop-exe-v031\`，测试后删除）：**9/9 步通过，48.7s**（启动 29.7s），pageErrors 0；书卡/侧栏删除入口断言通过；5 张 desktop-exe 截图更新为 v0.3.1；原 dist/data 未被测试写入（meta.json mtime 09:48:37）；无失败截图。
+- 本轮未重跑真实模型冒烟（删除功能纯本地 UI + 后端文件操作，不涉及模型）；未做 NSIS 安装/卸载自动化、未重跑 desktop-dev。
+
+### 22.4 提交
+- 本地 commit（不推 GitHub、不建 Release）；不提交 dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*；密钥/数据扫描与工作区干净检查见回报。
+

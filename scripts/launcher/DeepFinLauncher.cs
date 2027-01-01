@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("知鱼 DeepFin")]
 [assembly: System.Reflection.AssemblyDescription("知鱼 DeepFin launcher")]
 [assembly: System.Reflection.AssemblyProduct("知鱼 DeepFin")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.1.0")]
 
 static class DeepFinLauncher
 {

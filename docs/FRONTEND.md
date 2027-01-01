@@ -373,3 +373,30 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 ### 15.5 已知 UI 限制
 - 估算为启发式/上次均值，不是承诺；非官方通道不显示金额；法定节假日按工作日计价（未内置日历）；命中率在无输入时为“—”；会话滚动摘要只是短记忆，不提供查看完整历史的专门面板（API 可取全文）。
 
+
+## 16. v0.3.1：参考书与「我的作品」删除入口（卡片 + 侧栏 + 统一确认）
+
+### 16.1 统一流程模块 public/js/deleteFlow.js
+- `bookDeleteDialog(book)` / `projectDeleteDialog(project)`：确认框标题「删除这本书？」/「删除这部作品？」，正文含 `《书名》` + 级联删除清单 + 危险色「删除后不可恢复」；confirmText「删除书籍」/「删除作品」，cancelText「取消」，danger:true。
+  - 书籍清单：原文件备份与章节正文（chapters.json）、章节独立纯文本（chapters/ 全部 txt 与索引）、口味档案/章节分析记录与检查点、口味例句与向量、分析会话。
+  - 作品清单：全部章节正文与历史版本、大纲/故事圣经/人物图鉴、图片库与图片文件、对话记录/全自动连写状态与其它创作数据；注明参考书库不受影响。
+- `deleteBookFlow(book)` / `deleteProjectFlow(project)`：确认 → 请求期间把页面中所有匹配该 id 的删除按钮（含卡片/侧栏/创作台）置 disabled + aria-busy + is-busy，防重复点击（重复调用返回 busy）；DELETE 成功 → emit `books:changed`/`works:changed`（列表、统计/筛选计数、侧栏同步刷新）+ success toast「已删除《书名》」/「已删除作品《书名》」；取消不发请求；失败不删数据。
+- 错误提示：书籍 409 →「这本书正在分析中，请先取消分析再删除。」；作品 AUTO_WRITE_IN_PROGRESS → 先暂停/取消连写，PROJECT_BUSY/409 →「这部作品有正在运行的任务（如大纲生成），请等任务完成或取消后再删除。」；404 → 对应「已不存在，已刷新列表。」并 emit 刷新；其它展示后端明确中文错误或 errorText；见 docs/API.md §21。
+
+### 16.2 入口与 DOM 变化
+- 参考书库（#/library）：`bookCard` 改为 `article.book-card[data-book-card]` = `a.book-card-main`（封面/书名/作者/字数章数/摘要/底部「去分析/查看报告 →」仍为强调色主操作）+ 同级始终可见的 `button.card-delete[data-lib-action="delete-book"][data-delete-book]`（trash 图标 + 「删除」文字，含 title/aria-label；非 hover-only、可键盘聚焦）。书卡主体仍在链接内，删除按钮不再嵌套于 `<a>`。
+- 我的作品（#/works）：`workCard` 改为 `article.work-card[data-work-card]` = `a.work-card-main`（封面/标题/标签/进度）+ `.work-foot` 时间 + `.work-foot-actions`（`a.book-link` 打开作品 → + `button.card-delete[data-works-action="delete-project"][data-delete-project]` trash + 「删除」）。
+- 侧栏「我的参考书」「作品目录」：每项改为 `.side-row` 包裹原有 `a.side-item` + 同级小图标按钮 `button.icon-btn.sm.side-del[data-side-action="delete-book"|"delete-project"]`（trash SVG，26×26，opacity .6 低对比，hover/focus 危险色，title/aria-label「删除《书名》/删除作品《作品名》」）；按钮为链接兄弟节点，不触发导航；带 stop 语义由独立点击处理保证。点击后同样弹统一确认框；删除当前打开的书/作品成功后导航回 #/library / #/works，否则由 books:changed/works:changed 刷新侧栏与当前列表。
+- 创作台（#/work/:id）：保留顶部「删除作品」按钮（danger-outline），但删除逻辑改调 `deleteProjectFlow(st.project)`；确认框/不可恢复提示/请求禁用/409 提示/成功 toast 与作品卡、侧栏完全一致；成功后 `stopAutoPolling()` 并回到 #/works。
+- 无新增后端接口；CSS 仅追加 public/styles.app.css 的 v0.3.1 段（`.book-card-main/.work-card-main/.card-delete/.side-row/.side-del/.delete-confirm-*`），沿用亮/暗主题 `--danger/--danger-soft/--danger-border/--ink-3` token，无内联样式/CSP 合规。
+
+### 16.3 可访问性与视觉
+- 删除按钮始终渲染，不是 hover 才出现；键盘 Tab 可聚焦，focus-visible 危险色描边；书卡/作品卡主操作（去分析/查看报告、打开作品）仍为强调色，删除为低对比危险操作（12px 辅助按钮/侧栏小图标）；书卡删除按钮固定右上（≥ 二维码可点），作品卡删除在底部操作区。
+- 确认框内使用 `.delete-confirm-list` 危险软背景列出不可恢复范围，失败 toast 会明确给出下一步（取消分析/停止连写/等待任务完成/刷新列表）。
+
+### 16.4 测试与截图
+- `tests/ui/real-ui.mjs` 新增「删除入口（v0.3.1）」步骤：书卡确认取消保留 → 分析中 409 提示（mock 延迟 map 4000ms）→ 取消分析后确认删除（卡/侧栏/统计/筛选同步、toast、API 404）→ 侧栏书删除；作品卡大纲任务 409 提示（mock 延迟大纲 4000ms）→ 任务结束后取消/确认删除 → 侧栏作品删除；创作台删除步骤确认文案改为「不可恢复」并验证成功 toast。截图循环新增 `{light,dark}-delete-confirm-book.png`、`{light,dark}-delete-confirm-work.png`，并刷新 `{light,dark}-library.png`、`{light,dark}-works.png`（显示删除按钮）。
+- `tests/ui/desktop-smoke.mjs` 书库步骤断言卡片/侧栏删除入口存在、点击书卡改为 `.book-card .book-card-main`。
+- 后端级联/409/404：`tests/delete-flow.test.mjs` 2 用例（见 structure/tests/delete-flow.test.mjs.md）。
+- 已知限制：不提供批量删除/回收站；删除不可恢复（需确认）；若文件被其它程序占用，Windows 上会给出 500 明确错误，用户需关闭占用后重试；删除当前打开的书/作品从侧栏操作成功后会回到列表（其它页面无需特殊处理）。
+

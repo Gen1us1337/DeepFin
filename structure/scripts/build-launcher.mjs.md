@@ -43,3 +43,6 @@ $ dist\知鱼 DeepFin.exe --remote-debugging-port=9222
 
 ## v0.3.0 增补
 - 启动器源码 scripts/launcher/DeepFinLauncher.cs 的程序集/文件版本升为 0.3.0.0；构建脚本逻辑不变，产物 dist/知鱼 DeepFin.exe 的 FileVersion 应为 0.3.0.0。打包命令与 DESKTOP.md §12.2 相同（--config.electronDist + node scripts/build-launcher.mjs）。
+
+## v0.3.1 增补
+- 启动器源码 scripts/launcher/DeepFinLauncher.cs 程序集/文件版本升为 0.3.1.0；构建流程不变。

@@ -12,6 +12,7 @@ import { startRouter, navigate, setPendingScroll, takePendingScroll, parseHash }
 import { icon, esc, openModal, closeModal, toast, errorText, emit, fmtNum } from './ui.js';
 import { openImportModal } from './importModal.js';
 import { openWorkModal } from './workModal.js';
+import { deleteBookFlow, deleteProjectFlow } from './deleteFlow.js';
 import { renderLibrary } from './pages/library.js';
 import { renderBook } from './pages/book.js';
 import { renderTaste } from './pages/taste.js';
@@ -125,12 +126,12 @@ async function renderSidebar() {
       const books = await store.loadBooks(false);
       const doneN = books.filter((b) => b.status === 'analyzed').length;
       side = `<div class="side-title"><span>我的参考书</span><span class="count">${books.length} 本 · ${doneN} 已分析</span></div>
-        <div class="side-list">${books.map((b) => `<a class="side-item ${b.id === activeBookId ? 'active' : ''}" href="#/book/${encodeURIComponent(b.id)}" title="${esc(b.title)}">${coverMini(b)}<span class="si-name">${esc(b.title)}</span><span class="side-dot ${b.status === 'analyzed' ? 'on' : ''}"></span></a>`).join('') || '<div class="note-empty side-empty">还没有参考书。</div>'}</div>
+        <div class="side-list">${books.map((b) => `<div class="side-row"><a class="side-item ${b.id === activeBookId ? 'active' : ''}" href="#/book/${encodeURIComponent(b.id)}" title="${esc(b.title)}">${coverMini(b)}<span class="si-name">${esc(b.title)}</span><span class="side-dot ${b.status === 'analyzed' ? 'on' : ''}"></span></a><button type="button" class="icon-btn sm side-del" data-side-action="delete-book" data-id="${esc(b.id)}" data-delete-book="${esc(b.id)}" title="删除《${esc(b.title)}》" aria-label="删除《${esc(b.title)}》">${icon('trash')}</button></div>`).join('') || '<div class="note-empty side-empty">还没有参考书。</div>'}</div>
         <button type="button" class="side-add" data-side-action="open-import">${icon('plus')} 导入书籍</button>`;
     } else if (section === 'works') {
       const works = await store.loadWorks(false);
       side = `<div class="side-title"><span>作品目录</span><span class="count">${works.length} 部</span></div>
-        <div class="side-list">${works.map((w) => `<a class="side-item ${w.id === activeWorkId ? 'active' : ''}" href="#/work/${encodeURIComponent(w.id)}" title="${esc(w.title)}">${icon('pen')}<span class="si-name">${esc(w.title)}</span></a>`).join('') || '<div class="note-empty side-empty">还没有作品。</div>'}</div>
+        <div class="side-list">${works.map((w) => `<div class="side-row"><a class="side-item ${w.id === activeWorkId ? 'active' : ''}" href="#/work/${encodeURIComponent(w.id)}" title="${esc(w.title)}">${icon('pen')}<span class="si-name">${esc(w.title)}</span></a><button type="button" class="icon-btn sm side-del" data-side-action="delete-project" data-id="${esc(w.id)}" data-delete-project="${esc(w.id)}" title="删除作品《${esc(w.title)}》" aria-label="删除作品《${esc(w.title)}》">${icon('trash')}</button></div>`).join('') || '<div class="note-empty side-empty">还没有作品。</div>'}</div>
         <button type="button" class="side-add" data-side-action="open-work">${icon('plus')} 新建作品</button>`;
     } else if (section === 'art') {
       const works = await store.loadWorks(false);
@@ -265,6 +266,28 @@ function showAuthModal() {
 }
 
 // ---------------------------------------------------------------------------
+// v0.3.1：侧栏「我的参考书 / 作品目录」小删除按钮（确认+删除走统一流程；删除当前打开的书/作品后回列表）
+// ---------------------------------------------------------------------------
+async function sideDelete(kind, id) {
+  if (!id) return;
+  try {
+    if (kind === 'book') {
+      const book = (await store.loadBooks(false)).find((b) => b.id === id);
+      if (!book) { toast('这本书已不存在，已刷新列表。', 'warn'); emit('books:changed'); return; }
+      const res = await deleteBookFlow(book);
+      if (res?.deleted && currentRoute.name === 'book' && currentRoute.id === id) navigate('/library');
+    } else {
+      const work = (await store.loadWorks(false)).find((w) => w.id === id);
+      if (!work) { toast('这部作品已不存在，已刷新列表。', 'warn'); emit('works:changed'); return; }
+      const res = await deleteProjectFlow(work);
+      if (res?.deleted && currentRoute.name === 'work' && currentRoute.id === id) navigate('/works');
+    }
+  } catch (err) {
+    toast(errorText(err), 'error');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 全局事件
 // ---------------------------------------------------------------------------
 document.addEventListener('click', (ev) => {
@@ -282,6 +305,8 @@ document.addEventListener('click', (ev) => {
     }
     if (action === 'open-import') { openImportModal(); return; }
     if (action === 'open-work') { openWorkModal(); return; }
+    if (action === 'delete-book') { void sideDelete('book', sideBtn.dataset.id); return; }
+    if (action === 'delete-project') { void sideDelete('project', sideBtn.dataset.id); return; }
     if (action === 'scroll-to') {
       const target = sideBtn.dataset.target;
       if (currentRoute.name === 'settings') { document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }

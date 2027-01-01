@@ -1808,3 +1808,26 @@ v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的
 - 旧数据：`chapters.json` 结构不变；`chapter-analyses.json` 兼容旧记录（旧记录 title/legacy 引文仍可用于总评）；旧 `shortMerge` 设置迁移；任务文件/更新检查/关键词/整本分析接口保持兼容。
 - 已知限制：DeepSeek 缓存 best-effort、可能因服务端策略/负载无命中；节假日未内置；模型费用估算仅为估算；机械拆章为纯本地文本复制不修正原书错字；旧书首次补拆分可能生成较多小文件（272 章约 272 个 txt）。
 
+
+## 21. v0.3.1：参考书与作品删除入口（UI 流程 + 级联清理语义澄清）
+
+本轮**不新增后端接口**，沿用既有 `DELETE /api/v1/books/:id` 与 `DELETE /api/v1/projects/:id`；补充前端统一删除流程、失败明确报错与删除后目录残留校验。
+
+### 21.1 接口行为（未变 + 错误补充）
+- `DELETE /api/v1/books/:id`
+  - 成功 200 `{deleted:true, id}`：整目录删除 `data/books/<id>/`（`source.*` 原文件、`chapters.json`、`chapters/` 独立章节 txt 与 index、`profile.json` 口味档案、`chapter-analyses.json`、`analysis-session.json`、`styleMetrics.json`、`extractions.json`、其余书内数据），随后 `examplesStore.removeForBook(id)` 清理 `data/taste/examples.json` 中来自该书的例句及其内嵌向量。
+  - 404 `BOOK_NOT_FOUND`（书不存在）。
+  - 409 `ANALYSIS_IN_PROGRESS`：`tasks.activeForBook(id)` 有活动任务；message「这本书正在分析中，暂时不能删除；请等待任务结束后再试」，details.taskId；不删除任何文件。
+  - 500 `INTERNAL_ERROR`（v0.3.1 明确化）：书目录删除抛错（被占用/权限）→「删除书籍目录失败：文件可能被占用或权限不足，请关闭占用后重试」；删除后目录仍存在 →「删除书籍目录失败：目录仍有残留文件，请检查文件权限后重试」；书目录已删但例句库清理失败 →「书籍目录已删除，但清理口味例句库中的本书例句失败；请检查数据文件权限后重试」（details 含 id/bookDeleted/cause）。不再静默成功或只给通用 500。
+- `DELETE /api/v1/projects/:id`
+  - 成功 200 `{deleted:true, id}`：整目录删除 `data/projects/<id>/`（`project.json`、`outline.json`、`story-bible.json`、章节与版本、`images/` 图片库、对话/全自动连写状态等全部作品文件）。
+  - 404 `PROJECT_NOT_FOUND`；409 `AUTO_WRITE_IN_PROGRESS`（message 含「全自动连写中，请先暂停/取消…」）或 `PROJECT_BUSY`（有正在运行的任务如大纲生成）；不删除任何文件。
+  - 500 `INTERNAL_ERROR`（v0.3.1 明确化）：目录删除抛错 →「删除作品目录失败：文件可能被占用或权限不足，请关闭占用后重试」；删除后目录仍存在 →「删除作品目录失败：目录仍有残留文件，请检查文件权限后重试」。
+- 无新增持久化文件/端点；前端删除为纯 UI 流程（见 docs/FRONTEND.md §16）。
+
+### 21.2 前端错误映射（deleteFlow.js）
+- 书籍：409/ANALYSIS_IN_PROGRESS →「这本书正在分析中，请先取消分析再删除。」；404/BOOK_NOT_FOUND →「这本书已不存在，已刷新列表。」并触发列表刷新。
+- 作品：AUTO_WRITE_IN_PROGRESS → 引导先暂停/取消全自动连写；PROJECT_BUSY/409 →「这部作品有正在运行的任务（如大纲生成），请等任务完成或取消后再删除。」；404/PROJECT_NOT_FOUND →「这部作品已不存在，已刷新列表。」并刷新。
+- 其它：500 且带上述明确 message 直接展示；否则 `errorText(err)`；不泄露堆栈。
+- 回归：`tests/delete-flow.test.mjs`（2 用例）覆盖整目录/例句向量级联、chapters/images 目录不残留、404、运行中 409 与取消/任务完成后删除；E2E 覆盖书卡/侧栏书/作品卡/侧栏作品删除、取消、409 toast 与统计刷新。
+

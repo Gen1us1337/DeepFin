@@ -50,13 +50,15 @@ const state = creative.state;
 let slowAnalyze = false;
 let slowGlobal = false;
 let slowAuto = false;
-const timing = { mapDelayMs: 0, globalDelayMs: 0 };
+let slowOutline = false;
+const timing = { mapDelayMs: 0, globalDelayMs: 0, outlineDelayMs: 0 };
 const slowHandler = async (rec, ctx2) => {
   if (rec.path === '/v1/chat/completions') {
     const sys = rec.body?.messages?.[0]?.content || '';
     if (slowAnalyze && (sys.includes('你是一位严谨的小说口味分析师') || sys.includes('你是一位严谨的小说逐章分析师') || sys.includes('逐章分析记录'))) await sleep(timing.mapDelayMs || 900);
     if (slowGlobal && sys.includes('你是一位用户偏好分析师')) await sleep(timing.globalDelayMs || 700);
     if (slowAuto && sys.includes('你是一位小说写手')) await sleep(650); // 05 逐章正文：放慢以便点击暂停/继续/取消
+    if (slowOutline && sys.includes('你是一位小说策划')) await sleep(timing.outlineDelayMs || 900); // v0.3.1：放慢大纲生成以便测试作品删除 409
   }
   return creative.handler(rec, ctx2);
 };
@@ -1251,7 +1253,7 @@ try {
     await click('[data-studio-action="delete-project"]');
     await page.waitForExpression(`document.querySelector('[data-confirm="yes"]')`, { timeoutMs: 4000, label: '删除确认弹窗' });
     const dlg = await textOf('.overlay .modal');
-    assert(dlg.includes('删除这部作品') && dlg.includes('无法恢复'), '删除确认文案缺失');
+    assert(dlg.includes('删除这部作品') && dlg.includes('不可恢复') && dlg.includes('作品') && dlg.includes('图片库') && dlg.includes('版本'), '删除确认文案缺失（应统一含作品名/级联范围/不可恢复）');
     await click('[data-confirm="no"]');
     await page.waitForExpression(`!document.querySelector('.overlay .modal')`, { timeoutMs: 3000, label: '取消删除' });
     assert((await api(`/api/v1/projects/${extraId}`)).status === 200, '取消删除后作品应仍存在');
@@ -1262,7 +1264,119 @@ try {
     await waitPage('.works-page .works-grid');
     assert((await api(`/api/v1/projects/${extraId}`)).status === 404, '确认删除后作品应不存在');
     assert((await ev(`document.querySelectorAll('.work-card').length`)) === 1, '删除后列表应只剩 1 部作品');
-    return { summary: '原创/同人筛选、删除取消与确认流程通过；作品列表仅保留 UI 创建的作品' };
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已删除作品《待删除的原创作品》')`, { timeoutMs: 5000, label: '创作台删除作品 toast' });
+    return { summary: '原创/同人筛选、创作台删除取消与确认（统一确认文案/成功 toast）通过；作品列表仅保留 UI 创建的作品' };
+  });
+
+  await step('删除入口（v0.3.1）：书卡/侧栏书/作品卡/侧栏作品 删除（取消、409 友好提示、确认级联、刷新与统计）', async () => {
+    const sampleTxt = await fsp.readFile(SAMPLE_FILE, 'utf8');
+    const importBook = async (title) => {
+      const r = await api('/api/v1/books/import?filename=' + encodeURIComponent(title + '.txt'), {
+        method: 'POST', body: sampleTxt, raw: true, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+      assert(r.status === 201, `E2E 导入《${title}》失败：HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 160)}`);
+      return r.body.data.book.id;
+    };
+    const mkWork = async (title) => {
+      const r = await api('/api/v1/projects', { method: 'POST', body: { title, inspiration: '删除入口测试作品。', profileIds: ['global'], writingMode: 'original', pacing: 'collab', plannedChapters: 2, chapterLength: 800 } });
+      assert(r.status === 201, `E2E 创建作品《${title}》失败：HTTP ${r.status}`);
+      return r.body.data.project.id;
+    };
+    const delBookA = await importBook('待删书A');
+    const delBookB = await importBook('待删书B');
+    const delWorkCard = await mkWork('待删作品卡');
+    const delWorkSide = await mkWork('待删作品侧栏');
+    // 通过 API 直接创建后通知外壳失效缓存，保证随后页面与侧栏列表包含这些书/作品
+    await ev(`(() => { document.dispatchEvent(new CustomEvent('books:changed')); document.dispatchEvent(new CustomEvent('works:changed')); return true; })()`);
+    await sleep(350);
+
+    // ---------- 书籍：运行中 409 提示 + 取消/确认删除 + 侧栏删除 ----------
+    slowAnalyze = true; timing.mapDelayMs = 4000;
+    const anStart = await api(`/api/v1/books/${delBookA}/analyze`, { method: 'POST', body: { updateGlobal: false } });
+    assert(anStart.status === 202, `启动待删书分析失败：${JSON.stringify(anStart.body).slice(0, 160)}`);
+    const analyzeTaskId = anStart.body.data.taskId;
+    await go('/library', '.library-page .book-grid');
+    await page.waitForExpression(`document.querySelectorAll('.book-card').length >= 3`, { timeoutMs: 9000, label: '书库含待删书' });
+    assert(await ev(`!!document.querySelector('.book-card [data-lib-action="delete-book"][data-id="${delBookA}"]') && !!document.querySelector('#sidebar [data-side-action="delete-book"][data-id="${delBookA}"]')`), '书卡或侧栏缺少删除按钮');
+    const delBtnMeta = await ev(`(() => { const b = document.querySelector('.book-card [data-lib-action="delete-book"][data-id="${delBookA}"]'); return { aria: b.getAttribute('aria-label'), title: b.getAttribute('title'), text: b.innerText.trim(), visible: getComputedStyle(b).display !== 'none' && getComputedStyle(b).visibility !== 'hidden' && b.getBoundingClientRect().width > 0 }; })()`);
+    assert(delBtnMeta.text.includes('删除') && delBtnMeta.aria.includes('删除《待删书A》') && delBtnMeta.title.includes('待删书A') && delBtnMeta.visible, `书卡删除按钮不可见或缺少无障碍标签：${JSON.stringify(delBtnMeta)}`);
+    // 确认框：取消不删
+    await click(`.book-card [data-lib-action="delete-book"][data-id="${delBookA}"]`);
+    await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="book"]')`, { timeoutMs: 4000, label: '书籍删除确认框' });
+    const bookDlg = await textOf('.overlay .modal');
+    for (const s of ['删除这本书？', '待删书A', '原文件', '章节正文', 'chapters/', '口味档案', '章节分析记录', '例句与向量', '分析会话', '不可恢复']) assert(bookDlg.includes(s), `书籍删除确认框缺少「${s}」`);
+    await click('[data-confirm="no"]');
+    await waitModalGone();
+    assert((await api(`/api/v1/books/${delBookA}`)).status === 200, '取消删除后书籍应保留');
+    // 分析进行中：确认删除 → 409 中文提示，不删除
+    await click(`.book-card [data-lib-action="delete-book"][data-id="${delBookA}"]`);
+    await page.waitForExpression(`document.querySelector('[data-confirm="yes"]')`, { timeoutMs: 4000, label: '再次打开书籍删除确认' });
+    await click('[data-confirm="yes"]');
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('正在分析中') && document.querySelector('#toastRoot')?.innerText.includes('请先取消分析再删除')`, { timeoutMs: 6000, label: '书籍分析中删除 409 提示' });
+    assert((await api(`/api/v1/books/${delBookA}`)).status === 200, '409 时书籍不应被删除');
+    await api(`/api/v1/tasks/${analyzeTaskId}/cancel`, { method: 'POST', body: {} });
+    await waitFor(async () => { const t = (await api(`/api/v1/tasks/${analyzeTaskId}`)).body.data.task; return ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.status) ? t : false; }, { timeoutMs: 12000, label: '取消待删书分析任务' });
+    slowAnalyze = false; timing.mapDelayMs = 0;
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 8000, label: '等待 409 toast 消失' }).catch(() => {});
+    // 确认删除书卡 → 卡片与侧栏移除、toast、统计/筛选计数同步
+    await click(`.book-card [data-lib-action="delete-book"][data-id="${delBookA}"]`);
+    await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="book"]')`, { timeoutMs: 4000, label: '确认删除书卡' });
+    await click('[data-confirm="yes"]');
+    await page.waitForExpression(`!Array.from(document.querySelectorAll('.book-card')).some((c) => c.innerText.includes('待删书A')) && !(document.querySelector('#sidebar .side-list')?.innerText || '').includes('待删书A')`, { timeoutMs: 9000, label: '书卡与侧栏移除待删书A' });
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已删除《待删书A》')`, { timeoutMs: 5000, label: '删除书籍成功 toast' });
+    assert((await api(`/api/v1/books/${delBookA}`)).status === 404, '确认删除后书籍应 404');
+    const booksAfter = (await api('/api/v1/books')).body.data;
+    const libStats = await textOf('.library-page .stat-row');
+    assert(libStats.includes(`${booksAfter.total} 本`), `删除后统计条未同步：期望 ${booksAfter.total} 本，实际 ${libStats.slice(0, 60)}`);
+    assert((await textOf('.library-page .lib-toolbar')).replace(/\s+/g, '').includes(`全部${booksAfter.total}`), `删除后筛选“全部”计数未同步：期望 ${booksAfter.total}`);
+    // 侧栏小删除图标：确认后删除待删书B，列表与侧栏同步
+    await click(`#sidebar [data-side-action="delete-book"][data-id="${delBookB}"]`);
+    await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="book"]') && document.querySelector('.overlay .modal')?.innerText.includes('待删书B')`, { timeoutMs: 4000, label: '侧栏书籍删除确认' });
+    await click('[data-confirm="yes"]');
+    await page.waitForExpression(`!Array.from(document.querySelectorAll('.book-card')).some((c) => c.innerText.includes('待删书B')) && !(document.querySelector('#sidebar .side-list')?.innerText || '').includes('待删书B')`, { timeoutMs: 9000, label: '侧栏删除后书卡与侧栏移除待删书B' });
+    assert((await api(`/api/v1/books/${delBookB}`)).status === 404, '侧栏确认删除后书籍应 404');
+
+    // ---------- 作品：运行中任务 409 提示 + 取消/确认删除 + 侧栏删除 ----------
+    slowOutline = true; timing.outlineDelayMs = 4000;
+    const og = await api(`/api/v1/projects/${delWorkCard}/outline/generate`, { method: 'POST', body: {} });
+    assert(og.status === 202, `启动待删作品大纲任务失败：${JSON.stringify(og.body).slice(0, 160)}`);
+    const outlineTaskId = og.body.data.taskId;
+    await go('/works', '.works-page');
+    await page.waitForExpression(`document.querySelectorAll('.work-card').length >= 3`, { timeoutMs: 9000, label: '作品页含待删作品' });
+    assert(await ev(`!!document.querySelector('.work-card [data-works-action="delete-project"][data-id="${delWorkCard}"]') && !!document.querySelector('#sidebar [data-side-action="delete-project"][data-id="${delWorkCard}"]')`), '作品卡或侧栏缺少删除按钮');
+    const wDelMeta = await ev(`(() => { const b = document.querySelector('.work-card [data-works-action="delete-project"][data-id="${delWorkCard}"]'); return { aria: b.getAttribute('aria-label'), text: b.innerText.trim(), visible: b.getBoundingClientRect().width > 0 }; })()`);
+    assert(wDelMeta.text.includes('删除') && wDelMeta.aria.includes('删除作品《待删作品卡》') && wDelMeta.visible, `作品卡删除按钮异常：${JSON.stringify(wDelMeta)}`);
+    await click(`.work-card [data-works-action="delete-project"][data-id="${delWorkCard}"]`);
+    await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="project"]')`, { timeoutMs: 4000, label: '作品删除确认框' });
+    const workDlg = await textOf('.overlay .modal');
+    for (const s of ['删除这部作品？', '待删作品卡', '章节正文', '历史版本', '大纲', '故事圣经', '人物图鉴', '图片库', '对话记录', '不可恢复']) assert(workDlg.includes(s), `作品删除确认框缺少「${s}」`);
+    await click('[data-confirm="yes"]');
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('正在运行的任务') || document.querySelector('#toastRoot')?.innerText.includes('请先暂停或取消连写')`, { timeoutMs: 6000, label: '作品任务中删除 409 提示' });
+    assert((await api(`/api/v1/projects/${delWorkCard}`)).status === 200, '409 时作品不应被删除');
+    await waitFor(async () => { const t = (await api(`/api/v1/tasks/${outlineTaskId}`)).body.data.task; return ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.status) ? t : false; }, { timeoutMs: 20000, label: '等待待删作品大纲任务结束' });
+    slowOutline = false; timing.outlineDelayMs = 0;
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 8000, label: '等待作品 409 toast 消失' }).catch(() => {});
+    // 再次删除：先取消，后确认
+    await click(`.work-card [data-works-action="delete-project"][data-id="${delWorkCard}"]`);
+    await page.waitForExpression(`document.querySelector('[data-confirm="no"]')`, { timeoutMs: 4000, label: '作品删除确认（取消）' });
+    await click('[data-confirm="no"]');
+    await waitModalGone();
+    assert((await api(`/api/v1/projects/${delWorkCard}`)).status === 200, '取消删除后作品应保留');
+    await click(`.work-card [data-works-action="delete-project"][data-id="${delWorkCard}"]`);
+    await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="project"]')`, { timeoutMs: 4000, label: '作品删除确认（确认）' });
+    await click('[data-confirm="yes"]');
+    await page.waitForExpression(`!Array.from(document.querySelectorAll('.work-card')).some((c) => c.innerText.includes('待删作品卡')) && !(document.querySelector('#sidebar .side-list')?.innerText || '').includes('待删作品卡')`, { timeoutMs: 9000, label: '作品卡与侧栏移除待删作品卡' });
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已删除作品《待删作品卡》')`, { timeoutMs: 5000, label: '删除作品成功 toast' });
+    assert((await api(`/api/v1/projects/${delWorkCard}`)).status === 404, '确认删除后作品应 404');
+    const worksAfter = (await api('/api/v1/projects')).body.data;
+    assert((await textOf('.works-page .lib-toolbar')).replace(/\s+/g, '').includes(`全部${worksAfter.total}`), `删除后作品筛选“全部”计数未同步：期望 ${worksAfter.total}`);
+    // 侧栏作品目录小删除
+    await click(`#sidebar [data-side-action="delete-project"][data-id="${delWorkSide}"]`);
+    await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="project"]') && document.querySelector('.overlay .modal')?.innerText.includes('待删作品侧栏')`, { timeoutMs: 4000, label: '侧栏作品删除确认' });
+    await click('[data-confirm="yes"]');
+    await page.waitForExpression(`!Array.from(document.querySelectorAll('.work-card')).some((c) => c.innerText.includes('待删作品侧栏')) && !(document.querySelector('#sidebar .side-list')?.innerText || '').includes('待删作品侧栏')`, { timeoutMs: 9000, label: '侧栏删除后作品卡与侧栏移除' });
+    assert((await api(`/api/v1/projects/${delWorkSide}`)).status === 404, '侧栏确认删除后作品应 404');
+    return { summary: '书卡/侧栏删除（取消、分析中 409 提示→取消后删除、toast/统计/筛选同步）；作品卡/侧栏删除（取消、大纲任务 409 提示→任务结束删除、统一确认文案/不可恢复、toast/统计同步）全部通过' };
   });
 
   // ============================================================ 5. 设置
@@ -1648,6 +1762,23 @@ try {
         if (name === 'taste') await page.waitForExpression(`document.querySelector('.taste-hero') && !document.querySelector('.pref-exs .spinner')`, { timeoutMs: 9000, label: '口味页截图就绪' });
         await sleep(260);
         await shot(`${theme}-${name}.png`);
+        // v0.3.1：参考书库/我的作品 删除确认框截图（亮/暗）
+        if (name === 'library') {
+          await click('.book-card [data-lib-action="delete-book"]');
+          await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="book"]')`, { timeoutMs: 4000, label: '书库删除确认框截图就绪' });
+          await sleep(200);
+          await shot(`${theme}-delete-confirm-book.png`, { keepScroll: true });
+          await click('[data-confirm="no"]');
+          await waitModalGone();
+        }
+        if (name === 'works') {
+          await click('.work-card [data-works-action="delete-project"]');
+          await page.waitForExpression(`document.querySelector('.modal [data-delete-confirm="project"]')`, { timeoutMs: 4000, label: '作品删除确认框截图就绪' });
+          await sleep(200);
+          await shot(`${theme}-delete-confirm-work.png`, { keepScroll: true });
+          await click('[data-confirm="no"]');
+          await waitModalGone();
+        }
         // v0.2.1：设置页「提供商通道 → 测试连接」成功结果截图（mock 上游）
         if (name === 'settings') {
           const chId = await ev(`document.querySelector('.channel-card')?.dataset.channelId`);
@@ -1808,9 +1939,10 @@ try {
     await sleep(250);
     assert(page.jsErrors.length === 0, `JS 异常：${page.jsErrors.join(' || ')}`);
     assert(page.cspViolations.length === 0, `CSP 违规：${page.cspViolations.join(' || ')}`);
-    const realConsoleErrors = page.consoleErrors.filter((t) => !/favicon|net::ERR_ABORTED|Failed to load resource: the server responded with a status of 401/i.test(t));
+    // 预期网络日志：401 鉴权探测、v0.3.1 主动触发的删除 409（分析中/任务中）由浏览器自动记录为 Failed to load resource；其余 console.error 必须为 0
+    const realConsoleErrors = page.consoleErrors.filter((t) => !/favicon|net::ERR_ABORTED|Failed to load resource: the server responded with a status of (401|409)/i.test(t));
     assert(realConsoleErrors.length === 0, `console.error：${realConsoleErrors.join(' || ')}`);
-    return { summary: `JS 异常 0 / CSP 违规 0 / console.error ${page.consoleErrors.length} 条（均为预期内）` };
+    return { summary: `JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（预期内 ${page.consoleErrors.length} 条：401 鉴权/409 删除探测网络日志）` };
   });
 } catch (err) {
   fatal = err;

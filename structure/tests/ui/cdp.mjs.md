@@ -47,3 +47,6 @@ await page.waitForExpression(`!document.querySelector('#overlayRoot .overlay')`,
 - 只支持页面级命令（不封装浏览器级 Target/下载）；无网络拦截（更新检查通过后端 `fetchImpl` 在 Node 侧 mock）。
 - `evaluate` 的表达式共享同一全局词法作用域：多次执行含顶层 `const/let` 的脚本会报重复声明，需用 IIFE 包裹（`tests/ui/real-ui.mjs` 已这样处理）。
 - 截图固定 1440×900 视口、DPR 1；`setFileInput` 后在 Chromium 中基本会自动触发 `change`，自测脚本另外补发一次 `change` 以兼容不同版本（重复触发被前端 busy 状态/input 清空忽略）。
+
+## v0.3.1 增补
+- `setFileInput(selector, files)` 在 `DOM.getDocument`/`DOM.querySelector`/`DOM.setFileInputFiles` 因弹窗异步重绘导致 nodeId 失效时自动短暂重试（最多 4 次，间隔 160ms），解决“Could not find node with given id”偶发；行为不变。

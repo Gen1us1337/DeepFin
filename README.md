@@ -8,9 +8,17 @@
 
 > **DeepFin** (知鱼) is a local-first AI novel-writing workbench for Windows and the browser: import and analyze the books you love, build a taste profile, then plan, draft, illustrate and export your own novels. All user data stays on your machine (`127.0.0.1` only, no telemetry, no login). Released under PolyForm Noncommercial 1.0.0.
 
-**当前版本：v0.3.0（2027-01-01 省 Token 专项）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.3.0.md](docs/RELEASE_NOTES_v0.3.0.md)（v0.2.1 说明保留在 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)）。
+**当前版本：v0.3.1（2027-01-01 删除入口补齐版）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md)（v0.3.0 说明保留在 [docs/RELEASE_NOTES_v0.3.0.md](docs/RELEASE_NOTES_v0.3.0.md)，v0.2.1 说明保留在 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)）。
 
-> **v0.3.0（2027-01-01）省 Token 专项（已重新打包三个 exe）**：
+> **v0.3.1（2027-01-01）删除入口补齐（已重新打包三个 exe）**：
+> - **参考书库每张书卡**新增始终可见的「删除」按钮（trash 图标 + “删除”文字 + title/aria-label；键盘可用、危险色 hover/focus；不再嵌套在链接内）；确认框「删除这本书？」含书名 + 明确级联提示（原文件备份与章节正文、`chapters/` 独立 txt 与索引、口味档案、章节分析记录/检查点、口味例句与向量、分析会话；**删除后不可恢复**）；确认后调 `DELETE /api/v1/books/:id`（请求中按钮禁用防重复）→ 成功 toast「已删除《书名》」+ 刷新卡片/统计条/筛选计数/侧栏「我的参考书」，失败中文提示（分析中 409 →「这本书正在分析中，请先取消分析再删除。」；404 刷新）。
+> - **侧栏「我的参考书」**每项加低调小删除图标（不触发导航，同样确认+删除）。
+> - **我的作品页**每张作品卡与**侧栏「作品目录」**每项加「删除」入口；确认框「删除这部作品？」含作品名 + 章节/版本、大纲、故事圣经、人物图鉴、图片库、对话/全自动连写状态等整作品目录（不可恢复；参考书库不受影响）；成功 toast「已删除作品《书名》」并刷新列表/统计/侧栏；运行中任务 409 提示先停止/等待（全自动连写/大纲生成）。
+> - **创作台「删除作品」**保留并统一走 `public/js/deleteFlow.js`（确认文案/不可恢复提示/409 提示/请求禁用/成功 toast 与卡片、侧栏一致）。
+> - **后端级联清理**：书删除整目录（含 `chapters/`、档案、章节分析、会话、源文件）并清理口味例句及向量；作品删除整目录（含 `images/` 等）；目录删除失败或仍有残留时返回明确 500 中文错误，例句库清理失败也明确报错；无新接口。
+> - **验证**：`npm test` **137/137**（67.5s；新增 `tests/delete-flow.test.mjs` 2 用例覆盖目录级联/例句向量/404/409）；浏览器 E2E `smoke:ui` **40/40 步通过**（164.2s，50 张浏览器截图，docs/screenshots 共 61 张；JS 异常/CSP 违规 0，非预期 console.error 0（2 条为测试主动触发的 401/409 网络日志）；新增 `{light,dark}-delete-confirm-{book,work}.png` 4 张截图）；桌面 exe `desktop-smoke` **9/9 步通过**（48.7s，5 张 `desktop-exe-*` 截图更新，见 [docs/DESKTOP.md §15](docs/DESKTOP.md)）。详见 [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md)。本次**未推送 GitHub、未创建 Release**。
+>
+> **v0.3.0（2027-01-01）省 Token 专项**：
 > - **机械拆章（纯本地）**：导入 TXT/EPUB 时为每章生成独立 `chapters/第NNN章-标题.txt` + `chapters/index.json`；旧书首次加载/首次分析前自动幂等补拆分；章节标题/正文更新同步改名/重写 txt；不调用 AI、不花 token。
 > - **分批发送（取代短章合并）**：`analysis.batch={enabled:true,maxChapters:4,maxChars:9000}`（1–10 章、3000–20000 字）；相邻累计封批、单章超限独立；旧 `shortMerge` 自动迁移。固定 JSON `{"chapters":[{index,…}]}` 本地按 index 回填；缺章/降级章只单独重试；缺章不重发成功章；`content_filter` 不盲目重试。
 > - **每本书独立分析会话**：`analysis-session.json`（固定 system 前缀指纹 + ≤320 字滚动摘要 + 批次数/revision）；滚动摘要/本批章节/文笔硬指标都在 system 之后，`metricsDigest` 不进 system；提示词版本/slim/补充/书名变化或重置时重建；`GET /api/v1/books/:id/analysis-session`。
@@ -69,12 +77,13 @@
 ![v0.2.0 阶段 2 单书页 · 文笔指纹 / 文风打分 / 视角口吻（暗色）](docs/screenshots/dark-book-report-style.png)
 ![v0.2.0 阶段 3 单书页 · 关键词找情节（亮色）](docs/screenshots/light-book-keywords.png)
 ![v0.2.0 阶段 3 单书页 · 关键词找情节（暗色）](docs/screenshots/dark-book-keywords.png)
-![v0.3.0 最终 exe 实测 · 单书页关键词找情节本地检索（无需模型 Key）](docs/screenshots/desktop-exe-book-keywords.png)
-![v0.3.0 最终 exe 实测 · 设置页「分析与文笔」新布局（分批发送/精简固定上下文/引文降级/一键省钱预设）](docs/screenshots/desktop-exe-settings.png)
+![v0.3.1 最终 exe 实测 · 书库（书卡删除入口 + 侧栏小删除图标）](docs/screenshots/desktop-exe-library.png)
+![v0.3.1 最终 exe 实测 · 单书页关键词找情节本地检索（无需模型 Key）](docs/screenshots/desktop-exe-book-keywords.png)
+![v0.3.1 最终 exe 实测 · 设置页「分析与文笔」新布局（分批发送/精简固定上下文/引文降级/一键省钱预设）](docs/screenshots/desktop-exe-settings.png)
 ![v0.2.1 单书页 · 总评失败状态（章节分析已保留，可重试总评）](docs/screenshots/book-summary-failed.png)
 ![v0.2.1 设置页 · 通道测试连接成功（亮色）](docs/screenshots/light-settings-channel-test.png)
 
-`docs/screenshots/` 共 **57 张**（v0.3.0 实测已刷新）：**46 张浏览器截图**（亮/暗各 6 页基础截图：书库、口味报告/单书页、我的口味、我的作品、设置、插件市场 + 新建作品弹窗 + 单书本次分析选项 + 单书文笔指纹/文风打分/视角口吻 + 单书章节分析（展开详情）+ 单书关键词找情节 + **设置页通道测试连接**，亮/暗各 22 张 + 新建后创作台空态（亮色）1 张 + **总评失败状态 1 张 `book-summary-failed.png`**；创作台 6 视角 + 画图工坊 4 视角已计入每主题 22 张）+ **5 张 v0.3.0 最终 exe 实测**（`desktop-exe-{library,book-keywords,settings,studio,art}.png`，同名更新）+ **6 张 v0.2.0 阶段 1 开发模式 Electron 窗口截图**（`desktop-window-{light,dark}-{library,studio,settings}.png`，含自绘标题栏与透明圆角，窗口 1440×860 透明角 alpha=0）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；自测数据不含真实密钥或用户数据；失败截图 `_fail.png` / `_desktop-fail.png` 已清理。
+`docs/screenshots/` 共 **61 张**（v0.3.1 实测已刷新）：**50 张浏览器截图**（v0.3.1 新增 4 张删除确认框：`light/dark-delete-confirm-book.png`、`light/dark-delete-confirm-work.png`；`{light,dark}-library.png` / `works.png` 已显示删除按钮）（亮/暗各 6 页基础截图：书库、口味报告/单书页、我的口味、我的作品、设置、插件市场 + 新建作品弹窗 + 单书本次分析选项 + 单书文笔指纹/文风打分/视角口吻 + 单书章节分析（展开详情）+ 单书关键词找情节 + **设置页通道测试连接**，亮/暗各 22 张 + 新建后创作台空态（亮色）1 张 + **总评失败状态 1 张 `book-summary-failed.png`**；创作台 6 视角 + 画图工坊 4 视角已计入每主题 22 张）+ **5 张 v0.3.1 最终 exe 实测**（`desktop-exe-{library,book-keywords,settings,studio,art}.png`，同名更新）+ **6 张 v0.2.0 阶段 1 开发模式 Electron 窗口截图**（`desktop-window-{light,dark}-{library,studio,settings}.png`，含自绘标题栏与透明圆角，窗口 1440×860 透明角 alpha=0）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；自测数据不含真实密钥或用户数据；失败截图 `_fail.png` / `_desktop-fail.png` 已清理。
 
 ---
 
@@ -82,30 +91,30 @@
 
 ### 方式 A：Windows 桌面版（推荐）
 
-**下载与安装（GitHub Release 附件，v0.3.0）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.3.0-portable.exe`（便携版）或 `DeepFin-Setup-0.3.0.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.3.0.md](docs/RELEASE_NOTES_v0.3.0.md)。
+**下载与安装（GitHub Release 附件，v0.3.1）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.3.1-portable.exe`（便携版）或 `DeepFin-Setup-0.3.1.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md)。
 
 | Release 附件 | 用途 | 数据目录 | 备注 |
 |---|---|---|---|
-| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动为子进程关闭 Chromium 沙箱并追加 `--no-sandbox`，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.3.0-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist\知鱼 DeepFin.exe` 是同一文件；程序集/文件版本 0.3.0.0 |
-| `DeepFin-0.3.0-portable.exe`（免安装便携版，约 76.77 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30–60 秒）；旧内核请用启动器启动 |
-| `DeepFin-Setup-0.3.0.exe`（NSIS 安装包，约 83.81 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
+| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动为子进程关闭 Chromium 沙箱并追加 `--no-sandbox`，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.3.1-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist\知鱼 DeepFin.exe` 是同一文件；程序集/文件版本 0.3.1.0 |
+| `DeepFin-0.3.1-portable.exe`（免安装便携版，约 76.77 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30–60 秒）；旧内核请用启动器启动 |
+| `DeepFin-Setup-0.3.1.exe`（NSIS 安装包，约 83.82 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
 
 - **未签名提示**：三个 exe 均未做代码签名，Windows SmartScreen 可能提示「未知发布者」→ 点击「更多信息 → 仍要运行」；如不放心可自行核对 Release Notes 中的 SHA256。
-- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.3.0-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
-- 便携版首次启动需要解压到临时目录（本机约 30–60 秒），请耐心等待窗口出现；**数据**在 `data\`，`.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）；**从 v0.2.x 升级请先备份 `data\`，替换 exe 即可**（首次加载旧书会自动补拆分 `chapters/` 并迁移旧设置）。
+- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.3.1-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
+- 便携版首次启动需要解压到临时目录（本机约 30–60 秒），请耐心等待窗口出现；**数据**在 `data\`，`.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）；**从 v0.3.0/v0.2.x 升级请先备份 `data\`，替换 exe 即可**（不改变数据格式）。
 - 桌面版模型配置来自设置页（写入数据目录 `settings.json`）；**打包版不读取 `.env.local`**（也不会把它打进 exe）。首次使用请到「设置 → 模型与思考」添加通道并分配任务（或先载入示例数据看界面）；**关键词找情节的本地检索不需要模型 Key**。
 - 安装版卸载不会自动删除 `%APPDATA%\DeepFin\data`（避免误删作品）；如需彻底清除请手动删除该数据目录。
 
-在当前项目根已构建后的产物（`dist/`，已 gitignore；旧 v0.2.1/v0.2.0/v0.1.0 exe 已清理，**`dist\data` 用户真实数据未删除/未覆盖**）：
+在当前项目根已构建后的产物（`dist/`，已 gitignore；旧 v0.3.0/v0.2.1/v0.2.0/v0.1.0 exe 已清理，**`dist\data` 用户真实数据未删除/未覆盖**）：
 
 | 入口 | 说明 | 大小（字节） |
 |---|---|---|
-| `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器（现代 Windows 原样启动便携版；旧内核如 Windows Server 2019 自动处理 Chromium 沙箱兼容；文件版本 0.3.0.0） | 14 KB（14,336） |
-| `dist\DeepFin-0.3.0-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.77 MB（80,502,060） |
-| `dist\DeepFin-Setup-0.3.0.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.81 MB（87,886,054） |
+| `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器（现代 Windows 原样启动便携版；旧内核如 Windows Server 2019 自动处理 Chromium 沙箱兼容；文件版本 0.3.1.0） | 14 KB（14,336） |
+| `dist\DeepFin-0.3.1-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.77 MB（80,498,340） |
+| `dist\DeepFin-Setup-0.3.1.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.82 MB（87,890,205） |
 | `dist\win-unpacked\知鱼 DeepFin.exe` | 解包版（调试/自测用） | — |
 
-> 最终构建 SHA256（小写十六进制）：启动器 `3c8da47f8faad1e99fbc7f47966ac23395e1f7548dc2366dd740a1040adc96f1`；便携版 `1be0aee63dd03235ad9461c4af7f556f16ee8738eab05d03e3ff4d9334f8d675`；安装包 `056e34cfe36933f18976b4e61b52bdf25801c1226f68daf0b64125c7b3cb3247`。构建时间 2027-01-01（安装包 11:59:49、便携版 12:04:47、启动器 12:05:02）。
+> 最终构建 SHA256（小写十六进制）：启动器 `f66dea1cd1219d7c79d1106a53d9b17ae44aec1884391172eae2687ddf18013b`；便携版 `d150bd30a5aa28b21048b60363af6fdb7b1a14aca6398c798a22bb2cac606cb4`；安装包 `79533e0cd90510e22a4e601000d1319fe60ebb6ce1c570118abae5a28d4667f0`。构建时间 2027-01-01（安装包 12:50:19、便携版 12:55:17、启动器 12:55:44）。
 
 > 本地构建产物即上表 `dist\` 下三个 exe（`dist\` 不入库）；在项目根运行 `start.bat` 也会优先启动已构建的桌面程序/启动器，其次开发模式 Electron。
 >
@@ -144,6 +153,13 @@ npm start                 # = node server.js
 ---
 
 ## 功能特性（累计）
+
+### v0.3.1（2027-01-01）：参考书库与「我的作品」删除入口
+
+- **书卡 + 侧栏书删除**：`#/library` 每张书卡始终显示「删除」按钮（trash 图标 + 文字 + title/aria-label；危险色 hover/focus；键盘可用），不再只有「去分析 →」；点击弹确认框（书名 + 原文件/章节正文/`chapters/` 独立 txt/口味档案/章节分析记录/例句与向量/分析会话 + 不可恢复）；确认后 `DELETE /api/v1/books/:id`，请求期间按钮禁用，成功 toast「已删除《书名》」并刷新书库、统计条、筛选计数与侧栏；409 分析中提示先取消分析，404 刷新列表。侧栏「我的参考书」每项加小删除图标（不触发导航）。
+- **作品卡 + 侧栏作品删除**：`#/works` 每张作品卡与侧栏「作品目录」每项加删除入口；确认框含作品名 + 章节/历史版本、大纲、故事圣经、人物图鉴、图片库、对话/连写状态等整作品目录（不可恢复；参考书库不受影响）；成功 toast「已删除作品《书名》」并刷新列表/统计/侧栏；409 运行中任务提示先停止/等待。创作台原有「删除作品」统一走同一流程/文案。
+- **后端级联明确化**：`BookStore.delete`/`ProjectStore.deleteProject` 整目录删除（含 `chapters/`、`images/` 等）并在删除失败或仍有残留时返回明确 500 中文错误；`DELETE /books/:id` 对例句库清理失败明确报错；不新增接口。
+- **测试/文档**：新增 `tests/delete-flow.test.mjs`（2 用例）、E2E 删除入口步骤与 4 张亮/暗确认框截图、桌面 smoke 适配；docs/API.md §21、docs/FRONTEND.md §16、docs/DEVELOPMENT.md §22、docs/DESKTOP.md §15、docs/RELEASE_NOTES_v0.3.1.md；structure\ 新增 2 份并增补。
 
 ### v0.3.0（2027-01-01）：省 Token 专项（机械拆章、每书会话、分批多章、精简 schema/上下文、引文降级、用量费用、省钱预设）
 
@@ -378,7 +394,7 @@ v0.2.1 的文本连通测试固定关闭思考（DeepSeek 官方→`reasoning_ef
 ## 开发与测试
 
 ```powershell
-npm.cmd test               # 自动化测试（node:test，135 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
+npm.cmd test               # 自动化测试（node:test，137 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
 npm.cmd run smoke:ui       # 正式前端浏览器 E2E（无头 Edge + CDP；39 步；截图到 docs/screenshots/；约 3 分钟）
 node tests/smoke/real-token-saving.mjs  # v0.3.0 真实省 Token 冒烟（dist/data 副本；4 章一批 + 立即总评；≤6 次文本调用；会花钱，不进 npm test）
 node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --book <bookId> [--update-global] [--max-calls 5]  # v0.2.1 真实总评诊断/验收（先复制用户数据副本；会花钱；不进 npm test）
@@ -394,6 +410,9 @@ npm.cmd run build:market   # 重新打包示例插件并生成 examples/market/r
 npm.cmd run build:win      # 重新打包 Windows 桌面版（图标 → 安装包/便携版 → 启动器）
 npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 data/）
 ```
+
+- **v0.3.1 验证（2027-01-01 实际运行）**：`npm test` **137/137 通过**（67.5s；新增 `tests/delete-flow.test.mjs` 2 用例：书籍/作品整目录删除含 `chapters/`、`images/` 不残留，口味例句与向量清理，404，运行中 409 不删除、取消/任务结束后可删）；`smoke:ui` **40/40 步通过**（164.2s，50 张浏览器截图；docs/screenshots 共 61 张；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 网络日志））；新增「删除入口（v0.3.1）」步骤与 4 张确认框截图。
+- **`smoke:desktop`（v0.3.1 最终 exe：9/9 步通过，48.7s，见 [docs/DESKTOP.md §15](docs/DESKTOP.md)）**：把 `dist\知鱼 DeepFin.exe`（启动器 0.3.1.0）与 `dist\DeepFin-0.3.1-portable.exe` 复制到 `tests\.tmp\desktop-exe-v031\` 后运行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v031\知鱼 DeepFin.exe"`（不直接运行 dist 启动器、不写用户 `dist\data`）。9 步通过：启动窗口 29.7s；标题/preload 只读、圆角+自绘标题栏、packaged/portableMode、仅 127.0.0.1:8787；导入 TXT 后断言书卡与侧栏删除入口存在且 aria-label 含「删除」；点击 `.book-card .book-card-main` 进入单书页三 tab + 关键词本地检索；设置页新布局；示例数据新建作品进创作台；画图工坊；关闭 exit 0 释放端口、副本清理。5 张 `desktop-exe-*` 截图已更新为 v0.3.1；结果 `tests/smoke/last-desktop-result.json`（gitignore）；failed 截图无残留。
 
 - **v0.3.0 验证（2027-01-01 实际运行）**：`npm test` **135/135 通过**（63.5s；新增 `tests/token-saving.test.mjs` 8 个用例）；`smoke:ui` **39/39 步通过**（152.4s，46 张浏览器截图，JS/CSP/console.error 0；新增分批选项/估算/用量缓存字段/会话/设置页分批嵌套更新/省钱预设/两开关断言）；真实 `tests/smoke/real-token-saving.mjs` 3 步通过（见下）；最终 exe 的 desktop-smoke 记录见 docs/DESKTOP.md §14。
 - **`real-token-saving`（v0.3.0，dist/data 副本）**：① 272 章书 4 个相邻短章（index 3,4,5,7；8897 字 ≤ 9000）默认 4 章/9000 字 + taste.map off：**1 次 map 调用**（reasoning_effort none），4 章回填 done、引文逐字通过、batchWith 同批其余 3 章；prompt 7,389（缓存命中 7,168/未命中 221）/completion 1,134 → 每章 1,847 输入/284 输出（旧逐章样本 5,035/2,546：输入 −63.3%、输出 −88.8%），估算 ¥0.0098；② 272 章立即总评（taste.reduce=low）：reduce 2 次（32768/low 首轮后本地校验降级触发兜底 → 65536/low 第二轮，缓存命中 38,656），calls=2/prompt 77,640/completion 23,145/reasoning 15,047/cacheHit 38,656，估算 ¥0.2647；四层 6/5/5/4、S2 10 维、S6 6、150 例句全部嵌入、basedOn 272/272、reduce 引文 73/74；③ 该轮脚本捕获 4 次文本（+1 辅助 570/80）+embedding 5 次；加一次早期断言误报后的重跑 map（¥0.0232），合计真实文本 5 次、估算约 ¥0.299（不含 embedding，以官方账单为准）。结果文件 gitignore。详细见 docs/DEVELOPMENT.md §21 与 docs/RELEASE_NOTES_v0.3.0.md。

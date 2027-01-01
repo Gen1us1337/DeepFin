@@ -1274,7 +1274,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     if (!ctx.isActive()) return;
     s = settingsData.settings; appMeta = settingsData.app || null;
     catalog = catalogData || null;
-    version = health?.version || appMeta?.version || '0.3.0';
+    version = health?.version || appMeta?.version || '0.3.1';
     personas = personaList;
     syncApiForm();
   } catch (err) {

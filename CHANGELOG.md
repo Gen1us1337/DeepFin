@@ -2,6 +2,36 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.3.1] — 2027-01-01
+
+v0.3.1 小改动：为参考书库书籍、侧栏「我的参考书」、我的作品卡、侧栏「作品目录」补齐删除入口；统一确认文案/删除流程/409 错误提示；后端删除目录失败明确报错与残留校验；重新打包 Windows 三个 exe。**不推 GitHub、不建 Release**（Chief 负责发布）。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md)。
+
+### 新增（Added）
+- `public/js/deleteFlow.js`：统一删除流程（书卡/侧栏/作品卡/创作台共用）：`bookDeleteDialog` / `projectDeleteDialog` 二次确认（含书名/作品名 + 明确级联范围 + 「删除后不可恢复」）；`deleteBookFlow` / `deleteProjectFlow` 确认后调用既有 DELETE、请求期间禁用同名删除按钮（卡片/侧栏/创作台，防重复）、成功 emit `books:changed`/`works:changed` + toast「已删除《书名》」/「已删除作品《书名》」；`deleteErrorMessage` 映射 409/404/500 中文提示。
+- 参考书库页（#/library）书卡新增始终可见的「删除」按钮（trash 图标 + 文字 + title/aria-label，危险色 hover/focus；不嵌套在链接内，键盘可用）；侧栏「我的参考书」每项新增低调小删除图标（`.side-del`，title/aria-label，不触发导航）。
+- 我的作品页（#/works）作品卡新增「删除」按钮；侧栏「作品目录」每项新增小删除图标；创作台「删除作品」按钮改走同一 `deleteProjectFlow`（确认文案/不可恢复提示/409 提示/请求禁用/成功 toast 一致）。
+- 后端：`BookStore.delete`/`ProjectStore.deleteProject` 删除目录抛错或仍有残留时返回 500 `INTERNAL_ERROR` 明确中文错误（不再静默/通用 500）；`DELETE /books/:id` 包装例句库清理失败为明确 500（书籍目录已删但例句清理失败）；无新增接口。
+- 测试：新增 `tests/delete-flow.test.mjs`（2 用例：书籍/作品整目录级联清理含 chapters/ 与 images/、例句向量清理、404、运行中 409 与取消/任务结束后删除）；E2E 新增删除入口完整步骤与 4 张确认框截图；桌面 smoke 适配书卡 DOM 与删除入口断言。
+- 文档：新增 `docs/RELEASE_NOTES_v0.3.1.md`；docs/API.md §21、docs/FRONTEND.md §16、docs/DEVELOPMENT.md §22、docs/DESKTOP.md §15、README/CHANGELOG；structure\ 新增 2 份（deleteFlow.js.md、delete-flow.test.mjs.md）并增补相关文档 + structures.md。
+
+### 变更（Changed）
+- 书卡/作品卡 DOM：整卡 `<a class="book-card|work-card">` 改为 `<article class="book-card|work-card">` + 主体链接 `a.book-card-main|work-card-main` + 同级删除按钮（作品卡底部 `.work-foot-actions` 含打开链接 + 删除）；删除按钮在亮/暗主题均低对比、危险 hover/focus。
+- 版本 0.3.1：package.json / package-lock.json / 启动器程序集与文件版本 0.3.1.0 / settings 版本兜底；旧 0.3.0 exe 清理。
+- `tests/ui/cdp.mjs` `setFileInput` 对弹窗异步重绘导致的 nodeId 失效短暂重试（4 次/160ms），修复 E2E 偶发“Could not find node with given id”。
+
+### 测试与验证（2027-01-01）
+- `npm test`：**137/137 通过**（67.5s；新增 delete-flow 2 用例，旧 135 用例回归通过）。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**40/40 步通过**（164.2s，50 张浏览器截图；docs/screenshots 共 61 张；JS/CSP 违规 0、非预期 console.error 0（2 条预期内为测试主动触发的 401/409 网络日志））；新增 `{light,dark}-delete-confirm-{book,work}.png` 4 张确认框截图。
+- 修复 `tests/ui/cdp.mjs` `setFileInput` 偶发 nodeId 失效（4 次/160ms 重试），E2E 稳定通过。
+- 桌面 exe `desktop-smoke`（最终 v0.3.1 启动器 0.3.1.0 + 便携版，副本目录）：**9/9 步通过**（48.7s，启动 29.7s；书卡/侧栏删除入口断言通过；5 张 desktop-exe 截图更新；原 dist/data 未被测试写入）。
+- 最终产物（dist/）：`DeepFin-0.3.1-portable.exe` 80,498,340 B / `d150bd30a5aa28b21048b60363af6fdb7b1a14aca6398c798a22bb2cac606cb4`；`DeepFin-Setup-0.3.1.exe` 87,890,205 B / `79533e0cd90510e22a4e601000d1319fe60ebb6ce1c570118abae5a28d4667f0`；`知鱼 DeepFin.exe` 14,336 B / `f66dea1cd1219d7c79d1106a53d9b17ae44aec1884391172eae2687ddf18013b`（FileVersion 0.3.1.0）。旧 0.3.0 exe 已清理。
+
+### 已知限制
+- 删除不可恢复，无回收站/批量删除；确认框必须确认；文件被占用/权限不足时 Windows 会返回明确 500 错误，需关闭占用后重试。
+- 书卡/作品卡主点击区域现为内部链接（整卡 padding 空白处点击不再导航，链接/按钮均可键盘操作）；桌面 smoke 同步改为点击 `.book-card .book-card-main`。
+- 侧栏删除当前打开的书/作品成功后会回到列表（`#/library`/`#/works`）；其它页面不特殊处理。
+- 旧版未做批量/撤销；exe 未签名；NSIS 安装包未做自动化安装/卸载验证（沿用既有记录）。
+
 ## [0.3.0] — 2027-01-01
 
 v0.3.0「省 Token 专项 + 每本书独立分析会话 + 机械拆章 + 分批多章」。文本推理仍只走官方 DeepSeek（.env.local 的 LLM_*），画图只走硅基流动（IMAGE_*），embedding 走 .env.local 的 EMBEDDING_*；本轮本地 commit，**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.3.0.md](docs/RELEASE_NOTES_v0.3.0.md)。

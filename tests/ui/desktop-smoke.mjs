@@ -189,6 +189,8 @@ try {
     const meta = JSON.parse(await fsp.readFile(path.join(booksDir, ids[0], 'meta.json'), 'utf8'));
     const chapters = JSON.parse(await fsp.readFile(path.join(booksDir, ids[0], 'chapters.json'), 'utf8'));
     assert(meta.title && chapters.length === 3, '写入的数据不完整');
+    const delUi = await page.evaluate(`(() => ({ card: !!document.querySelector('.book-card [data-lib-action="delete-book"]'), side: !!document.querySelector('#sidebar [data-side-action="delete-book"]'), label: document.querySelector('.book-card [data-lib-action="delete-book"]')?.getAttribute('aria-label') || '' }))()`);
+    assert(delUi.card && delUi.side && delUi.label.includes('删除'), `v0.3.1 书卡/侧栏删除入口缺失：${JSON.stringify(delUi)}`);
     assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, '导入过程中出现 JS/CSP 报错');
     await fsp.mkdir(SHOT_DIR, { recursive: true });
     await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
@@ -198,7 +200,7 @@ try {
   });
 
   await step('桌面窗口内进入单书页：三 tab → 关键词找情节本地检索 → 勾选结果（无需模型 Key）', async () => {
-    await page.evaluate(`(() => { document.querySelector('.book-card')?.click(); return true; })()`);
+    await page.evaluate(`(() => { document.querySelector('.book-card .book-card-main')?.click(); return true; })()`);
     await page.waitForExpression(`location.hash.startsWith('#/book/') && document.querySelector('.book-head') && document.querySelectorAll('.book-tab').length === 3`, { timeoutMs: 12000, label: '桌面窗口单书页' });
     const tabs = await page.evaluate(`document.querySelector('.book-tabs')?.innerText || ''`);
     for (const t of ['口味报告', '章节分析', '关键词找情节']) assert(tabs.includes(t), `单书页缺少 tab「${t}」`);

@@ -60,3 +60,9 @@ document.getElementById('sec-api')?.scrollIntoView({ behavior: 'smooth', block: 
 window.deepfinDesktop.onWindowState(({maximized}) => document.body.classList.toggle('is-maximized', maximized));
 ```
 
+
+## v0.3.1 增补（侧栏小删除图标）
+- import `deleteBookFlow, deleteProjectFlow`。
+- renderSidebar：library 段每本书、works 段每部作品由裸 `<a class="side-item">` 改为 `.side-row` 包裹：`<a class="side-item">…</a><button class="icon-btn sm side-del" data-side-action="delete-book|delete-project" data-id data-delete-book|data-delete-project title/aria-label="删除…">trash</button>`；按钮与链接为兄弟节点，不触发导航，始终可见（低对比/危险 hover），带无障碍标签。
+- 全局 click：`[data-side-action="delete-book"|"delete-project"]` → `void sideDelete(kind,id)`（新增 async 函数）：从 store 读取标题，缺失则 toast 并 emit 刷新；存在则调用统一 flow；若删除的是当前路由打开的书（`book`）或作品（`work`），成功后再 `navigate('/library'|'/works')`；其它情况由 `books:changed`/`works:changed` 让外壳与页面重渲染（app.js 既有监听）。
+- 侧栏其它 section（作品画室/画像来源/插件/设置）不变；侧栏高亮逻辑不变。

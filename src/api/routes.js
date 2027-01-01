@@ -231,7 +231,11 @@ function registerBookRoutes(router, services) {
       throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，暂时不能删除；请等待任务结束后再试', { status: 409, details: { taskId: active.id } });
     }
     await services.bookStore.delete(params.id);
-    await services.examplesStore.removeForBook(params.id);
+    try {
+      await services.examplesStore.removeForBook(params.id);
+    } catch (err) {
+      throw new AppError(ErrorCodes.INTERNAL_ERROR, '书籍目录已删除，但清理口味例句库中的本书例句失败；请检查数据文件权限后重试', { status: 500, details: { id: params.id, bookDeleted: true, cause: err?.code || null } });
+    }
     sendOk(res, { deleted: true, id: params.id });
   });
 

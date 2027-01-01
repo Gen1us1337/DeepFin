@@ -144,3 +144,7 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 - GET /api/v1/books/:id 与 GET /api/v1/books/:id/chapters：在读取前调用 bookStore.ensureChapterSplitFiles(id)（幂等、纯本地、catch 忽略失败，不阻塞响应）；使旧书首次加载即自动补拆分 chapters/。分析前 analyzer._plainChapters 也会确保补拆分。
 - 既有章节分析相关路由语义：POST /books/:id/analyze（mode chapter/whole/summarize、reset、override）；POST /books/:id/chapters/analyze（indexes 强制重新分析指定章节，自动按 batch 组批，不自动总评）；POST /books/:id/summarize（≥1 章 done 即可立即总评，不重跑抽取）；任务/最后运行状态的 usage 增加 cacheHitTokens/cacheMissTokens/reasoningTokens 与官方 DeepSeek flash 的 costEstimate。
 - 设置 API（PUT /api/v1/settings）接受 analysis.batch/slimContext/lenientQuoteDegrade 与旧 analysis.shortMerge（迁移）；详情见 docs/API.md §20。
+
+## v0.3.1 增补（DELETE /books/:id 级联清理错误明确）
+- 既有 `DELETE /api/v1/books/:id`：getMeta(404) → tasks.activeForBook 活动任务 409 `ANALYSIS_IN_PROGRESS`「这本书正在分析中，暂时不能删除；请等待任务结束后再试」→ `bookStore.delete`（整目录校验/残留报错见 bookStore.js v0.3.1）→ `examplesStore.removeForBook`（移除该书的口味例句及其内嵌向量）。
+- 新增包装：若例句清理抛错，返回 AppError(500, INTERNAL_ERROR)「书籍目录已删除，但清理口味例句库中的本书例句失败；请检查数据文件权限后重试」（details.id/bookDeleted/cause）；成功仍 `{deleted:true,id}`。无新接口。

@@ -8,6 +8,7 @@ import * as api from '../api.js';
 import * as store from '../store.js';
 import { icon, esc, fmtWords, fmtNum, timeAgo, coverHtml, emptyState, toast, errorText, emit } from '../ui.js';
 import { openImportModal } from '../importModal.js';
+import { deleteBookFlow } from '../deleteFlow.js';
 
 const FILTERS = [['all', '全部'], ['done', '已分析'], ['pending', '待分析']];
 
@@ -33,20 +34,24 @@ function bookCard(b) {
   const summary = summaryOf(b);
   const lastAt = b.analysis?.lastAnalyzedAt;
   const sampleTag = b.sample ? '<span class="tag accent">示例</span>' : '';
-  return `<a class="book-card" href="#/book/${encodeURIComponent(b.id)}" aria-label="打开《${esc(b.title)}》">
-    ${coverHtml(b.title, b.author || '佚名', b.id)}
-    <div class="book-info">
-      <div class="book-top">${statusTag}${sampleTag}<span class="muted tiny book-tags-inline">${esc((b.tags || []).slice(0, 3).join(' · '))}</span></div>
-      <h2 class="book-name">${esc(b.title || '未命名')}</h2>
-      <div class="book-author">${esc(b.author || '佚名')}</div>
-      <div class="book-meta">${meta.map((m, i) => `${i ? '<span class="sep">·</span>' : ''}<span>${esc(m)}</span>`).join('')}</div>
-      <p class="book-summary">${esc(summary)}</p>
-      <div class="book-foot">
-        <span class="time">${icon('clock')} ${lastAt ? `上次分析：${esc(timeAgo(lastAt))}` : '尚未分析'}</span>
-        <span class="book-link">${done ? '查看报告' : '去分析'} ${icon('arrow-right')}</span>
+  const safeTitle = esc(b.title || '未命名');
+  return `<article class="book-card" data-book-card="${esc(b.id)}">
+    <a class="book-card-main" href="#/book/${encodeURIComponent(b.id)}" aria-label="打开《${safeTitle}》">
+      ${coverHtml(b.title, b.author || '佚名', b.id)}
+      <div class="book-info">
+        <div class="book-top">${statusTag}${sampleTag}<span class="muted tiny book-tags-inline">${esc((b.tags || []).slice(0, 3).join(' · '))}</span></div>
+        <h2 class="book-name">${safeTitle}</h2>
+        <div class="book-author">${esc(b.author || '佚名')}</div>
+        <div class="book-meta">${meta.map((m, i) => `${i ? '<span class="sep">·</span>' : ''}<span>${esc(m)}</span>`).join('')}</div>
+        <p class="book-summary">${esc(summary)}</p>
+        <div class="book-foot">
+          <span class="time">${icon('clock')} ${lastAt ? `上次分析：${esc(timeAgo(lastAt))}` : '尚未分析'}</span>
+          <span class="book-link">${done ? '查看报告' : '去分析'} ${icon('arrow-right')}</span>
+        </div>
       </div>
-    </div>
-  </a>`;
+    </a>
+    <button type="button" class="card-delete" data-lib-action="delete-book" data-id="${esc(b.id)}" data-delete-book="${esc(b.id)}" title="删除《${safeTitle}》" aria-label="删除《${safeTitle}》">${icon('trash')}<span>删除</span></button>
+  </article>`;
 }
 
 export async function renderLibrary(container, ctx) {
@@ -125,7 +130,7 @@ export async function renderLibrary(container, ctx) {
     }
   };
 
-  const onClick = (ev) => {
+  const onClick = async (ev) => {
     const filterBtn = ev.target.closest('[data-lib-filter]');
     if (filterBtn) { state.filter = filterBtn.dataset.libFilter; paint(); return; }
     const btn = ev.target.closest('[data-lib-action]');
@@ -136,6 +141,11 @@ export async function renderLibrary(container, ctx) {
     else if (action === 'demo') runDemo();
     else if (action === 'filter-all') { state.filter = 'all'; paint(); }
     else if (action === 'go-taste') window.location.hash = '#/taste';
+    else if (action === 'delete-book') {
+      const book = state.books.find((b) => b.id === btn.dataset.id);
+      if (!book) { toast('这本书已不存在，请刷新列表。', 'warn'); return; }
+      await deleteBookFlow(book);
+    }
   };
   container.addEventListener('click', onClick);
   ctx.onCleanup(() => container.removeEventListener('click', onClick));

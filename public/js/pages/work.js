@@ -15,6 +15,7 @@ import {
   setProgressWidth, stageLabel, isModelConfigError, $$,
 } from '../ui.js';
 import { openImagePicker } from '../imagePicker.js';
+import { deleteProjectFlow } from '../deleteFlow.js';
 import { parseBlocks, serializeBlocks, parseImageLine, formatMarker, plainTextOf, renderProjectContentHtml } from '../content.js';
 import { downloadWithAuth } from '../download.js';
 
@@ -1251,16 +1252,12 @@ export async function renderWork(container, ctx) {
   }
 
   async function deleteProject() {
-    const ok = await confirmDialog({ title: '删除这部作品？', text: `将删除《${st.project.title}》的大纲、章节、版本、故事圣经、图片库与全部创作数据，无法恢复。参考书库中的书不受影响。`, confirmText: '删除作品', danger: true });
-    if (!ok) return;
-    try {
-      await api.del(base);
+    // v0.3.1：与作品卡/侧栏共用同一确认文案、409 提示与删除流程（deleteFlow.js）。
+    const result = await deleteProjectFlow(st.project);
+    if (result?.deleted) {
       stopAutoPolling();
-      store.invalidate('works');
-      document.dispatchEvent(new CustomEvent('works:changed'));
-      toast('作品已删除', 'success');
       navigate('/works');
-    } catch (e) { toast(errorText(e), 'error'); }
+    }
   }
 
   async function onSetMode(value) {

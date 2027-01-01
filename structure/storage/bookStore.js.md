@@ -74,3 +74,6 @@ await store.getProfile(id);                      // null 或档案对象
 - updateChapter(bookId, index, {title?, content?})：更新章节（标题/正文/charCount/updatedAt），重写对应 txt；标题改动时清理旧文件、使用新文件名并更新 index.json；renameChapter 委托 updateChapter；writeChapterFiles 批量同步 manifest（删除不再对应章节的旧 txt）。写入持 book:<id> 锁。
 - getAnalysisSession(bookId)/saveAnalysisSession(bookId, patch)：读写 analysis-session.json（合并已有字段并更新 updatedAt）；供 analyzer 会话与 GET /books/:id/analysis-session。删除书时整个目录一起删。
 - 相关测试：tests/token-saving.test.mjs（命名/安全/导入生成/重命名/正文更新/删除后幂等补拆分）、tests/books.test.mjs。
+
+## v0.3.1 增补（删除失败明确报错 + 残留校验）
+- `delete(id)` 仍在 `book:<id>` 锁内校验 meta（不存在 404 BOOK_NOT_FOUND）后 `removePath(书目录)`（整目录含 source.*、chapters.json、chapters/、profile、chapter-analyses、analysis-session 等）；新增 try/catch：文件被占用/权限失败 → AppError `INTERNAL_ERROR`(500)「删除书籍目录失败：文件可能被占用或权限不足，请关闭占用后重试」（details 含 id/cause）；删除后 `exists(dir)` 仍为真 → 500「…目录仍有残留文件…」。不再静默成功。

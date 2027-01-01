@@ -82,3 +82,8 @@ await api.post(`/projects/${pid}/chat`, { message, action:'auto', ...(override?{
 - 刷新时机：'openChapter' 成功后 'refreshChapterCliches(chapterId)'；'chapterGenerate' 把响应 'data.styleFit' 合并进 'ch' 并更新 'st.chapterView.chapter'/'st.chapters[idx]'，toast 分数或 'styleFitError'，随后 'refreshChapterCliches'；'saveChapter'、版本恢复后也刷新套路词；'data-studio-action="chapter-style-fit"' → 'runStyleFit()'。
 - 'st.modelSettings' 仍来自页面加载时的 'GET /settings'；S5 关闭且无 'styleFit' 时不渲染面板（无 UI/调用）。
 - 测试：'tests/ui/real-ui.mjs'（「创作台章节视图：S4/S5」步骤断言 cliches API 与视图一致、手动评估写 'chapter.styleFit'、重评调用 +1；截图 '{light,dark}-studio-read.png' 含面板）。
+
+## v0.3.1 增补（创作台删除统一流程）
+- import `deleteProjectFlow`（deleteFlow.js）；`deleteProject()` 重写：`const result = await deleteProjectFlow(st.project); if (result?.deleted) { stopAutoPolling(); navigate('/works'); }`。
+- 确认框文案/级联范围/「不可恢复」/请求期间禁用同名删除按钮（含创作台 `[data-studio-action="delete-project"]`）/409 中文提示（AUTO_WRITE_IN_PROGRESS/PROJECT_BUSY）/成功 toast「已删除作品《书名》」/works:changed 刷新均与作品卡、侧栏一致；失败时不停止轮询、不跳转。
+- 旧文案「将删除…无法恢复」改为统一「将永久删除作品《书名》…删除后不可恢复」；旧 e2e 断言同步为不可恢复。

@@ -86,3 +86,6 @@ npm run smoke:real
 
 ## v0.3.0 增补
 - version 升为 0.3.0（package-lock.json 根版本同步 0.3.0）；依赖/脚本不变（smoke 脚本仍由 node tests/smoke/real-token-saving.mjs 直接运行，未新增 npm script）。
+
+## v0.3.1 增补
+- version 升为 0.3.1（package-lock.json 根版本同步 0.3.1）；依赖/脚本不变。

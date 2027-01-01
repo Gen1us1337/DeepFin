@@ -40,3 +40,6 @@ store.resolveImagePath(pid, '../project.json'); // null
 - `createProject` 初始化 `images.json`（`{ schemaVersion:1, images:[] }`）与（按需创建的）`images/` 目录。
 - 新增 `getImageIndex(id) -> {schemaVersion, images}`（不存在时返回空索引并确保文件）、`mutateImageIndex(id, mutator)`（作品锁内读-改-原子写 `images.json`）、`deleteImageFile(id, fileName)`（只删 `images/` 内白名单文件，防路径穿越）。
 - 作品删除时随作品目录一并移除图片库；`getChapters`/`getChapter` 等既有读写不变。
+
+## v0.3.1 增补（删除失败明确报错 + 残留校验）
+- import `exists`；`deleteProject(id)` 仍持项目锁校验项目（404 PROJECT_NOT_FOUND）后删除整个作品目录（project.json/outline/story-bible/chapters/versions/images 等）；新增 try/catch 包装 removePath 失败为 AppError `INTERNAL_ERROR`(500)「删除作品目录失败：文件可能被占用或权限不足，请关闭占用后重试」，删除后目录仍存在 → 500「…目录仍有残留文件…」；成功返回 project。

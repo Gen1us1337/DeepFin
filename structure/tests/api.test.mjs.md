@@ -37,3 +37,6 @@ const sse = await readSse(`${ctx.base}/api/v1/tasks/${taskId}/events`, { until: 
 
 ## v0.3.0 增补
 - /api/v1/health 版本断言更新为 0.3.0；其余用例不变。新增 /pricing、/analysis-session、batch 迁移等覆盖在 tests/token-saving.test.mjs。
+
+## v0.3.1 增补
+- /health 版本断言更新为 0.3.1；其余不变。删除级联/409/404 新用例在 tests/delete-flow.test.mjs。

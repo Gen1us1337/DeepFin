@@ -5,8 +5,9 @@
  * 「新建作品」→ workModal（真实创建后进入 #/work/<id>）。
  */
 import * as store from '../store.js';
-import { icon, esc, fmtWords, timeAgo, coverHtml, emptyState, errorText } from '../ui.js';
+import { icon, esc, fmtWords, timeAgo, coverHtml, emptyState, errorText, toast } from '../ui.js';
 import { openWorkModal } from '../workModal.js';
+import { deleteProjectFlow } from '../deleteFlow.js';
 
 const FILTERS = [['all', '全部'], ['original', '原创参照'], ['fanfic', '同人续写·改写'], ['done', '已完结']];
 const STATUS_LABEL = { planning: '筹备中', writing: '写作中', paused: '已暂停', completed: '已完结' };
@@ -23,30 +24,36 @@ function workCard(w) {
   const rhythmLabel = w.pacing === 'auto' ? '全自动连写' : '人机协作';
   const finished = w.status === 'completed';
   const modeIcon = w.writingMode === 'fanfic' ? 'book-open' : 'pen';
-  return `<a class="work-card" href="#/work/${encodeURIComponent(w.id)}" aria-label="打开作品《${esc(w.title)}》">
-    <div class="work-top">
-      ${coverHtml(w.title, '我的作品', w.id)}
-      <div class="grow">
-        <div class="row between top">
-          <h2 class="work-title">${esc(w.title)}</h2>
-          <span class="tag ${finished ? 'ok' : (w.pacing === 'auto' ? 'accent' : '')}">${icon(finished ? 'check' : (w.pacing === 'auto' ? 'zap' : 'pen'))} ${esc(STATUS_LABEL[w.status] || '写作中')}</span>
+  const safeTitle = esc(w.title || '未命名');
+  return `<article class="work-card" data-work-card="${esc(w.id)}">
+    <a class="work-card-main" href="#/work/${encodeURIComponent(w.id)}" aria-label="打开作品《${safeTitle}》">
+      <div class="work-top">
+        ${coverHtml(w.title, '我的作品', w.id)}
+        <div class="grow">
+          <div class="row between top">
+            <h2 class="work-title">${safeTitle}</h2>
+            <span class="tag ${finished ? 'ok' : (w.pacing === 'auto' ? 'accent' : '')}">${icon(finished ? 'check' : (w.pacing === 'auto' ? 'zap' : 'pen'))} ${esc(STATUS_LABEL[w.status] || '写作中')}</span>
+          </div>
+          <p class="work-insp">${esc(w.inspiration || '（未填写一句话灵感）')}</p>
         </div>
-        <p class="work-insp">${esc(w.inspiration || '（未填写一句话灵感）')}</p>
       </div>
+      <div class="work-tags">
+        <span class="tag">${icon(modeIcon)} ${modeLabel}</span>
+        <span class="tag ${w.pacing === 'auto' ? 'accent' : ''}">${icon(w.pacing === 'auto' ? 'zap' : 'circle')} ${rhythmLabel}</span>
+        <span class="tag">每章约 ${esc(w.chapterLength || 2500)} 字</span>
+        ${w.genre ? `<span class="tag outline">${esc(w.genre)}</span>` : ''}
+        ${w.hasOutline ? `<span class="tag">${w.outlineConfirmed ? '大纲已确认' : '大纲待确认'}</span>` : ''}
+      </div>
+      <div class="work-progress">
+        <div class="work-prog-row"><span>已写 ${w.writtenChapters || 0} / ${w.totalChapters || w.plannedChapters || 0} 章</span><span>${fmtWords(w.wordCount || 0)}</span></div>
+        <div class="progress" role="progressbar" aria-label="写作进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i data-progress="${pct}"></i></div>
+      </div>
+    </a>
+    <div class="work-foot">
+      <span>最近更新：${esc(timeAgo(w.updatedAt))}</span>
+      <span class="work-foot-actions"><a class="book-link" href="#/work/${encodeURIComponent(w.id)}" aria-label="打开作品《${safeTitle}》">打开作品 ${icon('arrow-right')}</a><button type="button" class="card-delete" data-works-action="delete-project" data-id="${esc(w.id)}" data-delete-project="${esc(w.id)}" title="删除作品《${safeTitle}》" aria-label="删除作品《${safeTitle}》">${icon('trash')}<span>删除</span></button></span>
     </div>
-    <div class="work-tags">
-      <span class="tag">${icon(modeIcon)} ${modeLabel}</span>
-      <span class="tag ${w.pacing === 'auto' ? 'accent' : ''}">${icon(w.pacing === 'auto' ? 'zap' : 'circle')} ${rhythmLabel}</span>
-      <span class="tag">每章约 ${esc(w.chapterLength || 2500)} 字</span>
-      ${w.genre ? `<span class="tag outline">${esc(w.genre)}</span>` : ''}
-      ${w.hasOutline ? `<span class="tag">${w.outlineConfirmed ? '大纲已确认' : '大纲待确认'}</span>` : ''}
-    </div>
-    <div class="work-progress">
-      <div class="work-prog-row"><span>已写 ${w.writtenChapters || 0} / ${w.totalChapters || w.plannedChapters || 0} 章</span><span>${fmtWords(w.wordCount || 0)}</span></div>
-      <div class="progress" role="progressbar" aria-label="写作进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i data-progress="${pct}"></i></div>
-    </div>
-    <div class="work-foot"><span>最近更新：${esc(timeAgo(w.updatedAt))}</span><span class="book-link">打开作品 ${icon('arrow-right')}</span></div>
-  </a>`;
+  </article>`;
 }
 
 export async function renderWorks(container, ctx) {
@@ -97,7 +104,7 @@ export async function renderWorks(container, ctx) {
     state.loading = false; paint();
   };
 
-  const onClick = (ev) => {
+  const onClick = async (ev) => {
     const f = ev.target.closest('[data-works-filter]');
     if (f) { state.filter = f.dataset.worksFilter; paint(); return; }
     const btn = ev.target.closest('[data-works-action]');
@@ -105,6 +112,11 @@ export async function renderWorks(container, ctx) {
     if (btn.dataset.worksAction === 'new') openWorkModal();
     else if (btn.dataset.worksAction === 'retry') load();
     else if (btn.dataset.worksAction === 'filter-all') { state.filter = 'all'; paint(); }
+    else if (btn.dataset.worksAction === 'delete-project') {
+      const project = state.works.find((w) => w.id === btn.dataset.id);
+      if (!project) { toast('这部作品已不存在，请刷新列表。', 'warn'); return; }
+      await deleteProjectFlow(project);
+    }
   };
   container.addEventListener('click', onClick);
   ctx.onCleanup(() => container.removeEventListener('click', onClick));

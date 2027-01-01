@@ -434,7 +434,14 @@ export class BookStore {
       const dir = this._dir(id);
       const meta = await readJson(path.join(dir, 'meta.json'), null);
       if (!meta) throw new AppError(ErrorCodes.BOOK_NOT_FOUND, '书籍不存在', { status: 404, details: { id } });
-      await removePath(dir);
+      // v0.3.1：整目录级联删除（source.* / chapters.json / chapters/ 独立 txt / 档案 / 章节分析 / 会话 / 任务引用等都在书目录内）；
+      // 删除失败或仍有残留时给出明确错误，不静默成功。
+      try { await removePath(dir); } catch (err) {
+        throw new AppError(ErrorCodes.INTERNAL_ERROR, '删除书籍目录失败：文件可能被占用或权限不足，请关闭占用后重试', { status: 500, details: { id, cause: err?.code || null } });
+      }
+      if (await exists(dir)) {
+        throw new AppError(ErrorCodes.INTERNAL_ERROR, '删除书籍目录失败：目录仍有残留文件，请检查文件权限后重试', { status: 500, details: { id } });
+      }
       return meta;
     });
   }

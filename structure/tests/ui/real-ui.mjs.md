@@ -144,3 +144,11 @@ $ node tests/ui/real-ui.mjs
 - 完成后断言 .bh-run 文案含“本次用量/缓存命中/未命中/命中率/其中推理/会话”；lastRun.usage.cacheHitTokens=700/cacheMissTokens=500/reasoningTokens=0；GET analysis-session 前缀指纹 32 hex、batchesCount≥1、rollingSummary 非空。
 - 设置页：文案含“分批发送/精简固定上下文/引文校验失败本地降级/一键应用省钱推荐配置”；默认 batch 4/9000/slim/lenient；分批上限 2/6000 保存 → 开关切换不丢自定义值 → 恢复 4/9000；slimContext 与 lenientQuoteDegrade 开关关闭再开启；一键省钱预设确认弹窗含 taste.map/taste.reduce/精简固定上下文 → 确认后 taste.map/keywords.suggest/consistency/style.fit/chat.reply/art.scene=off、taste.reduce/taste.global=low、outline/chapter.write/chapter.revise 仍 auto、通道/模型未改、slim/lenient=true。
 - 旧短章合并设置步骤已替换；预设按钮在设置页流程中点击一次（会改变副本默认 taskModels，后续 mock 断言不受影响）；截图由脚本末尾统一更新（计数见 README/docs）。
+
+## v0.3.1 增补（删除入口 E2E + 新截图）
+- 新增步骤「删除入口（v0.3.1）」：API 导入《待删书A》《待删书B》、创建《待删作品卡》《待删作品侧栏》；启动 pending 分析（wrapper 延迟 4000ms）→ 书卡删除确认框断言标题/书名/原文件/章节/chapters/档案/分析/例句向量/会话/不可恢复 → 取消保留 → 确认遇 409 toast「正在分析中…请先取消分析再删除」且书仍在 → 取消任务后确认删除 → 卡片与侧栏移除、toast「已删除《待删书A》」、统计条与「全部」筛选计数同步、API 404；侧栏小删除《待删书B》→ 确认删除 → 侧栏/书卡移除 404。
+- 作品：启动《待删作品卡》大纲生成（慢大纲 wrapper 4000ms）→ 作品卡删除确认框断言标题/作品名/章节/版本/大纲/故事圣经/人物/图片库/对话/不可恢复 → 确认遇 409 任务忙 toast（正在运行的任务/请先暂停或取消连写）且作品仍在 → 等任务终态后重开确认框先取消再确认 → 卡片/侧栏移除、toast「已删除作品《待删作品卡》」、作品筛选计数同步、API 404；侧栏作品目录小删除《待删作品侧栏》→ 确认 → 侧栏/卡片移除 404。
+- 既有创作台删除作品步骤确认文案断言改「不可恢复」，并断言成功 toast「已删除作品《待删除的原创作品》」；mock wrapper 新增 `slowOutline`/`timing.outlineDelayMs`（拦截「你是一位小说策划」延迟）。
+- 截图循环新增 `{light,dark}-delete-confirm-book.png`、`{light,dark}-delete-confirm-work.png`（打开首个书卡/作品卡删除确认框截图后点取消），并刷新 `{light,dark}-library.png`、`{light,dark}-works.png`（显示删除按钮）；v0.3.1 实测 40 步、50 张浏览器截图（旧 46 + 4 张确认框）。
+
+- v0.3.1 最终实测：40/40 步通过（164.2s，50 张浏览器截图；docs/screenshots 共 61 张：50 浏览器 + 5 最终 exe + 6 开发 Electron）；JS/CSP 违规 0、非预期 console.error 0（2 条预期内为 401/409 网络日志）。

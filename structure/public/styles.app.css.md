@@ -74,3 +74,7 @@
   - 批量分析/结果：`.kw-callout(.kw-done-callout/.kw-batch-failed)/.kw-intro-card/.kw-result-head/.kw-summary/.kw-warnings/.kw-warn(-CODE)/.kw-analyze-bar/.kw-skip/.kw-all-done-hint/.kw-list/.kw-row(.checked)/.kw-row-check/.kw-row-main/.kw-row-top/.kw-row-no/.kw-row-title/.kw-score-wrap/.kw-score-num/.kw-score-track>i/.kw-row-metrics/.kw-snippets/.kw-snippet(mark)/.kw-no-snippet/.kw-row-foot/.kw-more/.kw-foot-bar/.kw-evidence-note/.kw-notice`。
   - 分数条 `.kw-score-track i` 宽度由 `data-bar-pct` 在 `paint()` 中通过 DOM `style.width` 设置；无内联 style、无新脚本，CSP `style-src 'self'` 保持 0 违规。
   - `@media (max-width:760px)`：分数条/分析栏/计数左对齐与换行适配。
+
+## v0.3.1 增补（删除按钮与确认框样式）
+- 新增段落 `.book-card-main`（卡片主体链接 flex）、`.book-card-main .book-top{padding-right:64px}`、`.card-delete`（绝对定位卡片右上；12px 低对比文字+trash 图标；hover/focus 危险色 var(--danger)/danger-soft/danger-border；focus-visible outline；disabled 降透明与 not-allowed）、`.work-card-main`（纵向主体链接）、`.work-foot-actions`、`.work-foot .card-delete`（静态位置）、`.side-row`/`.side-del`（侧栏行 flex；26×26 小图标，opacity .6，hover/focus 危险色）、`.delete-confirm-lead/list/warn`（确认框：危险软背景列表、危险色「不可恢复」提示）。全部使用既有主题 token，适配亮/暗与 .dark 主题；无内联样式、CSP 兼容。
+- 现有卡片/按钮基础样式（styles.css）未改动；书卡「去分析/查看报告」仍为强调色主操作，删除为低对比危险操作。

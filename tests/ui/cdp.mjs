@@ -143,12 +143,22 @@ export class CdpPage {
     return filePath;
   }
 
-  /** 给 <input type=file> 设置本地文件（CDP DOM.setFileInputFiles）。 */
+  /** 给 <input type=file> 设置本地文件（CDP DOM.setFileInputFiles）；弹窗异步重绘导致 nodeId 失效时短暂重试。 */
   async setFileInput(selector, files) {
-    const { root } = await this.send('DOM.getDocument', { depth: 1 });
-    const { nodeId } = await this.send('DOM.querySelector', { nodeId: root.nodeId, selector });
-    if (!nodeId) throw new Error(`找不到文件输入框：${selector}`);
-    await this.send('DOM.setFileInputFiles', { nodeId, files });
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const { root } = await this.send('DOM.getDocument', { depth: 1 });
+        const { nodeId } = await this.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+        if (!nodeId) throw new Error(`找不到文件输入框：${selector}`);
+        await this.send('DOM.setFileInputFiles', { nodeId, files });
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 160));
+      }
+    }
+    throw lastErr;
   }
 
   close() { try { this.ws?.close(); } catch { /* ignore */ } }

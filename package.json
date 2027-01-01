@@ -1,6 +1,6 @@
 {
   "name": "deepfin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "知鱼 DeepFin — 本地优先的 AI 小说创作工作台（里程碑 3：正式前端工作台 + Electron Windows 桌面应用）",
   "license": "PolyForm-Noncommercial-1.0.0",
