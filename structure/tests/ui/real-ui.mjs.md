@@ -169,3 +169,9 @@ $ node tests/ui/real-ui.mjs
 - 步骤「v0.4.0 我的口味」：API 启动第二本书分析（mock）→ 我的口味自动多书对比/时间线 → 拦截 Blob 校验「我的口味卡片.md」与暗色自包含 HTML（@media print、F 配色）→ 问卷弹窗选择并提交 → 临时画像显示（source/provisional/historyCount）。
 - 新增亮/暗截图：`{light,dark}-import-rating.png`、`{light,dark}-report-inline-edit.png`、`{light,dark}-avoid-chip-delete.png`、`{light,dark}-profile-versions.png`、`{light,dark}-chapter-edit-modal.png`、`-chapter-ignored.png`（仅亮）、`{light,dark}-taste-compare.png`、`{light,dark}-questionnaire-modal.png`、`{light,dark}-taste-questionnaire.png`。原有亮/暗基础截图在后续截图步骤重拍（包含新 UI）。本轮 E2E 缓存 67 张、docs/screenshots 共 78 张 PNG（含 5 张最终 exe 与 6 张开发 Electron）；44/44 步通过（233.4s）。
 
+
+---
+
+## v0.4.1 增补（+1 步，共 45 步）
+- 新步骤「v0.4.1 导入弹窗内嵌口味问卷」：先 DELETE 清空问卷 → 打开导入弹窗（idle）断言 `.import-q` 折叠态文案与「填写口味问卷」→ 亮/暗折叠截图 → 展开 10 题（亮/暗截图）→ 答 Q1/Q2/Q3/Q5 并断言 localStorage 草稿 → 上传新 TXT 进入 done（问卷保持展开且答案保留）→ 点 4 星触发 paint 后答案仍保留 → 填说明 → 点「完成并保存」→ toast「已保存评分、说明和口味问卷」→ 断言书 userRating/userNote/补充说明系统块、GET 问卷 answers 一致且 current.profile/summary 存在（mock 模型，fallback=false，historyCount≥2）、草稿清除 → 我的口味显示临时画像并重拍亮/暗 `{light,dark}-taste-questionnaire.png` → 再次打开导入弹窗折叠区为「修改问卷答案」+「已填写，可修改」，展开后 Q1/Q5 已预填 → 取消关闭。
+- 新增截图：`{light,dark}-import-questionnaire-collapsed.png`、`{light,dark}-import-questionnaire-expanded.png`、`light-import-questionnaire-done.png`；重拍 `{light,dark}-taste-questionnaire.png`。本轮 E2E 45/45 步（305.7s；74 次截图 / 72 个浏览器 PNG），docs/screenshots 共 83 张 PNG（72 浏览器 + 5 最终 exe + 6 开发 Electron）。

@@ -2,6 +2,27 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.4.1] — 2027-01-01
+
+v0.4.1：把「冷启动口味问卷」放进「导入参考书」弹窗，随「完成并保存」一并保存评分、说明与问卷；不做 W28 的侧栏/页面新增入口（侧栏与我的口味页现有入口保持不变）。版本升至 0.4.1 并重新打包三个 exe。**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.4.1.md](docs/RELEASE_NOTES_v0.4.1.md)。
+
+### 改动
+- **问卷复用层**（`public/js/questionnaire.js`）：导出 `questionnaireItemsHtml / normalizeAnswers / collectAnswers / validateAnswers / applyQuestionnaireInput / applyQuestionnaireChange / syncQuestionnaireDom / loadQuestionnaireDraft / saveQuestionnaireDraft / clearQuestionnaireDraft`；`openQuestionnaireModal` 改为调用同一套，行为不变；草稿键仍 `deepfin.questionnaireDraft.v1`；兼容 `exclusive` 选项、text/scale 截断、无 localStorage 环境静默降级。
+- **导入弹窗内嵌问卷**（`public/js/importModal.js`）：idle 与 done 状态同一 `qSectionHtml()`/`state.q`；默认折叠（标题「口味问卷（选填）」+ 说明 + 「填写口味问卷」/已有答案「修改问卷答案」/展开「收起问卷」）；点开原地展开 10 题（弹窗 body 滚动、无嵌套滚动弹窗；自动滚动到问卷区；已保存答案预填并标「已填写，可修改」）；加载/重试只更新 `[data-import-q-slot]`；答案保存在 state，点星/导入成功重绘不丢；input/change 复用 apply* + sync + 草稿。
+- **保存语义**（`save-rating`「完成并保存」）：先必答校验；并行 PATCH 评分/说明 + （仅 touched 且答案与已保存不同）POST 问卷或（清空全部已保存答案时）DELETE 问卷；未改动问卷不发请求；保存中禁用按钮、显示「正在生成临时口味画像…」/「保存中…」及问卷区状态；部分失败保留弹窗、记录已成功一侧、重试只重发失败侧；全部成功 emit `books:changed` + `taste:changed`、关闭弹窗、toast「已保存评分、说明和口味问卷」（fallback 追加提示）或「已保存评分与说明」；保存问卷成功清草稿；「跳过」不写；「再次导入」重置问卷区并重新加载；关闭再打开按服务端答案预填。
+- **样式**：题目条目选择器扩展到 `.import-q-body .q-item`；新增 `.import-q/.import-q-head/.import-q-title/.import-q-panel/.import-q-msg/.import-q-status` 与窄屏适配（E/F 主题变量，CSP 合规）。
+- **版本/测试**：0.4.1（package/lock、启动器 0.4.1.0、settings 兜底、api/projects-api 断言）；新增 v0.4.1 单元用例（问卷可复用逻辑）；E2E 新增「v0.4.1 导入弹窗内嵌口味问卷」步骤（45 步）。
+- **文档**：`docs/RELEASE_NOTES_v0.4.1.md`、`docs/FRONTEND.md §19`、`docs/DEVELOPMENT.md §25`、`docs/DESKTOP.md §18`、README、CHANGELOG；structure 文档 10 份增补 + `structures.md`（共 162 份）。
+
+### 验证（2027-01-01）
+- `npm test`：**148/148 通过**（100.8s；新增 v0.4.1 单元用例；首次全量 147/148 为新用例期望值笔误，修正后全通过）。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**45/45 步通过**（305.7s；74 次截图/72 个浏览器 PNG；docs/screenshots 共 **83 张**；新增 `{light,dark}-import-questionnaire-collapsed.png`、`{light,dark}-import-questionnaire-expanded.png`、`light-import-questionnaire-done.png`，重拍 `{light,dark}-taste-questionnaire.png` 及亮/暗基础页；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 日志））。
+- 桌面 exe `desktop-smoke`（副本目录）：**9/9 步通过**（60.9s，启动窗口 37.6s；原 `dist\data` 未被写入（books mtime 16:06，早于本轮 16:13 开始）；5 张 desktop-exe-* 截图更新为 v0.4.1；见 docs/DESKTOP.md §18）；原 `dist\data` 未被写入；真实模型调用 0。
+- 产物（dist/）：`DeepFin-0.4.1-portable.exe` 80,539,892 B / `a43b2e7a1d506a75d0b70c5a3d7ed6daa69a6148bcc324b536daf172ff41efba`；`DeepFin-Setup-0.4.1.exe` 87,941,741 B / `56f3f7276bb83c6b3b04cd3f4a9940eca75c5fc746ac97e24a93de9d85335c93`；`知鱼 DeepFin.exe` 14,336 B / `9aed44a23681f95cee856f02c5f91f81f3ac3fd214d01565320d53b30304f4ec`（FileVersion 0.4.1.0）。旧 0.4.0 exe 已清理。
+
+### 已知限制
+- 问卷展开后弹窗较长（随 body 滚动，不嵌套滚动条）；草稿沿用旧键且已保存答案优先；问卷区加载失败不阻塞导入（仅保存评分/说明）；问卷 POST 同步最长约 180s（按钮显示进行中）；「跳过」不写任何内容，全部清空已保存答案后保存才 DELETE；不支持「其他」自由文本；exe 未签名、NSIS 未自动化安装/卸载、desktop-smoke 为无 Key mock 自测、本轮真实模型调用 0。
+
 ## [0.4.0] — 2027-01-01
 
 v0.4.0 口味分析增强：报告页原地编辑/删除 + 章节级分析结果可改/删 + 导入评分与说明进补充说明 + 全局口味按评分加权 + S1 结论反馈 / S2 章节可忽略 / S3 档案版本备份回滚 / S4 多书对比与时间线 / S6 导出口味卡片 + S5 冷启动口味问卷（文心核心 10 题已替换占位题）。版本升至 0.4.0 并重新打包三个 exe。**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.4.0.md](docs/RELEASE_NOTES_v0.4.0.md)。

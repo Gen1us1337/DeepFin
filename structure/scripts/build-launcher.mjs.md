@@ -55,3 +55,9 @@ $ dist\知鱼 DeepFin.exe --remote-debugging-port=9222
 ## v0.4.0 增补
 - 启动器程序集版本源（`scripts/launcher/DeepFinLauncher.cs` 的 AssemblyVersion/AssemblyFileVersion）升至 `0.4.0.0`；构建脚本逻辑不变。
 
+
+---
+
+### v0.4.1
+- 启动器程序集版本源升至 `0.4.1.0`（`scripts/launcher/DeepFinLauncher.cs`）；脚本逻辑不变。
+

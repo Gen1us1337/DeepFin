@@ -61,3 +61,9 @@ npm.cmd test
 ## v0.4.0 增补
 - 更新检查相关断言：User-Agent `DeepFin/0.4.0`、currentVersion `0.4.0`；fake release 最新版本改为 `v0.4.0 → v0.5.0`（tag/name/url/cached.latestVersion），以继续覆盖 hasUpdate=true 与「同版本」分支。
 
+
+---
+
+### v0.4.1
+- User-Agent 断言 `DeepFin/0.4.1`、currentVersion `0.4.1`（fake release latest 仍为 `0.5.0`，hasUpdate=true）。
+

@@ -1960,6 +1960,101 @@ try {
     await setTheme('dark'); await sleep(120); await shot('dark-taste-questionnaire.png'); await setTheme('light');
     return { summary: `对比/时间线 ${tlCount} 条；卡片 Markdown 与暗色自包含 HTML 内容校验通过；问卷提交成功（historyCount=${qState.historyCount}，临时画像显示）` };
   });
+  // ============================================================ v0.4.1：导入弹窗内嵌口味问卷
+  await step('v0.4.1 导入弹窗内嵌口味问卷：折叠/展开/答题 → 导入 → 完成并保存（评分+说明+问卷）→ 我的口味临时画像', async () => {
+    // 先清空已有问卷临时画像与答案（此前 v0.4.0 步骤曾提交过一次），以便验证首次「填写口味问卷」折叠态与「修改问卷答案」回填
+    await api('/api/v1/taste/questionnaire', { method: 'DELETE' });
+    await go('/library', '.library-page .stat-row');
+    await click('[data-lib-action="import"]');
+    await waitModalReady();
+    await page.waitForExpression(`document.querySelector('.modal-import [data-import-q]')`, { timeoutMs: 6000, label: '导入弹窗问卷区出现' });
+    await page.waitForExpression(`document.querySelector('.modal-import [data-import-action="q-toggle"]')`, { timeoutMs: 8000, label: '问卷题目加载完成' });
+    const collapsedTxt = await textOf('.modal-import [data-import-q]');
+    assert(collapsedTxt.includes('口味问卷（选填）') && collapsedTxt.includes('会随「完成并保存」一起保存'), '问卷折叠区文案缺失');
+    assert((await textOf('.modal-import [data-import-action="q-toggle"]')).includes('填写口味问卷'), '首次应显示「填写口味问卷」');
+    assert(!(await exists('.modal-import [data-import-q-body]')), '默认应折叠（不渲染题目）');
+    await sleep(160);
+    await shot('light-import-questionnaire-collapsed.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-import-questionnaire-collapsed.png', { keepScroll: true }); await setTheme('light');
+
+    await click('.modal-import [data-import-action="q-toggle"]');
+    await page.waitForExpression(`document.querySelectorAll('.modal-import [data-import-q-body] .q-item').length === 10`, { timeoutMs: 6000, label: '展开 10 题问卷' });
+    assert((await textOf('.modal-import [data-import-action="q-toggle"]')).includes('收起问卷'), '展开后按钮应为「收起问卷」');
+    await sleep(200);
+    await shot('light-import-questionnaire-expanded.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-import-questionnaire-expanded.png', { keepScroll: true }); await setTheme('light');
+
+    // 答几题：Q1 西方奇幻（多选）、Q2 强强对等（多选）、Q3 修罗场（多选）、Q5 第一人称（单选）
+    for (const [qid, optId] of [['q1_genre', 'xifang_fantasy'], ['q2_relation', 'qiangqiang'], ['q3_tropes', 'xiuluochang'], ['q5_pov', 'first']]) {
+      const ok = await ev(`(() => { const el = document.querySelector('.modal-import [data-q-opt="${qid}"][value="${optId}"]'); if (el) { el.click(); return true; } return false; })()`);
+      assert(ok, `未找到题目 ${qid} 的选项 ${optId}`);
+      await sleep(60);
+    }
+    const draftRaw = await ev(`localStorage.getItem('deepfin.questionnaireDraft.v1')`);
+    assert(draftRaw && draftRaw.includes('q1_genre') && draftRaw.includes('xifang_fantasy'), '问卷草稿未写入 localStorage');
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q1_genre"][value="xifang_fantasy"]')?.checked`), '多选第一项未选中');
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q5_pov"]')?.checked`), '单选第一项未选中');
+
+    // 导入文件：done 状态保留同一问卷 state（仍展开且答案保留）
+    const qFile = path.join(ROOT, 'tests', '.tmp', 'ui-v041-questionnaire-book.txt');
+    await fsp.writeFile(qFile, '第1章 问卷测试\n雾从港口漫上来，林晚把退信塞进帆布包，旧钟停在七点一刻。\n\n第2章 回信\n夜里，林晚写了一封没有收信人的回信，灯塔的光落在水面。\n', 'utf8');
+    await page.setFileInput('#importFile', [qFile]);
+    await ev(`document.querySelector('#importFile')?.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.waitForExpression(`document.querySelector('.import-result-title')?.innerText.includes('导入成功')`, { timeoutMs: 15000, label: '导入成功（v0.4.1）' });
+    assert(await exists('.modal-import [data-import-q-body]'), '导入成功后面板应保留已展开的问卷');
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q1_genre"][value="xifang_fantasy"]')?.checked`), '导入后问卷答案应保留（state）');
+    // 点星触发 paint，答案仍不丢
+    await click('.modal-import [data-import-star="4"]');
+    await page.waitForExpression(`document.querySelector('.modal-import [data-import-star="4"]')?.classList.contains('on')`, { timeoutMs: 4000, label: '4 星选中' });
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q1_genre"][value="xifang_fantasy"]')?.checked`), '点星重绘后问卷多选答案不应丢失');
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q5_pov"][value="first"]')?.checked`), '点星重绘后问卷单选答案不应丢失');
+    await fill('#importNote', '问卷随导入一起保存');
+    await sleep(160);
+    await shot('light-import-questionnaire-done.png', { keepScroll: true });
+
+    // 完成并保存：PATCH 评分/说明 + POST 问卷
+    await click('.modal-import [data-import-action="save-rating"]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已保存评分、说明和口味问卷')`, { timeoutMs: 12000, label: '保存成功 toast（含问卷）' });
+    const books = (await api('/api/v1/books')).body.data.items;
+    const nb = books.find((b) => String(b.title || '').includes('ui-v041-questionnaire-book') || String(b.originalFilename || '').includes('ui-v041-questionnaire-book')) || books[0];
+    assert(nb && nb.userRating === 4 && String(nb.userNote).includes('问卷随导入一起保存'), '书籍评分/说明未保存');
+    assert(nb.analysis.supplement.includes('我的评分：★★★★☆（4/5）') && nb.analysis.supplement.includes('我的说明：问卷随导入一起保存'), '补充说明系统块未生成');
+    const qs = (await api('/api/v1/taste/questionnaire')).body.data;
+    assert(qs.profile && qs.profile.source === 'questionnaire' && qs.profile.provisional === true, '问卷临时画像未生成');
+    assert(qs.summary, '问卷摘要缺失');
+    assert(JSON.stringify(qs.answers.q1_genre) === JSON.stringify(['xifang_fantasy']), 'Q1 多选答案不一致');
+    assert(JSON.stringify(qs.answers.q2_relation) === JSON.stringify(['qiangqiang']), 'Q2 多选答案不一致');
+    assert(JSON.stringify(qs.answers.q3_tropes) === JSON.stringify(['xiuluochang']), 'Q3 多选答案不一致');
+    assert(qs.answers.q5_pov === 'first', 'Q5 单选答案不一致');
+    assert(qs.historyCount >= 2, '重做/清空问卷应保留历史（historyCount 递增）');
+    const draftAfter = await ev(`localStorage.getItem('deepfin.questionnaireDraft.v1')`);
+    assert(!draftAfter, '保存成功后应清除问卷草稿');
+
+    // 我的口味页显示临时画像（亮/暗截图刷新）
+    await go('/taste', '.taste-hero');
+    await page.waitForExpression(`document.querySelector('[data-questionnaire-profile]')?.innerText.includes('来自问卷的临时口味画像')`, { timeoutMs: 8000, label: '我的口味显示问卷临时画像' });
+    const tasteQ = await textOf('[data-questionnaire-profile]');
+    assert(tasteQ.includes('建议导入书籍校准'), '临时画像缺少校准提示');
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 7000 }).catch(() => {});
+    await sleep(200);
+    await shot('light-taste-questionnaire.png');
+    await setTheme('dark'); await sleep(120); await shot('dark-taste-questionnaire.png'); await setTheme('light');
+
+    // 再次打开导入弹窗：折叠区显示「修改问卷答案」，展开后已保存答案预填；关闭不写
+    await go('/library', '.library-page .stat-row');
+    await click('[data-lib-action="import"]');
+    await waitModalReady();
+    await page.waitForExpression(`document.querySelector('.modal-import [data-import-action="q-toggle"]')?.innerText.includes('修改问卷答案')`, { timeoutMs: 8000, label: '再次打开显示修改问卷答案' });
+    assert((await textOf('.modal-import [data-import-q]')).includes('已填写，可修改'), '已保存答案应标记「已填写，可修改」');
+    await click('.modal-import [data-import-action="q-toggle"]');
+    await page.waitForExpression(`document.querySelectorAll('.modal-import [data-import-q-body] .q-item').length === 10`, { timeoutMs: 6000, label: '再次展开问卷' });
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q1_genre"][value="xifang_fantasy"]')?.checked`), '再次打开应预填已保存的多选答案');
+    assert(await ev(`document.querySelector('.modal-import [data-q-opt="q5_pov"][value="first"]')?.checked`), '再次打开应预填已保存的单选题答案');
+    await click('.modal-import [data-import-action="cancel"]');
+    await waitModalGone();
+    return { summary: '导入弹窗内嵌问卷（折叠/展开/10 题/草稿/上传与点星重绘保留答案）→ 完成并保存（评分+说明+问卷）→ 我的口味临时画像；再次打开预填已保存答案' };
+  });
   await step('亮/暗两主题逐页截图（1440×900，docs/screenshots/）', async () => {
     await fsp.mkdir(SHOT_DIR, { recursive: true });
     // 等此前的操作 toast 自动消失，避免遮住截图

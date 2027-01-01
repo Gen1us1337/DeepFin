@@ -21,3 +21,9 @@ v0.4.0 口味分析增强的自动化测试（Node test runner；mock LLM 上游
 ## 限制 / 备注
 - S6 导出口味卡片是纯前端（`taste.js` + Blob），由浏览器 E2E `tests/ui/real-ui.mjs` 的 v0.4.0 步骤校验 Markdown/暗色 HTML 内容；真实 LLM 调用为 0（全部 mock 或本地夹具）。
 - 全局评分加权只验证提示词与数据结构，不验证模型输出质量。
+
+---
+
+## v0.4.1 增补
+- 用例数 7 → **8**：新增「v0.4.1 单元：问卷可复用渲染/归一化/收集/必答校验/互斥与上限」——导入 `public/js/questionnaire.js`，验证 `normalizeAnswers`（去重/非法丢弃/maxSelect 截断/exclusive 独占/text 截断/single/scale/未知题）、`collectAnswers`（空答案省略）、`validateAnswers`（required）、`applyQuestionnaireChange`（multi 上限回退提示、exclusive、single）、`applyQuestionnaireInput`（text 截断）、`questionnaireItemsHtml`、草稿函数在无 localStorage 环境静默降级。
+

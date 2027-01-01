@@ -3,10 +3,23 @@
  * 真实上传（multipart 字段 file）到 POST /api/v1/books/import，支持 TXT / EPUB（拖拽 + 选择文件）。
  * 选择 .pdf / .docx 时提示需在插件市场安装对应插件，并可一键跳到 #/plugins；上传后展示解析结果或错误。
  * 「载入示例数据」调用 POST /api/v1/demo/seed（标注示例，不调用模型）。
+ *
+ * v0.4.1：弹窗内嵌「口味问卷（选填）」区（复用 public/js/questionnaire.js 的渲染/收集/校验/同步逻辑）：
+ *  - 打开弹窗时并行 GET /taste/questionnaire 取题目与已保存答案（失败不阻塞导入，可重试）；
+ *  - idle（选文件）与 done（导入成功）两个状态的 body 都渲染同一个折叠区（默认折叠；展开后原地 10 题，弹窗 body 自身滚动）；
+ *  - 「完成并保存」：PATCH 评分/说明；仅当本次改动过问卷且答案非空 → POST /taste/questionnaire；
+ *    若把原本已保存答案全部清空 → DELETE /taste/questionnaire；未改动问卷不发问卷请求；
+ *  - 两者都成功才关闭弹窗并 toast（保存了问卷：「已保存评分、说明和口味问卷」；否则「已保存评分与说明」）；
+ *    部分失败保留弹窗、显示错误并可重试（成功的一侧不会重复请求）；「跳过」不写评分/说明/问卷；「再次导入」重置问卷区。
  */
 import * as api from './api.js';
 import { openModal, closeModal, icon, esc, toast, errorText, emit, isModelConfigError } from './ui.js';
 import { navigate } from './router.js';
+import {
+  questionnaireItemsHtml, normalizeAnswers, collectAnswers, validateAnswers,
+  applyQuestionnaireInput, applyQuestionnaireChange, syncQuestionnaireDom,
+  loadQuestionnaireDraft, saveQuestionnaireDraft, clearQuestionnaireDraft,
+} from './questionnaire.js';
 
 const ACCEPT_EXT = ['txt', 'epub', 'pdf', 'docx'];
 
@@ -20,12 +33,48 @@ function extOf(name) {
  * @param {{onDone?: (book:object)=>void}} [opts]
  */
 export function openImportModal({ onDone } = {}) {
-  let state = { kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false, rating: 0, note: '', savingRating: false };
+  const newQState = () => ({
+    loaded: false, loading: false, error: '', questions: [], saved: {}, answers: {}, open: false,
+    answeredBefore: false, touched: false, submitting: false, status: '',
+  });
+  let state = {
+    kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false,
+    rating: 0, note: '', savingRating: false, q: newQState(),
+  };
   let modalEl = null;
+
+  /** 问卷区（折叠头 + 展开容器）；idle 与 done 状态共用同一份 HTML 与 state.q。 */
+  const qSectionHtml = () => {
+    const q = state.q;
+    const hasSaved = Object.keys(q.saved || {}).length > 0;
+    const busy = Boolean(state.savingRating || q.submitting);
+    let inner = '';
+    if (q.loading) {
+      inner = `<div class="import-q-msg tiny muted"><span class="spinner sm"></span> 正在读取问卷题目…</div>`;
+    } else if (q.error) {
+      inner = `<div class="import-q-msg"><div class="import-error" role="alert">${icon('info')}<div><b>问卷加载失败</b><div>${esc(q.error)}（不影响导入）</div></div></div><button type="button" class="btn secondary sm" data-import-action="q-retry">${icon('refresh')} 重试</button></div>`;
+    } else if (!q.loaded || q.questions.length === 0) {
+      inner = `<div class="import-q-msg tiny muted">${q.loaded ? '当前没有可用的问卷题目。' : '正在准备问卷…'}</div>`;
+    } else if (q.open) {
+      inner = `<div class="import-q-body" id="importQBody" data-import-q-body>${questionnaireItemsHtml(q.questions, q.answers)}</div>
+        <div class="import-q-msg tiny muted">${hasSaved ? '已填写，可修改（已保存的答案已预填）。' : '可跳过任何题目；答案草稿自动保存在本机浏览器。'}问卷会生成/更新「我的口味」临时画像（未配置模型时服务端使用本地模板兜底）。${q.status ? ` <b class="import-q-status" data-import-q-status>${esc(q.status)}</b>` : ''}</div>`;
+    }
+    return `<section class="import-q" data-import-q data-import-q-open="${q.open ? '1' : '0'}">
+      <div class="import-q-head">
+        <div class="grow">
+          <div class="import-q-title">${icon('sparkles')} 口味问卷（选填）${hasSaved ? ' <span class="tag accent">已填写，可修改</span>' : ''}</div>
+          <div class="tiny muted">10 题约 2 分钟，可跳过；会随「完成并保存」一起保存，用来生成临时口味画像（之后导入并分析书籍会自动校准）。</div>
+        </div>
+        ${(q.loaded && !q.error && q.questions.length) ? `<button type="button" class="btn secondary sm" data-import-action="q-toggle" aria-expanded="${q.open}" aria-controls="importQBody" ${busy ? 'disabled' : ''}>${icon(q.open ? 'chevron-up' : 'list')} ${q.open ? '收起问卷' : (hasSaved ? '修改问卷答案' : '填写口味问卷')}</button>` : ''}
+      </div>
+      ${(q.open || q.loading || q.error) ? `<div class="import-q-panel">${inner}</div>` : ''}
+    </section>`;
+  };
 
   const bodyHtml = () => {
     if (state.kind === 'done' && state.result) {
       const b = state.result;
+      const saving = Boolean(state.savingRating || state.q.submitting);
       return `
         <div class="import-result">
           <div class="import-result-ic">${icon('check')}</div>
@@ -52,11 +101,12 @@ export function openImportModal({ onDone } = {}) {
             <textarea id="importNote" class="input" rows="3" maxlength="1000" data-import-note placeholder="例如：喜欢它的克制留白，但不太喜欢结局的仓促。">${esc(state.note || '')}</textarea>
             <div class="modal-note">「完成并保存」会写入评分与说明并合成为本书补充说明；「跳过」不写入。之后也可在书页头部修改。评分会用于「我的口味」全局加权：4–5 星代表喜欢的口味，1–2 星主要作为雷点/反例来源。</div>
           </div>
+          <div data-import-q-slot>${qSectionHtml()}</div>
           <div class="row wrap import-result-actions">
-            <button type="button" class="btn primary" data-import-action="save-rating" ${state.savingRating ? 'disabled' : ''}>${state.savingRating ? '<span class="spinner sm"></span> 保存中…' : `${icon('check')} 完成并保存`}</button>
-            <button type="button" class="btn ghost" data-import-action="finish" ${state.savingRating ? 'disabled' : ''}>跳过</button>
+            <button type="button" class="btn primary" data-import-action="save-rating" ${saving ? 'disabled' : ''}>${state.savingRating ? `<span class="spinner sm"></span> ${state.q.submitting ? '正在生成临时口味画像…' : '保存中…'}` : `${icon('check')} 完成并保存`}</button>
+            <button type="button" class="btn ghost" data-import-action="finish" ${saving ? 'disabled' : ''}>跳过</button>
             <button type="button" class="btn secondary" data-import-action="open-book">${icon('book-open')} 查看书籍</button>
-            <button type="button" class="btn ghost" data-import-action="again">${icon('plus')} 继续导入</button>
+            <button type="button" class="btn ghost" data-import-action="again" ${saving ? 'disabled' : ''}>${icon('plus')} 继续导入</button>
           </div>
         </div>`;
     }
@@ -90,6 +140,7 @@ export function openImportModal({ onDone } = {}) {
       ${state.fileName && state.busy ? `<div class="file-picked">${icon('file')}<span class="grow">${esc(state.fileName)}</span><span class="tiny muted">正在导入…</span></div>` : ''}
       ${busyHtml}
       ${errorHtml}
+      <div data-import-q-slot>${qSectionHtml()}</div>
       <div class="modal-note">文件只在本机解析，不会上传到任何服务器；导入后先显示为「待分析」，分析完成才会生成口味报告。</div>`;
   };
 
@@ -108,8 +159,52 @@ export function openImportModal({ onDone } = {}) {
       <div class="modal-foot">${footHtml()}</div>`;
   };
 
+  /** 只刷新问卷区（不替换 dropzone/文件输入，避免异步加载问卷时打断文件选择）；无槽位时退回整体重绘。 */
+  const refreshQSection = () => {
+    const slot = modalEl?.querySelector('[data-import-q-slot]');
+    if (!slot) { paint(); return; }
+    slot.innerHTML = qSectionHtml();
+  };
+
+  const scrollToQuestionnaire = (selector = '[data-import-q]', block = 'start') => {
+    setTimeout(() => {
+      try { modalEl?.querySelector(selector)?.scrollIntoView({ block, behavior: 'smooth' }); } catch { /* ignore */ }
+    }, 30);
+  };
+
+  const loadQuestionnaire = async () => {
+    const q = state.q;
+    q.loading = true; q.error = '';
+    refreshQSection();
+    try {
+      const data = await api.get('/taste/questionnaire');
+      if (!modalEl) return;
+      const questions = Array.isArray(data?.questions) ? data.questions : [];
+      const savedRaw = data?.answers && typeof data.answers === 'object' ? data.answers : {};
+      const saved = normalizeAnswers(questions, savedRaw);
+      const hasSaved = Object.keys(saved).length > 0;
+      const draft = hasSaved ? null : normalizeAnswers(questions, loadQuestionnaireDraft() || {});
+      const initial = hasSaved ? saved : draft;
+      Object.assign(q, {
+        loaded: true, loading: false, error: '', questions, saved, answers: initial,
+        answeredBefore: hasSaved, touched: !hasSaved && Object.keys(draft).length > 0,
+        submitting: false, status: '',
+      });
+    } catch (err) {
+      if (!modalEl) return;
+      q.loading = false; q.loaded = false; q.error = errorText(err);
+    }
+    refreshQSection();
+  };
+
   const setResultBook = (book, { demo = false } = {}) => {
-    state = { kind: 'done', busy: false, demoBusy: false, error: '', needPlugin: null, fileName: '', result: { ...book, sample: Boolean(book.sample || demo) }, rating: Number.isInteger(book?.userRating) && book.userRating >= 1 && book.userRating <= 5 ? book.userRating : 0, note: String(book?.userNote || ''), savingRating: false };
+    const q = state.q;
+    state = {
+      kind: 'done', busy: false, demoBusy: false, error: '', needPlugin: null, fileName: '',
+      result: { ...book, sample: Boolean(book.sample || demo) },
+      rating: Number.isInteger(book?.userRating) && book.userRating >= 1 && book.userRating <= 5 ? book.userRating : 0,
+      note: String(book?.userNote || ''), savingRating: false, q,
+    };
     paint();
     emit('books:changed');
     if (typeof onDone === 'function') { try { onDone(state.result); } catch { /* ignore */ } }
@@ -175,6 +270,7 @@ export function openImportModal({ onDone } = {}) {
     onMount(el) {
       modalEl = el;
       paint();
+      void loadQuestionnaire();
       el.addEventListener('click', async (ev) => {
         const starBtn = ev.target.closest('[data-import-star]');
         if (starBtn) {
@@ -187,6 +283,19 @@ export function openImportModal({ onDone } = {}) {
         const btn = ev.target.closest('[data-import-action]');
         if (!btn) return;
         const action = btn.dataset.importAction;
+        if (action === 'q-toggle') {
+          if (state.savingRating || state.q.submitting || state.q.loading) return;
+          if (!state.q.loaded || state.q.error) { void loadQuestionnaire(); return; }
+          state.q.open = !state.q.open;
+          paint();
+          if (state.q.open) scrollToQuestionnaire('[data-import-q]', 'start');
+          return;
+        }
+        if (action === 'q-retry') {
+          if (state.savingRating || state.q.submitting) return;
+          void loadQuestionnaire();
+          return;
+        }
         if (action === 'cancel' || action === 'close' || action === 'finish') {
           if (state.busy || state.demoBusy || state.savingRating) return;
           closeModal();
@@ -194,17 +303,60 @@ export function openImportModal({ onDone } = {}) {
           if (state.busy || state.demoBusy || state.savingRating) return;
           const id = state.result?.id;
           if (!id) { closeModal(); return; }
-          state.savingRating = true; state.error = ''; paint();
-          try {
-            await api.patch(`/books/${encodeURIComponent(id)}`, { userRating: state.rating >= 1 ? state.rating : null, userNote: String(state.note || '').trim() });
-            state.savingRating = false;
+          const q = state.q;
+          if (q.loaded && !q.error) {
+            const errors = validateAnswers(q.questions, q.answers);
+            if (errors.length) {
+              q.open = true; state.error = '';
+              paint();
+              toast(errors[0].message, 'warn');
+              scrollToQuestionnaire(`[data-q-item="${errors[0].id}"]`, 'center');
+              return;
+            }
+          }
+          const collected = q.loaded && !q.error ? collectAnswers(q.questions, q.answers) : {};
+          const savedNorm = q.saved || {};
+          const dirty = Boolean(q.loaded && !q.error && q.touched && JSON.stringify(collected) !== JSON.stringify(savedNorm));
+          const clearing = dirty && Object.keys(collected).length === 0;
+          state.savingRating = true; state.error = '';
+          q.submitting = dirty && !clearing;
+          q.status = dirty ? (clearing ? '正在清空口味问卷…' : '正在生成临时口味画像（可能需要一会儿）…') : '';
+          paint();
+          const patchTask = api.patch(`/books/${encodeURIComponent(id)}`, { userRating: state.rating >= 1 ? state.rating : null, userNote: String(state.note || '').trim() })
+            .then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, err }));
+          const qTask = dirty
+            ? (clearing ? api.del('/taste/questionnaire') : api.post('/taste/questionnaire', { answers: collected }))
+              .then((data) => ({ ok: true, data })).catch((err) => ({ ok: false, err }))
+            : Promise.resolve(null);
+          const [pRes, qRes] = await Promise.all([patchTask, qTask]);
+          if (pRes.ok) {
             if (state.result) { state.result.userRating = state.rating >= 1 ? state.rating : null; state.result.userNote = String(state.note || '').trim(); }
+            const b = pRes.data?.book;
+            if (b) { state.rating = Number.isInteger(b.userRating) ? b.userRating : 0; state.note = String(b.userNote || ''); }
+          }
+          if (qRes && qRes.ok) {
+            q.answers = normalizeAnswers(q.questions, clearing ? {} : collected);
+            q.saved = collectAnswers(q.questions, q.answers);
+            q.answeredBefore = Object.keys(q.saved).length > 0;
+            q.touched = false; q.status = '';
+            clearQuestionnaireDraft();
+          }
+          if (pRes.ok && (!qRes || qRes.ok)) {
+            state.savingRating = false; q.submitting = false; q.status = '';
             emit('books:changed');
+            emit('taste:changed', { questionnaire: Boolean(qRes), fallback: Boolean(qRes?.data?.fallback) });
             closeModal();
-            toast('已保存评分与说明', 'success');
-          } catch (err) {
-            state.savingRating = false; state.error = errorText(err);
-            paint(); toast(errorText(err), 'error');
+            let msg = qRes ? '已保存评分、说明和口味问卷' : '已保存评分与说明';
+            if (qRes && qRes.data?.fallback) msg += '（未配置模型，已用本地模板生成临时画像）';
+            toast(msg, 'success');
+          } else {
+            state.savingRating = false; q.submitting = false; q.status = '';
+            const errs = [];
+            if (!pRes.ok) errs.push(`评分/说明保存失败：${errorText(pRes.err)}`);
+            if (qRes && !qRes.ok) errs.push(`问卷保存失败：${errorText(qRes.err)}`);
+            state.error = errs.join('；');
+            paint();
+            toast(errs.join('；'), 'error');
           }
         } else if (action === 'demo') loadDemo();
         else if (action === 'go-plugins') { closeModal(); navigate('/plugins'); setTimeout(() => { const el2 = document.getElementById('marketSection'); el2?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80); }
@@ -212,15 +364,32 @@ export function openImportModal({ onDone } = {}) {
           const id = state.result?.id;
           closeModal();
           if (id) navigate(`/book/${encodeURIComponent(id)}`);
-        } else if (action === 'again') { state = { kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false, rating: 0, note: '', savingRating: false }; paint(); }
+        } else if (action === 'again') {
+          state = {
+            kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false,
+            rating: 0, note: '', savingRating: false, q: newQState(),
+          };
+          paint();
+          void loadQuestionnaire();
+        }
       });
       el.addEventListener('input', (ev) => {
         const note = ev.target.closest('[data-import-note]');
-        if (note) state.note = note.value;
+        if (note) { state.note = note.value; return; }
+        if (applyQuestionnaireInput(ev, state.q.questions, state.q.answers)) {
+          state.q.touched = true;
+          saveQuestionnaireDraft(collectAnswers(state.q.questions, state.q.answers));
+        }
       });
       el.addEventListener('change', (ev) => {
         const input = ev.target.closest('#importFile');
-        if (input && input.files && input.files[0]) { const f = input.files[0]; input.value = ''; uploadFile(f); }
+        if (input && input.files && input.files[0]) { const f = input.files[0]; input.value = ''; uploadFile(f); return; }
+        const res = applyQuestionnaireChange(ev, state.q.questions, state.q.answers);
+        if (!res.changed) return;
+        if (res.message) toast(res.message, 'warn');
+        state.q.touched = true;
+        saveQuestionnaireDraft(collectAnswers(state.q.questions, state.q.answers));
+        syncQuestionnaireDom(modalEl || el, state.q.questions, state.q.answers);
       });
       el.addEventListener('dragover', (ev) => {
         const dz = ev.target.closest('#dropzone');

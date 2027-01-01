@@ -1252,7 +1252,8 @@ html.has-desktop-shell body{overflow:hidden}
 .tl-time { color: var(--ink-2); }
 
 /* 问卷渲染器 */
-.modal-questionnaire .q-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: var(--surface-2); }
+.modal-questionnaire .q-item, .import-q-body .q-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: var(--surface-2); }
+.import-q-body .q-item { margin-bottom: 8px; }
 .q-head { display: flex; gap: 8px; margin-bottom: 8px; }
 .q-no { width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: none; }
 .q-title { font-weight: 600; }
@@ -1265,3 +1266,22 @@ html.has-desktop-shell body{overflow:hidden}
 .q-count { margin-top: 4px; }
 .q-opt-hint { display: block; font-size: 11.5px; color: var(--ink-2); margin-top: 1px; line-height: 1.4; }
 
+
+/* ---------- v0.4.1：导入参考书弹窗内嵌口味问卷 ---------- */
+.import-q {
+  margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2);
+  padding: 10px 12px; text-align: left;
+}
+.import-q-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.import-q-head .grow { flex: 1; min-width: 200px; }
+.import-q-title { font-weight: 600; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.import-q-title .ic { width: 15px; height: 15px; }
+.import-q-panel { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.import-q-msg { margin: 6px 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.import-q-msg .import-error { margin: 0; flex: 1; min-width: 180px; }
+.import-q-body .q-item { margin-bottom: 8px; }
+.import-q-status { color: var(--accent-text); }
+@media (max-width: 640px) {
+  .import-q-head { flex-direction: column; align-items: stretch; }
+  .import-q-head .btn { align-self: flex-start; }
+}

@@ -530,3 +530,48 @@ test('v0.4.0 S5 问卷：接口/校验/本地模板兜底/重做保留历史/清
     await upstream.close();
   }
 });
+// ---------------------------------------------------------------------------
+// v0.4.1：问卷可复用逻辑（导入弹窗内嵌问卷与「我的口味」弹窗共用）
+// ---------------------------------------------------------------------------
+test('v0.4.1 单元：问卷可复用渲染/归一化/收集/必答校验/互斥与上限（导入弹窗与弹窗共用）', async () => {
+  const mod = await import('../public/js/questionnaire.js');
+  const questions = [
+    { id: 'm1', type: 'multi', title: '多选', maxSelect: 2, required: false, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }, { id: 'none', label: '都不', exclusive: true }] },
+    { id: 's1', type: 'single', title: '单选', options: [{ id: 'x', label: 'X' }, { id: 'y', label: 'Y' }] },
+    { id: 'r1', type: 'multi', title: '必答', required: true, options: [{ id: 'p', label: 'P' }] },
+    { id: 't1', type: 'text', title: '文本', maxLength: 5, required: false },
+    { id: 'sc1', type: 'scale', title: '量表', min: 1, max: 5, required: false },
+  ];
+  const norm = mod.normalizeAnswers(questions, { m1: ['c', 'bad', 'a', 'a', 'b'], s1: 'y', r1: [], t1: '1234567', sc1: 4, unknown: 'x' });
+  assert.deepEqual(norm.m1, ['a', 'c']);
+  assert.equal(norm.s1, 'y'); assert.equal(norm.t1, '12345'); assert.equal(norm.sc1, 4);
+  assert.equal(norm.r1, undefined); assert.equal(norm.unknown, undefined);
+  assert.deepEqual(mod.normalizeAnswers(questions, { m1: ['a', 'none'] }).m1, ['none']);
+  assert.deepEqual(mod.collectAnswers(questions, { m1: ['a'], s1: 'x', t1: '', r1: [] }), { m1: ['a'], s1: 'x' });
+  assert.equal(mod.validateAnswers(questions, { m1: ['a'] }).length, 1);
+  assert.equal(mod.validateAnswers(questions, { m1: ['a'], r1: ['p'] }).length, 0);
+
+  const mk = (qid, value, checked = true) => ({ target: { closest: () => ({ checked, value, dataset: { qOpt: qid } }) } });
+  const answers = {};
+  let res = mod.applyQuestionnaireChange(mk('m1', 'a'), questions, answers);
+  assert.equal(res.changed, true); assert.deepEqual(answers.m1, ['a']);
+  res = mod.applyQuestionnaireChange(mk('m1', 'b'), questions, answers);
+  assert.deepEqual(answers.m1, ['a', 'b']);
+  res = mod.applyQuestionnaireChange(mk('m1', 'c'), questions, answers);
+  assert.match(res.message, /最多选择 2 项/); assert.deepEqual(answers.m1, ['a', 'b']);
+  res = mod.applyQuestionnaireChange(mk('m1', 'none'), questions, answers);
+  assert.deepEqual(answers.m1, ['none']);
+  res = mod.applyQuestionnaireChange(mk('s1', 'y'), questions, answers);
+  assert.equal(answers.s1, 'y');
+
+  const tEv = { target: { closest: () => ({ matches: (sel) => sel.includes('data-q-text'), dataset: { qText: 't1' }, value: 'abcdefg', closest: () => null }) } };
+  assert.equal(mod.applyQuestionnaireInput(tEv, questions, answers), true);
+  assert.equal(answers.t1, 'abcde');
+  const html = mod.questionnaireItemsHtml(questions, answers);
+  assert.ok(html.includes('data-q-item="m1"') && html.includes('data-q-opt="m1"') && html.includes('必答'));
+  assert.ok(!html.includes('undefined'));
+  // 草稿读写（localStorage 不存在时静默降级，不抛错）
+  assert.equal(mod.loadQuestionnaireDraft(), null);
+  assert.doesNotThrow(() => mod.saveQuestionnaireDraft({ m1: ['a'] }));
+  assert.doesNotThrow(() => mod.clearQuestionnaireDraft());
+});

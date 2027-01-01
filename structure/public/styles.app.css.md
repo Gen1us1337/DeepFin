@@ -87,3 +87,10 @@
 ## v0.4.0 增补（口味增强样式）
 - 追加：`.book-rating/.book-note`、`.rating-stars/.star-btn(.on)`、`.bh-rating/.bh-note`、`.report-tools`、`.dim-point/.dim-point-main/.item-actions/.icon-btn.danger-ic`、`.chip-del/.chip-x`、`.fb-btns/.fb-btn(.on.up/.down)`、`.portrait-fb`、`.ch-dactions`、`.ch-row.ignored`、历史版本 `.ver-*`、章节编辑弹窗 `.ce-grid/.field-row`、导入评分 `.import-rating`、口味页 `.q-card/.export-card/.cmp-*/.timeline/.tl-*`、问卷 `.modal-questionnaire/.q-*`。全部使用 E/F 主题变量，无内联样式（CSP 合规）。
 
+
+---
+
+## v0.4.1 增补（导入弹窗内嵌问卷样式）
+- 将问卷条目样式选择器扩展为 `.modal-questionnaire .q-item, .import-q-body .q-item`（复用既有题目/选项/滑块/计数样式）。
+- 追加：`.import-q`（边框卡片，左对齐）、`.import-q-head/.import-q-title`、`.import-q-panel`（虚线上分隔）、`.import-q-msg/.import-q-status`、`.import-q-body .q-item` 间距；≤640px 折叠头纵排。使用 E/F 主题变量、无内联样式（CSP 合规）；弹窗内不嵌套独立滚动容器。
+

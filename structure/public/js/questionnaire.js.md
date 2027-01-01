@@ -22,3 +22,17 @@
 ## 限制 / 备注
 - 单页显示全部题目（无分步/条件跳题）；草稿存浏览器 localStorage（换浏览器/清除缓存丢失）。
 - 缩放题（scale）默认值会显示但不自动写入答案，需用户拖动后才记录（占位题未使用 scale）。
+
+---
+
+## v0.4.1 增补（可复用导出，供导入弹窗内嵌问卷复用）
+- 新增导出（纯函数/可复用，不依赖弹窗实例）：
+  - `loadQuestionnaireDraft() / saveQuestionnaireDraft(answers) / clearQuestionnaireDraft()`：localStorage 键 `deepfin.questionnaireDraft.v1`（{at, answers}）。
+  - `normalizeAnswers(questions, rawAnswers) -> answers`：过滤未知题目/无效选项；multi 去重、按选项顺序排序、截断到 maxSelect、exclusive 互斥项独占；single 校验选项；scale 校验 min–max 整数；text 截断 maxLength；空答案省略。
+  - `collectAnswers(questions, answers) -> payload`：按题目顺序收集已作答题目（multi 非空数组；single/scale/text 非空值；空省略）。
+  - `validateAnswers(questions, answers) -> [{id,message}]`：只对 `required` 为真的题校验缺失（文心 10 题全部可选，通用校验保留）。
+  - `questionnaireItemsHtml(questions, answers, {startIndex}) -> string`：题目 HTML（`section.q-item[data-q-item]`、`[data-q-opt]`、`[data-q-scale]`、`[data-q-text]`、计数 `[data-q-count]`；选项 hint 小字；exclusive 选项在已选互斥项/达上限时禁用）。
+  - `syncQuestionnaireDom(root, questions, answers)`：按当前 answers 同步选中态 `.q-option.on`、多选禁用态/计数（不重建节点）。
+  - `applyQuestionnaireInput(ev, questions, answers) -> boolean`：处理 `[data-q-scale]` 与 `[data-q-text]`，更新 answers 与滑块 output。
+  - `applyQuestionnaireChange(ev, questions, answers) -> {changed, message?}`：处理 `[data-q-opt]` 的 multi（maxSelect 回退并给 message、exclusive 清空其它、按选项顺序排序）与 single；返回是否改动。
+- `openQuestionnaireModal` 改为使用上述导出（行为与 v0.4.0 一致：同一弹窗、跳过/清空/提交/草稿/必答校验、提交成功清草稿）；我的口味页的调用不变。导入参考书弹窗内嵌问卷（`public/js/importModal.js`）复用同一套渲染/交互/校验，不复制逻辑。

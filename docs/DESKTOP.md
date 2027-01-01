@@ -480,3 +480,37 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 
 ### 17.4 已知限制
 - 三个 exe 未做代码签名（SmartScreen 可能提示未知发布者）；NSIS 安装包未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测（未连接真实模型）；本轮真实模型 API 调用 0。
+---
+
+## 18. v0.4.1 最终打包与桌面 exe 实测（2027-01-01）
+
+### 18.1 构建记录
+- 环境：Windows Server 2019 build 17763、Node v26.15.1、electron-builder 26.18.0、Electron 33.4.11；版本 0.4.1（package/lock、启动器程序集/文件版本 0.4.1.0、settings 兜底 0.4.1）。
+- 命令（§12.2 本地 Electron 分发；清除 `ELECTRON_RUN_AS_NODE` 与代理环境变量、`CSC_IDENTITY_AUTO_DISCOVERY=false`）：`node scripts/make-icon.mjs` → `node node_modules/electron-builder/cli.js --win nsis portable --x64 --config.electronDist=node_modules/electron/dist` → `node scripts/build-launcher.mjs`（DSH 后台任务 `pwsh-323ae69e54904d2a`，builder=0 / launcher=0）。
+- 旧 0.4.0 exe/blockmap 与临时 nsis.7z 已清理；保留 `dist\data`（books mtime 16:06，早于本轮 16:13 开始，未被写入）与 `dist\.deepfin-runtime`。
+
+### 18.2 产物（dist/）
+
+| 文件 | 字节数 | SHA256 | 说明 |
+|---|---|---|---|
+| `DeepFin-0.4.1-portable.exe` | 80,539,892 | `a43b2e7a1d506a75d0b70c5a3d7ed6daa69a6148bcc324b536daf172ff41efba` | 便携版（单文件；数据在 exe 同目录 data\），构建 16:41:51 |
+| `DeepFin-Setup-0.4.1.exe` | 87,941,741 | `56f3f7276bb83c6b3b04cd3f4a9940eca75c5fc746ac97e24a93de9d85335c93` | NSIS 安装包（非一键、当前用户/可选目录；数据 %APPDATA%\DeepFin\data），构建 16:34:30 |
+| `知鱼 DeepFin.exe` | 14,336 | `9aed44a23681f95cee856f02c5f91f81f3ac3fd214d01565320d53b30304f4ec` | 启动器 FileVersion/ProductVersion 0.4.1.0，构建 16:41:55；GitHub 附件名规范化为 DeepFin.exe |
+
+### 18.3 桌面 exe 自测（最终 v0.4.1 exe，副本目录，不写用户 dist\data）
+- 做法：新建 `tests\.tmp\desktop-exe-v041\`，复制 `dist\知鱼 DeepFin.exe` 与 `dist\DeepFin-0.4.1-portable.exe`，运行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v041\知鱼 DeepFin.exe"`；测试后副本目录已删除。
+- 结果：**9/9 步通过，60.9s**（启动桌面窗口 37.6s）；JS/CSP/console.error 0；5 张 `desktop-exe-*` 截图已更新为 v0.4.1。
+  1. 启动启动器 0.4.1.0 → 便携版 → Electron 独立桌面窗口（37.6s）✔
+  2. 页面加载：品牌/书库首屏、preload 只读、圆角+自绘标题栏、JS/CSP 0 ✔
+  3. packaged=true portableMode=true；仅 127.0.0.1:8787；数据目录在副本 ✔
+  4. 桌面窗口内真实导入 TXT（《sample-book》3 章；导入弹窗内嵌问卷区存在且不阻塞导入）→ 书卡/侧栏/落盘 ✔
+  5. 单书页：三 tab → 关键词「林晚」本地检索 3 章/高亮/勾选，无模型调用 ✔
+  6. 设置页新布局（通道/16 任务/分析与文笔词表）✔
+  7. 示例数据 + 新建作品 → 对话式创作台（标题/分段/目录/对话/右侧 tabs/导出）✔
+  8. 画图工坊（侧栏第 6 项、预设、自由创作、无画图模型引导）✔
+  9. 关闭窗口 → 进程 exit 0 → 端口 8787 释放 ✔
+- 结果文件 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 测试后核对：原 `dist\data` 未被本轮写入（books mtime 16:06，早于 W29 开始 16:13）；`tests\.tmp\desktop-exe-v041` 已清理；docs/screenshots 共 83 张 PNG（72 浏览器 + 5 最终 exe + 6 开发 Electron；无失败图）。
+
+### 18.4 已知限制
+- 三个 exe 未做代码签名（SmartScreen 可能提示未知发布者）；NSIS 安装包未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测（未连接真实模型）；本轮真实模型 API 调用 0。

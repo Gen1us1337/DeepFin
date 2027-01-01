@@ -562,3 +562,25 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 - 多书对比的标签匹配为精确字符串（不做同义词合并）；归档仅保留最近 10 版；章节记录不支持删除整条（只能清空字段）。
 
 
+---
+
+## 25. v0.4.1：导入弹窗内嵌口味问卷的验证与发布核查（2027-01-01）
+
+### 25.1 需求与边界
+- 用户原话：「我对这个功能的预期是加在导入参考书这个界面中一并保存」。定案：问卷区嵌入「导入参考书」弹窗（idle 与 done 两个状态同一区），随「完成并保存」一并保存评分/说明/问卷；不新增侧栏/我的口味页入口（此前 W28 方案作废、未实施；侧栏导航与我的口味页现有入口/弹窗保持不变）。
+- 后端接口、问卷题目数据（文心核心 10 题）、数据格式均无改动；仅前端（`questionnaire.js` 抽出可复用导出、`importModal.js` 内嵌问卷与保存语义、`styles.app.css`）与版本/文档/测试变更。
+
+### 25.2 统一验证（阶段最后一步一次性执行）
+- `npm test`：**148/148 通过**（100.8s；新增「v0.4.1 单元：问卷可复用渲染/归一化/收集/必答校验/互斥与上限」，`tests/v040-taste-enhance.test.mjs` 7→8 用例；旧 140 用例全部回归通过）。首次全量 147/148 失败为新用例期望值笔误（text maxLength=5 应截断为 `12345`，误写 `1234`），修正后复跑通过。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**45/45 步通过**（305.7s；本轮 74 次截图 / 72 个浏览器 PNG；`docs/screenshots/` 共 **83 张** PNG = 72 浏览器 + 5 最终 exe + 6 开发 Electron）。新增步骤「v0.4.1 导入弹窗内嵌口味问卷」覆盖：清空问卷 → 打开导入弹窗断言折叠态文案/「填写口味问卷」/默认不渲染题目 → 亮/暗折叠截图 → 展开 10 题（亮/暗截图）→ 答 Q1/Q2/Q3/Q5（断言草稿写入 `deepfin.questionnaireDraft.v1`）→ 上传 TXT 进入 done（问卷仍展开、答案保留）→ 点 4 星触发 paint 后答案仍保留 → 填说明 → 「完成并保存」→ toast「已保存评分、说明和口味问卷」→ 断言书 `userRating/userNotes/补充说明系统块`、`GET /taste/questionnaire` 的 answers 与所答一致、`profile.source='questionnaire'/provisional=true/summary` 存在（mock 模型 `fallback=false`，`historyCount≥2`）、草稿清除 → 我的口味页显示临时画像并重拍亮/暗 `taste-questionnaire` → 再次打开导入弹窗折叠区显示「修改问卷答案」+「已填写，可修改」，展开后已保存答案预填 → 取消关闭。JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条预期内 401/409 网络日志）。
+- 桌面 exe `desktop-smoke`（副本 `tests\.tmp\desktop-exe-v041\`，运行后清理；不写用户 `dist\data`）：**9/9 步通过，60.9s**（启动桌面窗口 37.6s；5 张 `desktop-exe-*` 截图更新为 v0.4.1；见 `docs/DESKTOP.md §18`）；原 `dist\data` 未被写入（books mtime 16:06，早于本轮开始 16:13）。
+- 真实 API 调用：**0**（全部 mock 上游或本地夹具；无模型时本地模板兜底已有 v0.4.0 API 测试覆盖）；未使用 `.env.local` 密钥，未动用户 `dist\data`。
+- 安全/数据：暂存区无 dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*；密钥值扫描见收尾核查；本地 git commit，不推 GitHub、不建 Release。
+
+### 25.3 未做 / 限制
+- 未实现 W28 的侧栏「口味问卷」导航与我的口味/书库新增入口（按 W29 定案作废，保持现状）。
+- 问卷区随导入弹窗 body 滚动（不套第二层滚动弹窗）；展开 10 题后弹窗较长（展开时自动滚动到问卷区）。
+- 草稿仍使用 `deepfin.questionnaireDraft.v1`（定案不要求新键）；服务端已保存答案优先于草稿；问卷保存成功后清草稿。
+- 问卷区加载失败只显示错误+重试，不阻塞导入；此时保存只写评分/说明。
+- 问卷 POST 同步（服务端最长约 180s，按钮显示「正在生成临时口味画像…」）；部分失败保留弹窗并只重试失败侧；「跳过」不写任何内容；仅当全部清空原已保存答案并保存时 DELETE 问卷。
+- 不支持「其他」自由文本；三个 exe 未签名；NSIS 未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测；本轮真实模型调用 0。

@@ -427,3 +427,43 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - **截图**：E2E 新增 `{light,dark}-import-rating.png`、`{light,dark}-report-inline-edit.png`、`{light,dark}-avoid-chip-delete.png`、`{light,dark}-profile-versions.png`、`{light,dark}-chapter-edit-modal.png`、`{light}-chapter-ignored.png`、`{light,dark}-taste-compare.png`、`{light,dark}-questionnaire-modal.png`、`{light,dark}-taste-questionnaire.png`；既有亮/暗基础页截图重拍包含新 UI。
 
 
+
+---
+
+## 19. v0.4.1：导入参考书弹窗内嵌「口味问卷（选填）」，随「完成并保存」一并保存
+
+> 背景：用户预期是「口味问卷」加在导入参考书界面中一并保存；本版本不做侧栏/我的口味页新增入口（W28 作废），我的口味页现有问卷入口与弹窗行为保持不变。
+
+### 19.1 复用层（`public/js/questionnaire.js`）
+- 抽出并导出（导入弹窗与我的口味弹窗共用，DTO 级复用、无重复逻辑）：
+  - `questionnaireItemsHtml(questions, answers, {startIndex})`：渲染题目 HTML（`section.q-item[data-q-item]`、`[data-q-opt]`、`[data-q-scale]`、`[data-q-text]`、`[data-q-count]`；选项 `hint` 小字；`exclusive` 互斥项在已选互斥项/达上限时禁用）。
+  - `normalizeAnswers(questions, rawAnswers)`：过滤未知题/无效选项；multi 去重、按选项顺序排序、截断到 `maxSelect`、`exclusive` 独占；single/scale/text 校验与截断；空答案省略。
+  - `collectAnswers(questions, answers)`：按题目顺序输出已作答 payload（空答案省略）。
+  - `validateAnswers(questions, answers)`：通用必答校验（`required` 为真的题缺失才报错；文心 10 题全部可选，保留通用能力）。
+  - `applyQuestionnaireInput(ev, questions, answers)` / `applyQuestionnaireChange(ev, questions, answers)` / `syncQuestionnaireDom(root, questions, answers)`：range/text 输入、选项勾选（含 maxSelect 回退与提示、exclusive）、DOM 选中/禁用/计数同步。
+  - `loadQuestionnaireDraft() / saveQuestionnaireDraft(answers) / clearQuestionnaireDraft()`：沿用既有 localStorage 键 `deepfin.questionnaireDraft.v1`；无 `localStorage` 环境静默降级。
+- `openQuestionnaireModal` 改为调用上述导出，行为不变（仍为独立弹窗、标题/跳过/清空/提交/草稿/必答校验、成功后清草稿）；我的口味页调用未改。
+- 草稿草稿键未变（按定案「沿用现有草稿逻辑，不要求新草稿键」）。
+
+### 19.2 导入弹窗内嵌问卷（`public/js/importModal.js`）
+- **位置**：idle（选文件）状态在 dropzone 下方；done（导入成功）状态在评分/说明 `.import-rating` 之后、操作按钮之前；两者使用同一份 `qSectionHtml()` 与同一 `state.q`。`needPlugin` 状态不显示问卷区。
+- **折叠/展开**：默认折叠，仅一行标题「口味问卷（选填）」+ 说明（10 题约 2 分钟、可跳过；会随「完成并保存」一起保存，用来生成临时口味画像）+ 按钮 `data-import-action="q-toggle"`（未答过「填写口味问卷」；已有已保存答案「修改问卷答案」；展开后「收起问卷」）。展开后原地渲染 10 题（`.import-q-panel` / `.import-q-body`，弹窗 body 自身滚动、无嵌套滚动弹窗），展开时 `scrollIntoView` 到问卷区；可收起。已保存答案预填并标「已填写，可修改」。
+- **数据加载**：打开弹窗时并行 `GET /api/v1/taste/questionnaire`（`loadQuestionnaire()`）：成功 → `saved=normalizeAnswers(answers)`，`answers = saved 非空 ? saved : normalizeAnswers(草稿)`，`touched = 无已保存答案且草稿非空`；失败 → 显示错误 + 「重试」（`q-retry`），不阻塞文件上传/导入。加载/重试/回填只更新 `[data-import-q-slot]`（`refreshQSection()`），不重绘 dropzone，避免打断文件选择。
+- **状态保留**：答案保存在 `state.q.answers`；点星/切换状态/导入成功触发 `paint()` 后按 state 重新渲染，答案与展开状态不丢；`setResultBook` 保留同一个 `state.q`。
+- **保存语义（done 状态「完成并保存」`save-rating`）**：
+  1) `validateAnswers` 先校验必答（有 required 未答 → 展开问卷、提示并滚动定位，不提交）；
+  2) `collected = collectAnswers(...)`；`dirty = q.loaded && !q.error && q.touched && JSON.stringify(collected) !== JSON.stringify(q.saved)`（用户没碰问卷/改回原样 → 不发问卷请求，避免重复调模型）；
+  3) 并行：`PATCH /books/:id {userRating, userNote}`；`dirty` 时：答案非空 → `POST /taste/questionnaire {answers: collected}`；原本已保存的答案被全部清空 → `DELETE /taste/questionnaire`；
+  4) 保存中按钮禁用 + spinner：问卷提交时显示「正在生成临时口味画像…」，仅评分/说明时「保存中…」；问卷区显示 `[data-import-q-status]`（清空时「正在清空口味问卷…」）；防重复点击；
+  5) 部分失败：保留弹窗、显示错误（`state.error`），并写回已成功一侧的本地状态（PATCH 成功 → result/rating/note；问卷成功 → `q.answers/q.saved/q.touched=false` 并清草稿），重试时只重发失败侧（避免重复模型调用）；
+  6) 全部成功：`emit('books:changed')` + `emit('taste:changed', {questionnaire, fallback})`、关闭弹窗、toast：保存了问卷 → 「已保存评分、说明和口味问卷」（`fallback` 时追加「（未配置模型，已用本地模板生成临时画像）」）；否则「已保存评分与说明」。保存问卷成功时清草稿。
+- **其它**：「跳过」（`finish`）/关闭不写评分、说明、问卷；「再次导入」（`again`）重置 `state`（含新 `q`，`touched=false`）并重新 `loadQuestionnaire()`（按服务端已保存答案/草稿重新预填）；「查看书籍」不变。问卷答案与题目校验全部复用 `public/js/questionnaire.js`，无复制实现。
+
+### 19.3 样式（`public/styles.app.css` v0.4.1 段）
+- 题目条目样式选择器扩展为 `.modal-questionnaire .q-item, .import-q-body .q-item`，复用既有题目/选项/滑块/计数样式；新增 `.import-q`（左对齐卡片）、`.import-q-head/.import-q-title`、`.import-q-panel`（虚线上分隔）、`.import-q-msg/.import-q-status`、`.import-q-body .q-item` 间距；≤640px 折叠头纵排。全部使用 E/F 主题变量、无内联样式（CSP 合规）。
+
+### 19.4 测试与截图
+- 单测：`tests/v040-taste-enhance.test.mjs` 新增「v0.4.1 单元：问卷可复用渲染/归一化/收集/必答校验/互斥与上限」（用例数 7→8；总测试 148）。
+- 浏览器 E2E `tests/ui/real-ui.mjs` 新增步骤「v0.4.1 导入弹窗内嵌口味问卷…」（共 45 步）：清空问卷 → 打开导入弹窗（折叠态文案/按钮）→ 展开 10 题 → 答 Q1/Q2/Q3/Q5（断言草稿）→ 导入 TXT 进入 done（答案/展开保留）→ 点星触发 paint 后答案仍保留 → 填写说明 → 点击「完成并保存」→ 断言 toast、书籍 `userRating/userNote/补充说明系统块`、`GET /taste/questionnaire` answers 一致且 `profile/summary` 存在（mock 模型 `fallback=false`，`historyCount` 递增）、草稿清除 → 我的口味页显示临时画像 → 再次打开导入弹窗显示「修改问卷答案」+「已填写，可修改」且已保存答案预填 → 取消关闭。
+- 截图：新增 `{light,dark}-import-questionnaire-collapsed.png`、`{light,dark}-import-questionnaire-expanded.png`、`light-import-questionnaire-done.png`，重拍 `{light,dark}-taste-questionnaire.png`；`docs/screenshots/` 共 83 张 PNG（亮/暗基础页截图同时重拍）。
+- JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条预期内 401/409 网络日志）；E2E 全部使用 mock LLM，真实模型调用 0。
