@@ -1363,13 +1363,13 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
   try {
     // 启动后非阻塞自动检查一次
     await waitUntil(() => ghCalls.length >= 1, { timeoutMs: 4000, label: 'startup update check' });
-    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.4\.2/);
+    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.4\.3/);
     assert.equal(ghCalls[0].headers.Accept, 'application/vnd.github+json');
     let r = await api('/api/v1/update/check?force=0');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.ok, true);
     let d = r.body.data;
-    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.4.2'); assert.equal(d.latestVersion, '0.5.0'); assert.equal(d.hasUpdate, true);
+    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.4.3'); assert.equal(d.latestVersion, '0.5.0'); assert.equal(d.hasUpdate, true);
     assert.equal(d.releaseName, '知鱼 DeepFin 0.5.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
     assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.5.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
     assert.ok(d.checkedAt);
@@ -1391,7 +1391,7 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     assert.equal(r.status, 200); assert.equal(r.body.ok, true);
     d = r.body.data;
     assert.equal(d.status, 'no_release'); assert.equal(d.hasUpdate, false); assert.equal(d.latestVersion, null);
-    assert.equal(d.currentVersion, '0.4.2'); assert.ok(d.error);
+    assert.equal(d.currentVersion, '0.4.3'); assert.ok(d.error);
     // 离线 → offline
     mode = 'offline';
     r = await api('/api/v1/update/check?force=1');

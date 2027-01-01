@@ -88,3 +88,11 @@ const t = await llm.testConnection(); // { ok:true, model:'deepseek-flash', repl
   - 缓存命中优先取 prompt_cache_hit_tokens（DeepSeek），否则 prompt_tokens_details.cached_tokens（OpenAI 兼容）；未命中优先 prompt_cache_miss_tokens，否则 promptTokens - cacheHitTokens（clamp ≥0）。
   - reasoningTokens 取 completion_tokens_details.reasoning_tokens（旧字段 reasoning_tokens 兼容）；reasoning 已包含在 completion 中，计费按输出价。
 - chat/chatJson/testConnection 的 usage 归一化都走该函数；analyzer 的 usage 聚合新增 cacheHitTokens/cacheMissTokens，并在官方 DeepSeek flash 下附加 costEstimate。tests/token-saving.test.mjs 覆盖两种字段形态。
+
+
+## v0.4.3 增补（官方 DeepSeek max_tokens 自动取 384K 上限）
+- 新增导出常量 `DEEPSEEK_MAX_OUTPUT_TOKENS = 393216`（官方 DeepSeek 393216 上限；官方文档：max_tokens 1–384K，未设置时默认非思考 8K / 思考 64K / 思考强度 max 时 128K，所有思考档位允许的上限均为 384K）。
+- 新增导出 `isOfficialDeepSeekConfig(cfg)`（`cfg.provider === 'deepseek'`，或 `cfg.baseUrl` 主机为 `api.deepseek.com` / `*.deepseek.com`）与 `resolveRequestMaxTokens(cfg, requestedMaxTokens, { autoMax = true })`：官方 DeepSeek 且 autoMax 为真时返回 393216；否则原样返回 requestedMaxTokens（其它供应商上限未知，保持现状）。
+- 应用：`_chatOnce`（`chat`/`chatJson`）与 `_streamOnce`（`chatStream`）在组装 body 前统一用 helper 计算 effective maxTokens；无论调用方传 8192/700/900/6000/undefined，官方 DeepSeek 一律 393216。`autoMaxTokens` 为内部参数（默认 true），不会写入请求体；`think` 档位解析不变。
+- 例外：`testConnection` 调用 `_chatResolved` 时传 `autoMaxTokens:false`，连通测试保持 `max_tokens: 64`。
+- 本轮（W35）未运行测试；既有测试中按旧预算值断言的用例（如请求体 max_tokens===8192/700/900）可能需要后续更新。

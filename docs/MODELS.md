@@ -321,3 +321,11 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 - **未变化**：`CHAPTER_SYSTEM/CHAPTER_REDUCE_SYSTEM`、taste.map 默认 thinking=off、省钱预设、分批 schema、费用估算等保持 v0.3.x 行为；模型调用仅在问卷提交/全局归纳/分析时发生，无新增后台调用。
 
 ===END===
+
+
+## 14. v0.4.3：官方 DeepSeek 生成请求 max_tokens 自动 384K
+
+- 官方 DeepSeek 文档：`max_tokens` 取值 1–384K（393216）；未设置默认为非思考 8K、思考 64K、思考强度 max 时 128K，所有思考档位允许上限均为 384K。
+- 实现：`src/models/llm.js` 导出 `DEEPSEEK_MAX_OUTPUT_TOKENS=393216`、`isOfficialDeepSeekConfig`、`resolveRequestMaxTokens`；`_chatOnce`（chat/chatJson）与 `_streamOnce`（chatStream）在 body 组装前对官方 DeepSeek（`provider==='deepseek'` 或 baseUrl 主机 `api.deepseek.com`/`*.deepseek.com`）统一覆盖 `max_tokens=393216`，不再受大纲 8192、style.fit 700、关键词 900、taste.global 6000 等调用方预算限制；其它供应商保持调用方原值不变。
+- 例外：`testConnection` 传 `autoMaxTokens:false`，连通测试仍为 `max_tokens=64`。
+- 本轮未改 prompt/校验/重试；未跑测试，直接打包 0.4.3。

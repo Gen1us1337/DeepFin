@@ -2,6 +2,18 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.4.3] — 2027-01-01
+
+v0.4.3：依据用户选择的思考模式，官方 DeepSeek 的所有生成类文本请求（`chat()` / `chatJson()` / `chatStream()`）自动把 `max_tokens` 调到官方最高值 **384K（393216）**，不再受调用方 8192/700/900/6000 等小预算限制；其它供应商保持原值不变；连通测试 `testConnection` 例外（`autoMaxTokens:false`，保持 64）。本轮按要求未跑测试，直接打包；发布说明见 [docs/RELEASE_NOTES_v0.4.3.md](docs/RELEASE_NOTES_v0.4.3.md)。**不推 GitHub、不建 Release**。
+
+### 改动
+- `src/models/llm.js`：新增 `DEEPSEEK_MAX_OUTPUT_TOKENS = 393216`、`isOfficialDeepSeekConfig(cfg)`、`resolveRequestMaxTokens(cfg, requestedMaxTokens, { autoMax })`；`_chatOnce`（chat/chatJson）与 `_streamOnce`（chatStream）在组装请求 body 前统一计算 effective max_tokens（官方 DeepSeek → 393216；`autoMaxTokens` 内部开关不进入请求体）；`_chatResolved`/`chat`/`_streamOnce` 透传 `autoMaxTokens`；`testConnection` 传 `autoMaxTokens:false` 保持 max_tokens 64。未改 prompt/校验/重试等其它逻辑。
+- **版本/文档**：0.4.3（package.json / package-lock.json、启动器程序集/文件版本 0.4.3.0、settings 兜底 0.4.3、tests/api.test.mjs 与 tests/projects-api.test.mjs 版本/UA 断言、README-user.md 文首「适用于 v0.4.3」）；新增 `docs/RELEASE_NOTES_v0.4.3.md`；`structure/models/llm.js.md` 与 `docs/MODELS.md §14` 增补规则说明。
+- 已回滚 W34 停工残留的全部未提交改动（jsonUtil、creation 的 bible/character/consistency/outline/prompts/validate、llm 的预算自适应/多批大纲、taste 的 analyzer/globalTaste/keywordSuggest/questionnaire/styleFit），未带入本版本。
+
+### 验证
+- **本轮未运行任何测试/自检/E2E/桌面冒烟/截图**，直接构建 v0.4.3 三个 exe；既有测试中按旧 max_tokens 数值断言的用例（如大纲 8192、style.fit 700、关键词 900、taste.global 6000）未更新，需要时再调整。真实模型调用 0。
+
 ## [0.4.2] — 2027-01-01
 
 v0.4.2（含合并收尾）：Electron 关闭提示框（最小化到任务栏 / 关闭应用 / 取消；有进行中任务时列任务并二次确认「仍要关闭」；1.5s 未应答回退原生对话框）+ 默认窗口 1100×720（小屏按工作区夹取居中，无 bounds 持久化）+ 1100×720 比例/自适应修复（容器查询重排单书页头部、全局换行，不缩放、不降字号）+ 修复「保存没权限」（桌面端统一原生保存对话框；权限失败自动改存应用数据目录 exports 并弹窗提示完整路径/复制路径）+ 计划章数改为大于 1 的整数、无上限（大纲卷/章上限随计划章数放宽）。版本保持 0.4.2；**不推 GitHub、不建 Release**。发布说明/SHA256/限制见 [docs/RELEASE_NOTES_v0.4.2.md](docs/RELEASE_NOTES_v0.4.2.md)。

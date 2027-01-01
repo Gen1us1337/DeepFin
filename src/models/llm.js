@@ -48,6 +48,29 @@ export function normalizeUsage(usage) {
   return out;
 }
 
+// v0.4.3：官方 DeepSeek 文档（2027-01 核对）：max_tokens 取值范围 1–384K（393216）。
+// 未设置时默认非思考 8K / 思考 64K / 思考强度 max 时 128K；所有思考档位允许的上限都是 384K。
+// 规则：生成类文本请求走官方 DeepSeek（provider==='deepseek' 或 baseUrl 主机为 api.deepseek.com / *.deepseek.com）时，
+// 自动把 max_tokens 调到 393216（384K），不再受调用方传入的 8192/700/900/6000 或未设置影响；
+// 其它供应商上限未知，保持调用方原值不变。testConnection 连通测试例外（显式 autoMaxTokens:false，保持 64）。
+export const DEEPSEEK_MAX_OUTPUT_TOKENS = 393216;
+
+/** 是否走官方 DeepSeek（provider 标记或 baseUrl 主机匹配 deepseek.com 域名）。 */
+export function isOfficialDeepSeekConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return false;
+  if (cfg.provider === 'deepseek') return true;
+  try {
+    const host = new URL(String(cfg.baseUrl || '')).hostname.toLowerCase();
+    return host === 'api.deepseek.com' || host.endsWith('.deepseek.com');
+  } catch { return false; }
+}
+
+/** 计算本次请求实际发送的 max_tokens：官方 DeepSeek 且 autoMax 为真 → 384K；否则原样返回 requestedMaxTokens。 */
+export function resolveRequestMaxTokens(cfg, requestedMaxTokens, { autoMax = true } = {}) {
+  if (autoMax && isOfficialDeepSeekConfig(cfg)) return DEEPSEEK_MAX_OUTPUT_TOKENS;
+  return requestedMaxTokens;
+}
+
 /** 兼容旧 thinking:false（等价 off）与字符串档位。 */
 export function normalizeThinkingValue(v) {
   if (v === false) return 'off';
@@ -166,8 +189,9 @@ export class LLMAdapter {
     return body;
   }
 
-  async _chatOnce(cfg, { messages, temperature, maxTokens, responseFormat, timeoutMs, signal, label, thinkingParams, model }) {
-    const body = this._buildBody(messages, { model, temperature, maxTokens, responseFormat, stream: false, thinkingParams });
+  async _chatOnce(cfg, { messages, temperature, maxTokens, responseFormat, timeoutMs, signal, label, thinkingParams, model, autoMaxTokens = true }) {
+    const effectiveMaxTokens = resolveRequestMaxTokens(cfg, maxTokens, { autoMax: autoMaxTokens !== false });
+    const body = this._buildBody(messages, { model, temperature, maxTokens: effectiveMaxTokens, responseFormat, stream: false, thinkingParams });
     const url = joinUrl(cfg.baseUrl, 'chat/completions');
     const res = await fetchText(this.fetchImpl, url, {
       method: 'POST',
@@ -217,7 +241,7 @@ export class LLMAdapter {
     return isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST;
   }
 
-  async _chatResolved(req, { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', lenientThinkingStrip = false } = {}) {
+  async _chatResolved(req, { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', lenientThinkingStrip = false, autoMaxTokens = true } = {}) {
     const cfg = this._requireResolved(req);
     const useModel = req.cfg.model;
     const baseParams = thinkingRequestParams(cfg.provider, req.thinking);
@@ -228,7 +252,7 @@ export class LLMAdapter {
     for (let round = 0; round < 3; round++) {
       const currentFormat = useFormat;
       const currentParams = useParams;
-      const attempt = () => this._chatOnce(cfg, { messages, model: useModel, temperature, maxTokens, responseFormat: currentFormat, timeoutMs, signal, label, thinkingParams: currentParams });
+      const attempt = () => this._chatOnce(cfg, { messages, model: useModel, temperature, maxTokens, responseFormat: currentFormat, timeoutMs, signal, label, thinkingParams: currentParams, autoMaxTokens });
       try {
         return await withRetry(attempt, { retries, baseDelayMs: 400, onRetry: (err, n) => this.logger?.warn?.('文本模型请求重试', { attempt: n, code: err?.code }) });
       } catch (err) {
@@ -268,9 +292,10 @@ export class LLMAdapter {
    * @returns {Promise<{content:string, reasoningContent:string, model:string, finishReason:string|null, usage:object, latencyMs:number, raw:object, taskId:string|null, channelId:string|null, thinking:string}>}
    */
   async chat(opts = {}) {
-    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', lenientThinkingStrip = false } = opts;
+    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', lenientThinkingStrip = false, autoMaxTokens = true } = opts;
     const req = this._resolveRequest(opts);
-    const out = await this._chatResolved(req, { messages, temperature, maxTokens, responseFormat, timeoutMs, retries, signal, label, lenientThinkingStrip });
+    // max_tokens 自动上限仅作用于 body 组装（官方 DeepSeek → 384K）；autoMaxTokens 为内部开关，不进入请求体
+    const out = await this._chatResolved(req, { messages, temperature, maxTokens, responseFormat, timeoutMs, retries, signal, label, lenientThinkingStrip, autoMaxTokens });
     return { ...out, taskId: req.taskId || null, channelId: req.channelId || null, thinking: req.thinking };
   }
 
@@ -346,12 +371,13 @@ export class LLMAdapter {
   }
 
   async _streamOnce(opts) {
-    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 180000, signal, onDelta, label = '文本模型', onFirstDelta, retries, ...rest } = opts;
+    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 180000, signal, onDelta, label = '文本模型', onFirstDelta, retries, autoMaxTokens = true, ...rest } = opts;
     const req = this._resolveRequest(rest);
     const cfg = this._requireResolved(req);
     const useModel = req.cfg.model;
     const params = thinkingRequestParams(cfg.provider, req.thinking);
-    const body = this._buildBody(messages, { model: useModel, temperature, maxTokens, responseFormat, stream: true, thinkingParams: params });
+    const effectiveMaxTokens = resolveRequestMaxTokens(cfg, maxTokens, { autoMax: autoMaxTokens !== false });
+    const body = this._buildBody(messages, { model: useModel, temperature, maxTokens: effectiveMaxTokens, responseFormat, stream: true, thinkingParams: params });
     const url = joinUrl(cfg.baseUrl, 'chat/completions');
     const controller = new AbortController();
     let timedOut = false;
@@ -467,7 +493,7 @@ export class LLMAdapter {
       try {
         const res = await this._chatResolved(req, {
           messages, temperature: 0, maxTokens: 64, timeoutMs: 20000, retries: 0, label: '文本模型连通测试',
-          lenientThinkingStrip: true,
+          lenientThinkingStrip: true, autoMaxTokens: false, // v0.4.3：连通测试保留 64，不被官方 DeepSeek 384K 自动上限覆盖
         });
         const text = String(res.content || '').trim();
         if (!text) {
