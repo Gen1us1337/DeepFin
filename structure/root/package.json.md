@@ -89,3 +89,6 @@ npm run smoke:real
 
 ## v0.3.1 增补
 - version 升为 0.3.1（package-lock.json 根版本同步 0.3.1）；依赖/脚本不变。
+
+## v0.3.2 增补
+- version 升为 0.3.2（package-lock.json 根版本同步 0.3.2）；依赖/脚本不变。

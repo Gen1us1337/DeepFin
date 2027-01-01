@@ -132,3 +132,10 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - _summarize / _runWhole：usage.pricing = _pricingFor('taste.reduce'|'taste.map', override)；slim 时精简画像/补充；reduce 读取会话滚动摘要进入 user，成功后把总评摘要写回会话；reduce 的 metricsDigest 留在 user 末尾（不在 system）。
 - usage：newUsage/usageSnapshot/addLlmUsage 新增 reasoningTokens/cacheHitTokens/cacheMissTokens/pricing；usageSnapshot 对官方 DeepSeek flash 附加 costEstimate（基于当前北京时间高峰/空闲与 pricing.js）；lastRun/失败/取消用量均快照带出。profile.promptSources 字段名不变。
 - 相关测试：tests/chapter-analysis-v2.test.mjs（旧 v0.2.1 回归）、tests/token-saving.test.mjs（新功能）、tests/ui/real-ui.mjs。
+
+## v0.3.2 增补（大书 536 章卡在 1% 的性能修复）
+- 根因：旧 `_plainChapters` 对每章 `await readChapterTextFile`，而后者每章 `getChapters`（JSON.parse 4.75MB chapters.json）+ `getChapterFileManifest`（再次读 chapters.json）→ 536 章约 1000+ 次解析数 GB JSON 且串行阻塞事件循环；`startAnalysis`/`startSummarize` 预检也先 `_plainChapters`，POST 迟迟不返回、任务卡 1%。
+- `_plainChapters(bookId)` 重写：ensure 一次 → `getChapters` 仅一次（chapters.json 只解析一次）→ `bookStore.readChapterTextFiles(bookId)`（manifest 快路径 + 并发 16）批量读 txt；txt 缺失/null 回退 `extractPlainText(c.content)`；统一 CRLF→LF 并计算 charCount=plain.replace(/\s+/g,'').length；返回结构保持 `{...c, content: plain, charCount}`。旧/自定义 bookStore 无 readChapterTextFiles 时回退逐章 readChapterTextFile（兼容），两者都无则全部回退 chapters.json 纯文本；批量读失败记录 warn 回退。
+- 新增 `_preflightChapters(bookId)`：优先 `bookStore.getChapterMetaList`（不读 chapters.json/txt），返回 `{index,title,charCount,content: charCount>0?'x':''}`（content 占位供 chapterProgress 判空章）；无该方法/失败回退 `_plainChapters` 并映射。`startAnalysis`（chapter 且非 reset 的 pending 预检）、`startSummarize`（chapterProgress 预检）、`startChapterAnalysis`（indexes 校验）改用轻量预检，行为（空章 skipped / ANALYSIS_NOTHING_TO_DO / 参数校验 / 错误码）保持一致；任务真正开始后 `_runChapterV3`/`_summarize` 仍各调用一次（现已快速）加载全文。
+- 说明：`_markFailure`/`_markCancelled` 仍用 `_plainChapters`（低频，现也快速）。`_runChapter` 内 buildChapterUnits 仍用 batch 配置；legacy 保留。
+- 验证：tests/chapter-read-perf.test.mjs（320 章 getChapters=1/readChapterTextFile=0/readChapterTextFiles=1、预检不读 chapters.json）、真实 536 章副本（tests/smoke/real-bigbook.mjs，见 RELEASE_NOTES_v0.3.2）、E2E 500 章点击反馈。

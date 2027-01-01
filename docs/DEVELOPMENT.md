@@ -509,3 +509,35 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 ### 22.4 提交
 - 本地 commit（不推 GitHub、不建 Release）；不提交 dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*；密钥/数据扫描与工作区干净检查见回报。
 
+
+## 23. v0.3.2：大书 536 章性能回归的验证、真实复现与发布核查
+
+### 23.1 自动化测试
+- 新增 `tests/chapter-read-perf.test.mjs` 3 用例（全量 `npm.cmd test` **140/140 通过**，69.6s；旧 137 回归）：
+  - 320 章书 `_plainChapters`：spy 证明 `getChapters` 调用=1、`readChapterTextFile`=0、`readChapterTextFiles`=1；内容/charCount/空章=0/插图占位行剥离正确；`_preflightChapters` getChapters=0、不读 txt、空章 skipped=1；耗时宽松上限内（测试总耗时约 1.35s，含创建 320 章书与 320 个 txt 写入）。
+  - 快路径：3 章书 ensure 后故意破坏 `chapters.json`，`getChapterFileManifest`/`readChapterTextFile`/`readChapterTextFiles`/`ensureChapterSplitFiles`/`getChapterMetaList` 仍成功；缺失 txt 批量返回 null、单章触发 ensure 修复；越界/负数 404；chars=12/5 正确。
+  - 改名/正文更新同步 manifest/txt/chars；回退 `extractPlainText`、空章 charCount=0 规则保持。
+- 静态自检：新增/修改的 bookStore.js、analyzer.js、book.js、测试/E2E/脚本全部 `node --check` 通过；`import('./src/app.js')` 通过。
+
+### 23.2 真实复现（`tests/smoke/real-bigbook.mjs`）
+- 环境：Windows Server 2019 build 17763、Node v26.15.1、官方 DeepSeek `deepseek-flash`（api.deepseek.com）、embedding `BAAI/bge-m3`；`dist/data` 只读复制到 `tests/.tmp/verify-bigbook-xxx/data`，服务指向副本（随机端口 127.0.0.1），原 dist/data 未写入；未打印密钥。
+- 启动后历史残留任务 `t_myck54yp_a59185e99153`：status=`interrupted`（stage starting，progress 1）→ 无需清数据，后续可重新创建任务。副本里任务文件被标 interrupted（验证 TaskManager.init 行为）。
+- 副本设置：`analysis.batch={enabled:true,maxChapters:4,maxChars:9000}`、`concurrency:1`、`slimContext/lenientQuoteDegrade=true`、`styleMetrics=true`、`styleFit=false`；`taste.map.thinking='off'`、`taste.reduce.thinking='low'`（保留原通道/模型配置）。
+- 书 `b_mycjzd6z_090fb06482`（536 章，chapters.json 4,753,940 字节，chapters/ 536 个 txt）：
+  - `GET /api/v1/books/:id` 首次加载（含 ensureChapterSplitFiles 校验 536 txt）**218ms**。
+  - `POST /api/v1/books/:id/analyze {mode:'chapter'}`：**返回 38ms**（此前预检会卡数十秒）；任务 **1170ms** 首次离开 progress=1 → progress **3%** stage **preparing**（消息“共 536 章，本次分析 536 章（134 个批次，并发 1）”）；
+  - 首批按默认 9000 字实际装入 3 章（每章约 2860 字，合计约 8610 字；`taste.map=off`，1 次 map 文本调用，max_tokens 8192，reasoning 0）：首批完成于 **5746ms**（从 POST 起），chapterProgress.done=3、task progress=5%、stage extracting；随即 `POST /tasks/:id/cancel` → 任务 **cancelled**，未继续分析其余章节。
+  - `POST /api/v1/books/:id/summarize {updateGlobal:false}`（基于已完成 3 章）：**返回 20ms**；**469ms** 首次进展 progress **68%** stage **summarizing**；任务继续完成 → **completed 100%**，`/analysis` lastRun.status=completed、autoSummarized=false、档案可用（四层等结构随 3 章生成）。
+  - 真实文本调用：map(输入 6716 / 输出 833)、reduce(2388 / 5574)、other(553 / 34)，embedding 1 次；按官方 DeepSeek flash 高峰价估算合计 **¥0.0335**（<¥0.1；不含 embedding；以官方账单为准）。结果脱敏写入 `tests/smoke/last-bigbook-result.json`（gitignore）；临时副本脚本结束已删除。
+- 根因确认方式：旧实现代码路径（每章 readChapterTextFile→getChapters 解析 4.75MB + getChapterFileManifest 再读 chapters.json）与新增 320 章测试对照（旧需 N 次 getChapters/大 JSON，新 1 次）+ 536 章真实现场任务进度/耗时；修复后真实副本如上。
+
+### 23.3 浏览器 E2E（mock）
+- 新增步骤「大书（500 章）点击开始分析/立即总评反馈」：API 导入 500 章 TXT；MutationObserver 捕获「准备中…」按钮 disabled + `.prepare-callout`；开始分析点击到进度卡出现耗时、2 秒慢提示（人为延迟 summarize POST 2.2s 后 callout 追加“大书首次读取需要一点时间”）、立即总评进度卡出现耗时（含 2.2s 延迟）与完成状态；取消分析/收起进度卡/恢复 fetch 均验证。
+- 最终：**41/41 步通过**（181.6s，50 张浏览器截图；docs/screenshots 共 61 张），JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条预期内 401/409 网络日志）。大书步骤结果：开始分析点击→准备中禁用+spinner+callout→**527ms** 出现进度卡；立即总评点击→准备中→2 秒慢提示（人为延迟 POST 2.2s）→**2733ms** 出现进度卡（含 2.2s 延迟）→完成 lastRun.status=completed/autoSummarized=false/档案可用；取消大书分析收敛、恢复 fetch/观察者正常。
+
+### 23.4 最终 exe 与桌面自测
+- 打包与 desktop-smoke 结果见 docs/DESKTOP.md §16 与本轮回报（产物 dist/：DeepFin-0.3.2-portable.exe / DeepFin-Setup-0.3.2.exe / 知鱼 DeepFin.exe 0.3.2.0；旧 0.3.1 exe 清理，保留 dist/data 与 runtime）。
+- 数据安全：真实复现只用 dist/data 临时副本（脚本结束删除），原 dist/data 只读；E2E/单测只用 tests/.tmp；未打印或提交任何密钥。
+
+
+- 最终产物与桌面自测：DeepFin-0.3.2-portable.exe 80,525,359 B / 4940ac9208ee340ea6ed0452e7e6c97732f94a30fd221f8abd3c69bfda202023；DeepFin-Setup-0.3.2.exe 87,892,431 B / eb4bdca70207392257775e213f4f9fee864d858aa9fbc54066abed2144640e37；知鱼 DeepFin.exe 14,336 B / e2eb0dba7c29f179ff14de24495ce3c7e9437e5e8a6405bcbe8ff00825ea4fb3（0.3.2.0）；desktop-smoke 9/9（50.0s），原 dist/data 未写入；详见 docs/DESKTOP.md §16。

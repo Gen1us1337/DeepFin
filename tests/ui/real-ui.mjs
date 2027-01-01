@@ -1913,6 +1913,96 @@ try {
   });
 
   // ============================================================ 8. 路由直链 / 刷新 / ?theme= / 键盘 Esc / 无报错汇总
+  // ============================================================ 6.5 v0.3.2 大书（500 章）点击反馈
+  await step('大书（500 章）点击「开始分析 / 立即总评」反馈（v0.3.2）：准备中按钮/spinner/2s 慢提示 → 3 秒内出现进度/状态', async () => {
+    const bigParts = [];
+    for (let i = 1; i <= 500; i++) bigParts.push(`第${i}章 大书第${i}章\n\n雾从港口漫上来，林晚把第${i}封退信塞进帆布包。`);
+    const bigTxt = bigParts.join('\n\n');
+    const imp = await api('/api/v1/books/import?filename=' + encodeURIComponent('大书五百章.txt'), {
+      method: 'POST', body: bigTxt, raw: true, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+    assert(imp.status === 201, `500 章大书导入失败：HTTP ${imp.status} ${JSON.stringify(imp.body).slice(0, 160)}`);
+    const bigId = imp.body.data.book.id;
+    const bigMeta = (await api(`/api/v1/books/${bigId}`)).body.data.book;
+    assert(bigMeta.chapterCount === 500, `大书章数异常：${bigMeta.chapterCount}`);
+    await go(`/book/${bigId}`, '.book-head');
+    await page.waitForExpression(`document.querySelector('.book-head [data-book-action="analyze"]') && !document.querySelector('.book-head [data-book-action="analyze"]').disabled`, { timeoutMs: 8000, label: '大书页开始分析按钮' });
+    const armObs = async () => ev(`(() => {
+      window.__prepSeen = { analyze: false, summarize: false, analyzeDisabled: false, summarizeDisabled: false, callout: 0 };
+      if (window.__prepObs) window.__prepObs.disconnect();
+      const view = document.getElementById('view');
+      window.__prepObs = new MutationObserver(() => {
+        const a = view.querySelector('.book-head [data-book-action="analyze"]');
+        const s = view.querySelector('.book-head [data-book-action="summarize"]');
+        const c = view.querySelector('[data-book-preparing]');
+        if (c) window.__prepSeen.callout++;
+        if (a && a.innerText.includes('准备中')) { window.__prepSeen.analyze = true; if (a.disabled) window.__prepSeen.analyzeDisabled = true; }
+        if (s && s.innerText.includes('准备中')) { window.__prepSeen.summarize = true; if (s.disabled) window.__prepSeen.summarizeDisabled = true; }
+      });
+      window.__prepObs.observe(view, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['disabled'] });
+      return true;
+    })()`);
+    await armObs();
+    slowAnalyze = true; timing.mapDelayMs = 900;
+    const tStart = Date.now();
+    await click('.book-head [data-book-action="analyze"]');
+    await page.waitForExpression(`window.__prepSeen.analyze && window.__prepSeen.analyzeDisabled && window.__prepSeen.callout > 0`, { timeoutMs: 2200, label: '开始分析「准备中…」按钮禁用/spinner/提示' });
+    await page.waitForExpression(`document.querySelector('.analysis-card') && document.querySelector('[data-book-action="cancel-analysis"]')`, { timeoutMs: 3000, label: '大书开始分析进度卡（3 秒内）' });
+    const analyzeMs = Date.now() - tStart;
+    assert(analyzeMs <= 3000, `500 章大书点击开始分析后出现进度卡耗时 ${analyzeMs}ms（期望 ≤3000ms）`);
+    const anCardText = await textOf('.analysis-card');
+    assert(anCardText.includes('%') && anCardText.includes('取消分析'), '大书分析进度卡缺少百分比/取消按钮');
+    // 取消本次大书分析，等待任务收敛后再验证立即总评
+    slowAnalyze = false; timing.mapDelayMs = 0;
+    await click('[data-book-action="cancel-analysis"]');
+    await waitFor(async () => {
+      const d = (await api(`/api/v1/books/${bigId}/analysis`)).body.data;
+      return !d.running && d.lastRun && ['cancelled', 'failed', 'completed'].includes(d.lastRun.status) ? d : false;
+    }, { timeoutMs: 15000, intervalMs: 200, label: '大书开始分析取消收敛' });
+
+    // 分析 1 章（API，mock）以便出现「立即总评」
+    const one = await api(`/api/v1/books/${bigId}/chapters/analyze`, { method: 'POST', body: { indexes: [0] } });
+    assert(one.status === 202, `大书单章分析启动失败：${JSON.stringify(one.body).slice(0, 160)}`);
+    const oneTask = await waitFor(async () => {
+      const t = (await api(`/api/v1/tasks/${one.body.data.taskId}`)).body.data.task;
+      return ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.status) ? t : false;
+    }, { timeoutMs: 15000, intervalMs: 150, label: '大书单章分析任务' });
+    assert(oneTask.status === 'completed', `大书单章分析未完成：${oneTask.status} ${oneTask.error?.message || ''}`);
+    // 通过 API 完成单章分析后重新进入单书页（同 hash 不会触发路由重渲染）
+    await go('/library', '.library-page .stat-row');
+    await go(`/book/${bigId}`, '.book-head');
+    await page.waitForExpression(`document.querySelector('.book-head [data-book-action="summarize"]') && !document.querySelector('.book-head [data-book-action="summarize"]').disabled`, { timeoutMs: 8000, label: '大书立即总评按钮' });
+
+    // 立即总评：人为让 POST 等 2.2s（验证 >2s 慢提示与按钮禁用），mock reduce 再延迟 0.7s 以便观察进度卡
+    await ev(`(() => {
+      if (!window.__origFetchForPrep) window.__origFetchForPrep = window.fetch.bind(window);
+      window.__delaySummarizeOnce = true;
+      window.fetch = async (url, opts) => {
+        if (window.__delaySummarizeOnce && String(url).includes('/summarize') && String(opts?.method || 'GET').toUpperCase() === 'POST') {
+          window.__delaySummarizeOnce = false;
+          await new Promise((r) => setTimeout(r, 2200));
+        }
+        return window.__origFetchForPrep(url, opts);
+      };
+      return true;
+    })()`);
+    await armObs();
+    slowAnalyze = true; timing.mapDelayMs = 700;
+    const tSum = Date.now();
+    await click('.book-head [data-book-action="summarize"]');
+    await page.waitForExpression(`window.__prepSeen.summarize && window.__prepSeen.summarizeDisabled && window.__prepSeen.callout > 0`, { timeoutMs: 2000, label: '立即总评「准备中…」按钮禁用/spinner/提示' });
+    await page.waitForExpression(`document.querySelector('[data-book-preparing]')?.innerText.includes('大书首次读取需要一点时间')`, { timeoutMs: 3200, label: 'POST 超过 2 秒慢提示' });
+    await page.waitForExpression(`document.querySelector('.analysis-card') && document.querySelector('[data-book-action="cancel-analysis"]')`, { timeoutMs: 3000, label: '大书立即总评进度卡（3 秒内）' });
+    const sumMs = Date.now() - tSum;
+    assert(sumMs <= 3300, `500 章大书点击立即总评后出现进度卡耗时 ${sumMs}ms（期望 ≤3000ms 附近，含 2.2s 人为延迟）`);
+    await page.waitForExpression(`!document.querySelector('.analysis-card')`, { timeoutMs: 12000, label: '立即总评完成收起进度卡' });
+    slowAnalyze = false; timing.mapDelayMs = 0;
+    await ev(`(() => { if (window.__origFetchForPrep) window.fetch = window.__origFetchForPrep; window.__delaySummarizeOnce = false; if (window.__prepObs) { window.__prepObs.disconnect(); window.__prepObs = null; } return true; })()`);
+    const bigAfter = (await api(`/api/v1/books/${bigId}/analysis`)).body.data;
+    assert(bigAfter.lastRun && bigAfter.lastRun.status === 'completed' && bigAfter.lastRun.autoSummarized === false && bigAfter.profileAvailable === true, `大书立即总评应完成（手动总评 autoSummarized=false 且档案可用）：${JSON.stringify({ mode: bigAfter.lastRun?.mode, status: bigAfter.lastRun?.status, autoSummarized: bigAfter.lastRun?.autoSummarized, profileAvailable: bigAfter.profileAvailable })}`);
+    return { summary: `500 章大书：开始分析点击→准备中(禁用+spinner+提示)→进度卡 ${analyzeMs}ms；立即总评准备中+2s 慢提示→进度卡 ${sumMs}ms（含 2.2s 人为 POST 延迟），完成后 lastRun.status=completed/autoSummarized=false/档案可用` };
+  });
+
   await step('路由与主题恢复：深链刷新、?theme=dark、Esc 关闭弹窗', async () => {
     await page.goto(`${base}/?theme=dark#/book/${bookId}`);
     await waitPage('.report-page .portrait-card');

@@ -132,3 +132,11 @@ await copyWithToast(q.text, '原文例句已复制');
 - 书页头部按钮下 [data-book-price-estimate] 显示分析前剩余章估算（tokens / 合规时费用与时段提示）；运行完成/失败/取消的 .bh-run 显示“本次用量：<模式> · <状态> · …” + usageSummaryText + 会话批次数/revision/滚动摘要；失败卡片仍清楚区分“章节分析已保留，仅总评失败”。
 - 隐藏面板/空闲估算在轮询任务更新时刷新；模型覆盖仅本次有效逻辑不变；默认 taste.map off 由后端设置驱动。
 - 相关 E2E：tests/ui/real-ui.mjs 断言选项控件/估算/用量缓存字段/会话信息；纯费用估算金额单测在 tests/token-saving.test.mjs（mock 上游非官方 baseUrl 不显示金额）。
+
+## v0.3.2 增补（开始分析/立即总评「准备中…」即时反馈）
+- state 新增 `preparing: null | 'analyze' | 'summarize'`、`prepareSlow: false`；新增 `prepareTimer` 与清理（ctx.onCleanup 清定时器）。
+- 辅助：`isPreparing()`、`prepDisabled(running)`、`actionIcon(kind,iconName)`（被点动作显示 `<span class="spinner sm">`）、`actionLabel(kind,label)`（返回「准备中…」）、`prepareCalloutHtml()`（`[data-book-preparing] .prepare-callout`：spinner +「正在准备分析/总评… 请稍候」；POST >2s 时文案追加「大书首次读取需要一点时间，请稍候」）。
+- 开始分析/立即总评按钮（头部主按钮、空报告、过期提示、章节进度卡、关键词批量完成卡、失败/取消结果卡的重试按钮）在准备期间全部 disabled；被点击类型的按钮显示 spinner +「准备中…」，其它动作禁用但保留原文字；头部/报告 tab 显示 prepare-callout；操作期间再次点击被 guard（isRunning() || state.preparing）拦截。
+- `startAnalysis`/`startSummarize`：确认/参数准备后同步 `beginPrepare(kind)` → 立即 paint（POST 发出前按钮即禁用/显示准备中/spinner）；2s 定时器触发 prepareSlow 再 paint；`try { await api.post(...) ... } catch ... finally { endPrepare(); if (ctx.isActive()) paint(); }`，POST 返回（attachTask）或失败后恢复按钮/清提示；ANALYSIS_IN_PROGRESS/NOTHING_TO_DO 等原有分支不变。其它行为（模型 override、reset 确认、估算、会话）不变。
+- 样式见 styles.app.css v0.3.2 段 `.prepare-callout`。
+- E2E：tests/ui/real-ui.mjs 新 500 章大书步骤，用 MutationObserver 捕获准备中文案+禁用状态、2s 慢提示（人为延迟 summarize POST 2.2s）、开始分析/立即总评点击到出现进度卡耗时（≤3s 量级）与任务完成 lastRun=summarize/completed。

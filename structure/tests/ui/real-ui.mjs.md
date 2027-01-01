@@ -1,4 +1,4 @@
-# tests/ui/real-ui.mjs
+﻿# tests/ui/real-ui.mjs
 
 ## 职责
 正式前端的真实浏览器端到端自测（`npm run smoke:ui`；不进默认 `npm test`）：启动**真实后端**（临时数据目录 + 本机 mock LLM/Embedding/Image 上游；更新检查用 `fetchImpl` 拦截 `https://updates.example.test/*` 返回可控的 Release/404）→ 无头 Edge（CDP）走通全部页面交互 → 亮/暗两主题 1440×900 截图写入 `docs/screenshots/` → 结果 JSON 写入 `tests/smoke/last-ui-result.json`（gitignored）。不花真实 API 费用。
@@ -152,3 +152,11 @@ $ node tests/ui/real-ui.mjs
 - 截图循环新增 `{light,dark}-delete-confirm-book.png`、`{light,dark}-delete-confirm-work.png`（打开首个书卡/作品卡删除确认框截图后点取消），并刷新 `{light,dark}-library.png`、`{light,dark}-works.png`（显示删除按钮）；v0.3.1 实测 40 步、50 张浏览器截图（旧 46 + 4 张确认框）。
 
 - v0.3.1 最终实测：40/40 步通过（164.2s，50 张浏览器截图；docs/screenshots 共 61 张：50 浏览器 + 5 最终 exe + 6 开发 Electron）；JS/CSP 违规 0、非预期 console.error 0（2 条预期内为 401/409 网络日志）。
+
+## v0.3.2 增补（大书 500 章点击反馈步骤）
+- 位置：截图循环之后、路由/主题恢复步骤之前（不影响 50 张浏览器截图与库页截图）。
+- 构造：API 导入 500 章 TXT（每章短正文 ~40 字）→ 断言 chapterCount=500 → 进入单书页；用 MutationObserver 监听 `#view` 记录：头部 analyze/summarize 按钮 innerText 含「准备中」且 disabled、`[data-book-preparing]` 状态条出现次数。
+- 开始分析：slowAnalyze=true/mapDelayMs=900；点击后 2.2s 内断言捕获「准备中…」+禁用+callout；3 秒内断言出现 `.analysis-card` + 取消按钮并记录耗时（≤3000ms）；随后取消任务并轮询 API 确认收敛；再经 API 对第 1 章单章分析（mock 完成），离开再回单书页刷新（同 hash 不重渲染）。
+- 立即总评：安装一次性 fetch 延迟包装（/summarize POST 延迟 2.2s）+ slowAnalyze reduce 延迟 0.7s；点击前重置观察者；点击后断言「准备中…」+禁用+callout；随后断言 callout 出现「大书首次读取需要一点时间」（>2s 慢提示）；延迟到点后 3 秒内出现 `.analysis-card`（记录耗时含 2.2s 人为延迟，≤3300ms）；等待任务完成收起进度卡（lastRun=summarize/completed）、恢复 fetch/观察者。
+- 最终实测：- v0.3.2 最终实测：41/41 步通过（181.6s，50 张浏览器截图；docs/screenshots 共 61 张）；大书步骤：开始分析准备中→进度卡 527ms；立即总评准备中+2s 慢提示→进度卡 2733ms（含 2.2s 人为 POST 延迟）；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 日志）。
+

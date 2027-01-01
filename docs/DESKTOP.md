@@ -411,3 +411,37 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 - exe 未签名；NSIS 安装包未做自动化安装/卸载验证；历史真实模型 smoke 本轮未重跑（删除功能不涉及模型）；`desktop-dev`/窗口壳未变更未重跑；便携版首次解压约 30s；旧内核需经启动器；删除失败时依赖 Windows 文件占用/权限错误，桌面自测未模拟权限失败（后端单测覆盖级联正常路径与 409/404，错误包装由代码/静态检查保证）。
 - 本地只做 commit，未推 GitHub、未建 Release；发布时启动器附件名规范为 DeepFin.exe。
 
+
+## 16. v0.3.2 最终打包与桌面 exe 实测（2027-01-01）
+
+### 16.1 构建记录
+- 环境：Windows Server 2019 build 17763、Node v26.15.1、electron-builder 26.18.0、Electron 33.4.11；版本 0.3.2（package/lock、启动器程序集/文件版本 0.3.2.0、settings 兜底）。
+- 清理旧 0.3.1 产物，保留 `dist\data` 与 `dist\.deepfin-runtime`。流程同 §12.2：清 ELECTRON_RUN_AS_NODE/代理 + CSC_IDENTITY_AUTO_DISCOVERY=false → make-icon → electron-builder（nsis portable x64，--config.electronDist=node_modules/electron/dist）→ build-launcher。
+- 构建时间：安装包 14:01:11、便携版 14:07:38、启动器 14:07:49；未签名。产物：
+
+| 文件（dist\） | 字节数 | SHA256（小写） | 版本/说明 |
+|---|---:|---|---|
+| `DeepFin-0.3.2-portable.exe` | 80,525,359 | `4940ac9208ee340ea6ed0452e7e6c97732f94a30fd221f8abd3c69bfda202023` | 便携版（单文件；数据在 exe 同目录 data\） |
+| `DeepFin-Setup-0.3.2.exe` | 87,892,431 | `eb4bdca70207392257775e213f4f9fee864d858aa9fbc54066abed2144640e37` | NSIS 安装包（非一键、当前用户/可选目录；数据 %APPDATA%\DeepFin\data） |
+| `知鱼 DeepFin.exe` | 14,336 | `e2eb0dba7c29f179ff14de24495ce3c7e9437e5e8a6405bcbe8ff00825ea4fb3` | 启动器 FileVersion/ProductVersion 0.3.2.0，说明“知鱼 DeepFin”；GitHub 附件名规范化为 DeepFin.exe |
+
+### 16.2 桌面 exe 自测（最终 v0.3.2 exe，副本目录，不写用户 dist\data）
+- 做法：新建 `tests\.tmp\desktop-exe-v032\`，复制 `dist\知鱼 DeepFin.exe` 与 `dist\DeepFin-0.3.2-portable.exe`，运行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v032\知鱼 DeepFin.exe"`；测试后副本目录已删除。
+- 结果：**9/9 步通过，50.0s**（启动窗口 33.1s）；`pageErrors={jsErrors:[],consoleErrors:[],cspViolations:[]}`；结果 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 步骤明细：
+  1. 启动启动器 0.3.2.0 → 便携版 → Electron 独立桌面窗口（33.1s）✔
+  2. 页面加载：title=知鱼 DeepFin、preload 只读、圆角+自绘标题栏 3 按钮、JS/CSP 0 ✔
+  3. 运行信息：packaged/portableMode、仅 127.0.0.1:8787、数据目录为副本 `tests\.tmp\desktop-exe-v032\data` ✔
+  4. 真实导入 TXT 3 章 → 书卡出现 + 书卡/侧栏删除入口断言通过；截图 `desktop-exe-library.png` 更新 ✔
+  5. 点击 `.book-card .book-card-main` 进入单书页三 tab → 关键词找情节本地检索「林晚」3 章命中/高亮/勾选（无模型 Key）；截图 `desktop-exe-book-keywords.png` 更新 ✔
+  6. 设置页新布局（2 通道空态/16 任务/14 滑条/分析与文笔词表/密钥框为空）；截图 `desktop-exe-settings.png` 更新 ✔
+  7. 示例数据 → 新建作品 → 创作台；projects/ 落盘；截图 `desktop-exe-studio.png` 更新 ✔
+  8. 画图工坊（侧栏 6 项/15 预设/自由创作/未配置引导）；截图 `desktop-exe-art.png` 更新 ✔
+  9. 关闭窗口 → 进程 exit 0 → 端口 8787 释放 → 副本清理（目录已删）✔
+- 测试后核对：原 `dist\data` 未被本轮测试写入（536 章书目录时间戳仍为 13:29–13:30，早于 W25 开始；未以 dist 启动器运行）；`docs/screenshots/` 共 61 张（50 浏览器 + 5 最终 exe 更新为 v0.3.2 + 6 开发 Electron）；无失败图。
+
+### 16.3 限制
+- exe 未签名；NSIS 安装包未做自动化安装/卸载验证；桌面 smoke 为无 Key mock 安全自测（未在桌面窗口内连接真实模型）；真实 536 章复现在独立副本服务（`real-bigbook.mjs`）完成；历史真实模型 smoke 本轮未重跑。
+- 便携版首次解压约 30s；旧内核需经启动器；`desktop-dev`/窗口壳未变更未重跑。
+- 本地只做 commit，未推 GitHub、未建 Release；启动器附件名规范化为 DeepFin.exe。
+

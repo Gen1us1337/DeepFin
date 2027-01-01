@@ -97,3 +97,5 @@ $ node tests/ui/desktop-smoke.mjs
 - 桌面书库步骤新增断言：`.book-card [data-lib-action="delete-book"]` 与 `#sidebar [data-side-action="delete-book"]` 存在且 aria-label 含「删除」；点击书卡改用 `.book-card .book-card-main`（书卡现为 article + 内层链接 + 同级删除按钮）。其余步骤不变；最终 v0.3.1 exe 重跑 9 步并刷新 5 张 desktop-exe 截图。
 
 - v0.3.1 最终 exe 实测：9/9 步通过（48.7s，启动 29.7s），书卡/侧栏删除入口断言通过，5 张 desktop-exe 截图更新为 v0.3.1；docs/screenshots 共 61 张；见 docs/DESKTOP.md §15。
+
+- v0.3.2 最终 exe 实测：9/9 步通过（50.0s，启动 33.1s），5 张 desktop-exe 截图更新为 v0.3.2；原 dist/data 未写入；见 docs/DESKTOP.md §16。

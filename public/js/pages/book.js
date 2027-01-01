@@ -186,6 +186,8 @@ export async function renderBook(container, ctx) {
     chapterList: { items: [], total: 0, allTotal: 0, counts: null, filter: 'all', q: '', limit: 100, hasMore: false, loading: false, error: '' },
     expanded: new Set(), details: {}, detailBusy: {},
     optionsBusy: false, lastProgressRefresh: 0,
+    // v0.3.2：POST 已发出但任务尚未返回时的「准备中…」状态（防止大书预检期间点击无反馈）
+    preparing: null, prepareSlow: false,
     // v0.2.0 阶段 3：关键词找情节
     keyword: {
       terms: [], input: '', excludeInput: '', minDistinct: 1, limit: 100, caseSensitive: false,
@@ -205,6 +207,18 @@ export async function renderBook(container, ctx) {
   const effectiveMode = () => state.mode || (anSettings().defaultMode === 'whole' ? 'whole' : 'chapter');
   const progress = () => state.analysis?.chapterProgress || { done: 0, failed: 0, analyzing: 0, pending: 0, skipped: 0, total: 0, need: 0, percent: 0, allDone: false, anyDone: false };
   const isRunning = () => Boolean(state.task && !isTerminalStatus(state.task.status));
+  // v0.3.2：开始分析/立即总评的准备态（POST 返回前立即禁用按钮 + spinner + 状态提示；超过 2 秒提示大书首次读取需要一点时间）。
+  let prepareTimer = null;
+  const isPreparing = () => Boolean(state.preparing);
+  const prepDisabled = (running) => Boolean(running) || Boolean(state.preparing);
+  const actionIcon = (kind, iconName) => (state.preparing === kind ? '<span class="spinner sm" aria-hidden="true"></span>' : icon(iconName));
+  const actionLabel = (kind, normalLabel) => (state.preparing === kind ? '准备中…' : normalLabel);
+  const prepareCalloutHtml = () => {
+    if (!state.preparing) return '';
+    const kindLabel = state.preparing === 'summarize' ? '总评' : '分析';
+    const slow = state.prepareSlow ? ' 大书首次读取需要一点时间，请稍候' : ' 请稍候';
+    return `<div class="prepare-callout tiny" role="status" aria-live="polite" data-book-preparing="${state.preparing}"><span class="spinner sm" aria-hidden="true"></span><span>正在准备${kindLabel}…${slow}</span></div>`;
+  };
   const anCapModels = (cap) => {
     const out = [];
     for (const ch of (Array.isArray(state.modelSettings?.channels) ? state.modelSettings.channels : [])) {
@@ -351,10 +365,11 @@ export async function renderBook(container, ctx) {
     if (!p) {
       return `<div class="card">${emptyState('sparkles', '这本书还没有口味报告', prog.anyDone
         ? `已完成 ${prog.done}/${prog.need} 章逐章分析；点「立即总评」用已分析章节生成口味报告（不必等全部章节完成）。`
-        : '默认「逐章分析」：逐章抽取并保存检查点，全部章节完成后自动总评；也可以只分析几章后点「立即总评」。', `<div class="row wrap justify-center gap-8"><button type="button" class="btn primary" data-book-action="analyze" ${running ? 'disabled' : ''}>${icon('sparkles')} ${running ? '分析中…' : '开始分析'}</button>${prog.anyDone ? `<button type="button" class="btn secondary" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} 立即总评</button>` : ''}</div>`)}</div>
+        : '默认「逐章分析」：逐章抽取并保存检查点，全部章节完成后自动总评；也可以只分析几章后点「立即总评」。', `<div class="row wrap justify-center gap-8"><button type="button" class="btn primary" data-book-action="analyze" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('analyze', 'sparkles')} ${running ? '分析中…' : actionLabel('analyze', '开始分析')}</button>${prog.anyDone ? `<button type="button" class="btn secondary" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${actionLabel('summarize', '立即总评')}</button>` : ''}</div>`)}</div>
         <div class="row wrap center-row u-mt12"><span class="tag">${icon('pen')} 文风 / 文笔指纹</span><span class="tag">${icon('sliders')} 文风打分</span><span class="tag">${icon('list')} 结构</span><span class="tag">${icon('sparkles')} 内容</span><span class="tag danger">${icon('shield')} 雷点</span><span class="tag">${icon('users')} 视角口吻</span><span class="tag">${icon('quote')} 原文例句</span></div>`;
     }
-    return `${stale ? `<div class="callout warn stale-callout u-mb12"><span>${icon('info')}</span><div class="grow"><b>总评有更新 / 已过期</b><div class="sub">章节分析记录在上次总评后有变化（当前总评基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章）。点「立即总评」重新汇总，不必重做章节分析。</div></div><button type="button" class="btn primary sm" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} 立即总评</button></div>` : ''}
+    return `${stale ? `<div class="callout warn stale-callout u-mb12"><span>${icon('info')}</span><div class="grow"><b>总评有更新 / 已过期</b><div class="sub">章节分析记录在上次总评后有变化（当前总评基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章）。点「立即总评」重新汇总，不必重做章节分析。</div></div><button type="button" class="btn primary sm" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${actionLabel('summarize', '立即总评')}</button></div>` : ''}
+      ${prepareCalloutHtml()}
       ${profileCardHtml(p)}`;
   };
 
@@ -446,8 +461,8 @@ export async function renderBook(container, ctx) {
           <div class="note-meta">${lastSummaryFailed ? `上次总评失败：${p ? `当前报告仍是基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章的旧版本，` : ''}已完成的 ${prog.done} 章逐章分析检查点完整保留，不需要重新分析章节；点「立即总评」重试总评。` : p ? (stale ? `总评已过期：当前报告基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章，章节分析有更新，点「立即总评」重算。` : `总评已是最新（基于 ${p.stats?.basedOnChapters ?? '—'} / ${p.stats?.totalChapters ?? prog.total} 章）。`) : (prog.anyDone ? `尚未总评：已完成 ${prog.done} 章，可点「立即总评」生成口味报告。` : '尚未开始：逐章分析会把每章结果单独保存为检查点；取消或关闭后可从已完成处继续。')}${prog.allDone ? ' 全部章节已完成：可「重新开始」或对单章重新分析。' : ''}</div>
         </div>
         <div class="row wrap gap-6 ch-sum-actions">
-          ${prog.anyDone ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} sm ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} ${stale ? '立即总评 · 有更新' : '立即总评'}</button>` : ''}
-          <button type="button" class="btn secondary sm" data-book-action="analyze" ${running ? 'disabled' : ''}>${icon(prog.anyDone && !prog.allDone ? 'play' : 'refresh')} ${prog.allDone ? '重新开始' : prog.anyDone ? '继续分析' : '开始分析'}</button>
+          ${prog.anyDone ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} sm ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${state.preparing === 'summarize' ? '准备中…' : (stale ? '立即总评 · 有更新' : '立即总评')}</button>` : ''}
+          <button type="button" class="btn secondary sm" data-book-action="analyze" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('analyze', prog.anyDone && !prog.allDone ? 'play' : 'refresh')} ${state.preparing === 'analyze' ? '准备中…' : (prog.allDone ? '重新开始' : prog.anyDone ? '继续分析' : '开始分析')}</button>
         </div>
       </div>
     </section>
@@ -619,7 +634,7 @@ export async function renderBook(container, ctx) {
           <div class="tiny muted">已刷新章节分析状态；按你的设置<strong>不会自动总评</strong>。可以在「章节分析」查看详情，或立即把已完成章节汇总成口味报告。</div></div>
           <div class="row wrap gap-6">
             <button type="button" class="btn ghost sm" data-book-action="tab" data-tab="chapters">${icon('list')} 去章节分析</button>
-            ${anyDone ? `<button type="button" class="btn primary sm" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} 立即总评</button>` : ''}
+            ${anyDone ? `<button type="button" class="btn primary sm" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${actionLabel('summarize', '立即总评')}</button>` : ''}
           </div>
         </div>
       </section>`;
@@ -797,8 +812,8 @@ export async function renderBook(container, ctx) {
         <div class="row wrap u-mt8">
           ${guide ? `<a class="btn primary sm" href="#/settings">${icon('sliders')} 去设置配置模型</a>` : ''}
           ${isSummary
-            ? `<button type="button" class="btn primary sm" data-book-action="summarize">${icon('refresh')} 重试总评</button>${progNow.anyDone ? `<button type="button" class="btn secondary sm" data-book-action="summarize">${icon('check')} 立即总评</button>` : ''}`
-            : `<button type="button" class="btn secondary sm" data-book-action="analyze">${icon('refresh')} 重试</button>${progNow.anyDone ? `<button type="button" class="btn ghost sm" data-book-action="summarize">${icon('check')} 立即总评</button>` : ''}`}
+            ? `<button type="button" class="btn primary sm" data-book-action="summarize" ${state.preparing ? 'disabled' : ''}>${actionIcon('summarize', 'refresh')} ${actionLabel('summarize', '重试总评')}</button>${progNow.anyDone ? `<button type="button" class="btn secondary sm" data-book-action="summarize" ${state.preparing ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${actionLabel('summarize', '立即总评')}</button>` : ''}`
+            : `<button type="button" class="btn secondary sm" data-book-action="analyze" ${state.preparing ? 'disabled' : ''}>${actionIcon('analyze', 'refresh')} ${actionLabel('analyze', '重试')}</button>${progNow.anyDone ? `<button type="button" class="btn ghost sm" data-book-action="summarize" ${state.preparing ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${actionLabel('summarize', '立即总评')}</button>` : ''}`}
         </div>
       </div></div>
     </section>`;
@@ -884,9 +899,10 @@ export async function renderBook(container, ctx) {
         </div>
         <div class="bh-actions">
           <div class="row wrap gap-6 bh-primary-row">
-            <button type="button" class="btn primary lg" data-book-action="analyze" ${mainBtn.disabled ? 'disabled' : ''}>${icon('sparkles')} ${esc(mainBtn.label)}</button>
-            ${canSummarize ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} lg ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} ${stale ? '立即总评 · 有更新' : '立即总评'}</button>` : ''}
+            <button type="button" class="btn primary lg" data-book-action="analyze" ${(mainBtn.disabled || state.preparing) ? 'disabled' : ''}>${actionIcon('analyze', 'sparkles')} ${esc(actionLabel('analyze', mainBtn.label))}</button>
+            ${canSummarize ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} lg ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${state.preparing === 'summarize' ? '准备中…' : (stale ? '立即总评 · 有更新' : '立即总评')}</button>` : ''}
           </div>
+          ${prepareCalloutHtml()}
           <div class="row wrap gap-10 u-mt6"><span class="tiny muted" data-book-price-estimate>${preRunEstimateHtml()}</span></div>
           <div class="row wrap gap-6">
             <label class="bh-mode"><span class="tiny muted">分析方式</span><select class="input sm" data-book-mode aria-label="分析方式" ${running ? 'disabled' : ''}><option value="chapter" ${mode === 'chapter' ? 'selected' : ''}>逐章分析（默认）</option><option value="whole" ${mode === 'whole' ? 'selected' : ''}>整本分析</option></select></label>
@@ -1224,8 +1240,23 @@ export async function renderBook(container, ctx) {
   };
 
   // ------------------------------------------------------------------ 操作
+  // v0.3.2：POST 期间立即反馈（按钮禁用 + 准备中… + spinner + 状态提示；>2s 追加“大书首次读取需要一点时间”）。
+  const beginPrepare = (kind) => {
+    state.preparing = kind; state.prepareSlow = false;
+    if (prepareTimer) clearTimeout(prepareTimer);
+    prepareTimer = setTimeout(() => {
+      if (state.preparing === kind) { state.prepareSlow = true; if (ctx.isActive()) paint(); }
+    }, 2000);
+    if (ctx.isActive()) paint();
+  };
+  const endPrepare = () => {
+    if (prepareTimer) { clearTimeout(prepareTimer); prepareTimer = null; }
+    state.preparing = null; state.prepareSlow = false;
+  };
+  ctx.onCleanup(() => { if (prepareTimer) { clearTimeout(prepareTimer); prepareTimer = null; } });
+
   const startAnalysis = async () => {
-    if (isRunning()) return;
+    if (isRunning() || state.preparing) return;
     const mode = effectiveMode();
     const prog = progress();
     state.startError = ''; state.startErrorAction = ''; state.lastOutcome = null;
@@ -1242,6 +1273,7 @@ export async function renderBook(container, ctx) {
     const override = buildAnalysisOverride();
     if (override) payload.override = override;
     kw().batch = null;
+    beginPrepare('analyze');
     try {
       const data = await api.post(`/books/${encodeURIComponent(id)}/analyze`, payload);
       state.analysisOverride = { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } };
@@ -1255,14 +1287,18 @@ export async function renderBook(container, ctx) {
       state.startErrorAction = 'analyze';
       state.startError = { code: err?.code, message: err?.message || String(err) };
       paint(); toast(errorText(err), 'error');
+    } finally {
+      endPrepare();
+      if (ctx.isActive()) paint();
     }
   };
 
   const startSummarize = async () => {
-    if (isRunning()) return;
+    if (isRunning() || state.preparing) return;
     state.startError = ''; state.startErrorAction = ''; state.lastOutcome = null;
     const override = buildAnalysisOverride();
     kw().batch = null;
+    beginPrepare('summarize');
     try {
       const data = await api.post(`/books/${encodeURIComponent(id)}/summarize`, override?.reduce ? { override: { reduce: override.reduce } } : {});
       attachTask(data.task || { id: data.taskId, status: data.status, progress: 1, stage: 'queued', message: '任务已创建' });
@@ -1272,6 +1308,9 @@ export async function renderBook(container, ctx) {
       state.startErrorAction = 'summarize';
       state.startError = { code: err?.code, message: err?.message || String(err) };
       paint(); toast(errorText(err), 'error');
+    } finally {
+      endPrepare();
+      if (ctx.isActive()) paint();
     }
   };
 

@@ -1831,3 +1831,21 @@ v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的
 - 其它：500 且带上述明确 message 直接展示；否则 `errorText(err)`；不泄露堆栈。
 - 回归：`tests/delete-flow.test.mjs`（2 用例）覆盖整目录/例句向量级联、chapters/images 目录不残留、404、运行中 409 与取消/任务完成后删除；E2E 覆盖书卡/侧栏书/作品卡/侧栏作品删除、取消、409 toast 与统计刷新。
 
+
+## 22. v0.3.2：大书性能修复（章节读取/预检轻量化与前端准备态）
+
+本轮不新增/更改任何 HTTP 接口路径或请求/响应字段；仅优化内部读取路径与前端 POST 等待期间状态。
+
+### 22.1 读取与预检语义
+- `BookStore.getChapterFileManifest(id)`：manifest 有效且 `files.length === meta.chapterCount` 时直接返回，不读取 `chapters.json`；否则 `ensureChapterSplitFiles` 幂等补拆分。`readChapterTextFile(id,index)` 不再先 `getChapters`：用 `meta.chapterCount` 判越界（404 CHAPTER_NOT_FOUND），manifest 定位 txt 直接读，缺失/失败再补拆分重建；不合法指数/负数仍 404。
+- `BookStore.ensureChapterSplitFiles(id)`：manifest 有效且与 `meta.chapterCount` 一致且所有 txt 存在时直接返回（不再每次解析 4.75MB `chapters.json`）；校验用 Map 而非 O(n²) find；缺失/损坏/缺少 meta.chapterCount 的极旧数据才读取一次 `chapters.json` 重建（幂等、失败不静默、锁内）。
+- 新增内部方法（非 HTTP）：`readChapterTextFiles(id, indexes=null)` → `Map<index,string|null>`（受限并发 16；null 由调用方回退）、`getChapterMetaList(id)` → `[{index,title,charCount}]`（manifest `chars`，不读 chapters.json；不可用时回退 getChapters 一次）。
+- 分析预检：`POST /books/:id/analyze`（chapter 非 reset pending 预检）、`POST /books/:id/summarize`（chapterProgress 预检）、`POST /books/:id/chapters/:index/analyze` 与 `POST /books/:id/chapters/analyze`（索引校验）改用轻量章节元数据（index/title/charCount，占位 content 以保持空章 skipped 判定）；响应时间不再随 chapters.json 变大而线性爆炸；错误码/校验语义（ANALYSIS_NOTHING_TO_DO、NO_CHAPTER_ANALYSES、CHAPTER_NOT_FOUND、空章 400 等）保持不变。
+- `_plainChapters` 内部读取：ensure 一次 → `getChapters` 一次（chapters.json 仅解析一次）→ `readChapterTextFiles` 批量读 txt（并发 16）→ 统一换行/charCount；缺失/读取失败回退 `extractPlainText(c.content)`；返回 `{...c, content, charCount}` 不变。
+- 历史 running 任务：服务启动 `TaskManager.init` 标 `interrupted`（既有行为；v0.3.2 在 536 章真实副本验证 `t_myck54yp_a59185e99153` → interrupted）；之后 `POST /books/:id/analyze` 可正常创建新任务，无需清数据。
+- 前端（书页）：POST 返回前无新 API 状态可读时本地显示准备态（`preparing`），POST 返回后恢复并接管任务 SSE/轮询；2 秒慢提示纯前端 UI；不影响 API。
+
+### 22.2 验证口径
+- `tests/chapter-read-perf.test.mjs`：320 章 `_plainChapters` getChapters=1、readChapterTextFile=0、readChapterTextFiles=1、预检 getChapters=0；损坏 chapters.json 时 manifest 快路径方法仍成功；缺失 txt/回退/改名同步。
+- 真实 536 章副本（`tests/smoke/real-bigbook.mjs`）：`GET /books/:id` 218ms；`POST /books/:id/analyze` 38ms（任务 1170ms 到 3% preparing；首批 3 章 5746ms 到 5%）；`POST /books/:id/summarize` 20ms（469ms 到 68% summarizing，最终 completed 100%）。详见 docs/DEVELOPMENT.md §23 与 docs/RELEASE_NOTES_v0.3.2.md。
+

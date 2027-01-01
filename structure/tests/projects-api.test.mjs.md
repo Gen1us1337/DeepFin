@@ -52,3 +52,6 @@ npm.cmd test
 
 ## v0.3.1 增补
 - 更新检查用例 User-Agent 断言 DeepFin/0.3.1、currentVersion 0.3.1（fake release v0.4.0 仍 hasUpdate true；same 模式仍 0.1.0）；其余不变。
+
+## v0.3.2 增补
+- 更新检查用例 User-Agent 断言 DeepFin/0.3.2、currentVersion 0.3.2（fake release v0.4.0 仍 hasUpdate true）；其余不变。

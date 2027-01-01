@@ -2,6 +2,30 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.3.2] — 2027-01-01
+
+v0.3.2 紧急缺陷修复：修复 536 章大书点击「开始分析 / 立即总评」长时间无反应、进度卡在 1%「任务开始」；版本升至 0.3.2 并重新打包三个 exe。**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.3.2.md](docs/RELEASE_NOTES_v0.3.2.md)。
+
+### 根因
+- v0.3.0 `_plainChapters` 逐章串行调用 `readChapterTextFile`，每次都 `getChapters`（JSON.parse 4.75MB chapters.json）+ `getChapterFileManifest`（再次读 chapters.json）→ 536 章约 1072 次大 JSON 解析（≈5GB）并阻塞事件循环数十秒；`startAnalysis`/`startSummarize` 预检也先 `_plainChapters`，POST 不返回/无进度，已创建任务在 V3 再次 `_plainChapters` 卡 1%；`ensureChapterSplitFiles` 每次读 chapters.json 且 files.find O(n²)；manifest 有效时仍重读大 JSON。
+- 现场任务 `t_myck54yp_a59185e99153`（running/progress 1/starting/任务开始）在副本启动后由 TaskManager.init 正确标 interrupted，可无需清数据重新分析。
+
+### 修复
+- `BookStore`：新增 `_manifestValid`；`getChapterFileManifest` manifest 有效且长度=meta.chapterCount 时不读 chapters.json；`readChapterTextFile` 去掉 `getChapters`（用 meta.chapterCount 校验 404，直接 manifest→txt，缺失再 ensure）；新增 `readChapterTextFiles(id,indexes)`（受限并发 16，批量读 txt，null 回退）、`getChapterMetaList(id)`（manifest 轻量 index/title/charCount）；`ensureChapterSplitFiles` 有效 manifest 不再解析 chapters.json、Map 校验替代 O(n²) find、txt 缺失/无效时读一次 chapters.json 重建。
+- `Analyzer`：`_plainChapters` 重写为 ensure 一次 → getChapters 仅一次 → readChapterTextFiles 批量读取；保留 {...c,content,charCount}、插图占位行/空章/回退 extractPlainText 口径；真实读取失败/旧 bookStore 回退兼容；新增 `_preflightChapters` 基于 getChapterMetaList 的轻量元数据，`startAnalysis`/`startSummarize`/`startChapterAnalysis` 预检改用它，空章 skipped / ANALYSIS_NOTHING_TO_DO / 校验行为保持。
+- 前端 `public/js/pages/book.js` + `styles.app.css`：新增 `preparing` 状态与 `prepare-callout`；点击「开始分析 / 立即总评」后 POST 返回前立即按钮禁用、被点动作显示 spinner+「准备中…」、状态条「正在准备分析/总评…请稍候」；超过 2 秒追加「大书首次读取需要一点时间，请稍候」；finally 恢复（原 409/重置/错误/估算/会话逻辑不变）。
+
+### 测试 / 验证（2027-01-01）
+- `npm test`：**140/140 通过**（69.6s；新增 `tests/chapter-read-perf.test.mjs` 3 用例：320 章 _plainChapters 仅一次 getChapters/一次批量读/不逐章单读、预检不读 chapters.json、损坏 chapters.json 快路径仍工作、缺失 txt/回退/改名正文同步；旧 137 回归）。
+- 真实复现（`tests/smoke/real-bigbook.mjs`，dist/data 副本只读复制，原数据未动，未打印密钥；官方 deepseek-flash；副本 batch 4/9000、并发 1、taste.map=off、taste.reduce=low）：残留任务启动后 interrupted；GET book 首次加载（536 章 ensure）218ms；POST /analyze **返回 38ms**，**1170ms** 首次进度 3% preparing，首批（默认 9000 字实际 3 章≈8610 字，1 次 map）完成 **5746ms** done=3/progress 5%，随即取消→cancelled；POST /summarize **返回 20ms**，**469ms** 首次进度 68% summarizing，最终 **completed 100%**（lastRun=summarize/completed）；文本调用 map(6716/833)+reduce(2388/5574)+other(553/34)，embedding 1 次，费用估算 **¥0.0335**（<¥0.1；以官方账单为准）。结果 `tests/smoke/last-bigbook-result.json`（gitignore）。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**41/41 步通过**（181.6s，50 张浏览器截图；含 500 章大书步骤：准备中按钮禁用+spinner+callout、2s 慢提示、开始分析 527ms 出现进度卡、立即总评含 2.2s 人为 POST 延迟 2733ms 出现进度卡、完成状态正确；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 网络日志））。
+- 桌面 exe `desktop-smoke`（最终 v0.3.2 启动器 0.3.2.0 + 便携版，副本目录）：**9/9 步通过**（50.0s，启动 33.1s；5 张 desktop-exe 截图更新为 v0.3.2；原 dist/data 未被测试写入）。
+- 最终产物（dist/）：`DeepFin-0.3.2-portable.exe` 80,525,359 B / `4940ac9208ee340ea6ed0452e7e6c97732f94a30fd221f8abd3c69bfda202023`；`DeepFin-Setup-0.3.2.exe` 87,892,431 B / `eb4bdca70207392257775e213f4f9fee864d858aa9fbc54066abed2144640e37`；`知鱼 DeepFin.exe` 14,336 B / `e2eb0dba7c29f179ff14de24495ce3c7e9437e5e8a6405bcbe8ff00825ea4fb3`（FileVersion 0.3.2.0）。旧 0.3.1 exe 已清理。
+
+### 已知限制
+- 536 章首次导入写独立 txt 仍有一次性的少量耗时；之后读路径已快；极旧/无 meta.chapterCount 或 manifest 缺失数据首次仍可能回退读一次 chapters.json 并补拆分。
+- 前端 2 秒慢提示依赖计时器，POST 小于 2s 时只短暂显示准备中/进度卡；真实复现只跑首批与 3 章立即总评（未跑整本 536 章花费）；exe 未签名；NSIS 安装包未做自动化安装/卸载验证；历史真实 smoke 未重跑。
+
 ## [0.3.1] — 2027-01-01
 
 v0.3.1 小改动：为参考书库书籍、侧栏「我的参考书」、我的作品卡、侧栏「作品目录」补齐删除入口；统一确认文案/删除流程/409 错误提示；后端删除目录失败明确报错与残留校验；重新打包 Windows 三个 exe。**不推 GitHub、不建 Release**（Chief 负责发布）。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.3.1.md](docs/RELEASE_NOTES_v0.3.1.md)。

@@ -740,3 +740,26 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 ### 25.3 测试 / 验证入口
 `tests/token-saving.test.mjs`（8 个新用例，覆盖 A–F）、`tests/chapter-analysis-v2.test.mjs`（旧回归）、`tests/ui/real-ui.mjs`（mock E2E 新 UI）、`tests/ui/desktop-smoke.mjs`（最终 exe）、`tests/smoke/real-token-saving.mjs`（真实 4 章一批 + 立即总评，dist/data 副本，gitignore 结果）。真实结果与费用见 docs/RELEASE_NOTES_v0.3.0.md、DEVELOPMENT.md §21。
 
+
+## 26. v0.3.2：大书卡 1% 的性能修复架构说明
+
+### 26.1 问题链路（修复前）
+- `Analyzer._plainChapters` 逐章 `await bookStore.readChapterTextFile`（N=536，串行）。
+- `readChapterTextFile` 每章：`getChapters`（读+JSON.parse 4.75MB chapters.json）→ `getChapterFileManifest`（再读一次 chapters.json 校验长度）→ 读 txt。合计 ~1072 次 JSON.parse（≈5GB）并阻塞事件循环。
+- `startAnalysis`（pending 预检）/ `startSummarize`（chapterProgress 预检）在创建任务前 await `_plainChapters` → HTTP POST 不返回，浏览器没有 task 可渲染进度；已创建任务在 `_runChapterV3` 再次 `_plainChapters` → 停在 progress=1 stage starting「任务开始」。
+- `ensureChapterSplitFiles` 每次读 chapters.json + `files.find` O(n²) + 串行 access；`getChapterFileManifest`/`readChapterTextFile` 即使 manifest 有效也重读大 JSON。
+
+### 26.2 修复后的数据流
+- 书目录中 `chapters/index.json`（小 manifest：files[{index,file,title,chars}]）成为读取索引：`getChapterFileManifest` 并行读 meta.json + index.json；manifest 结构有效且长度=meta.chapterCount 直接返回（不读 chapters.json）。只有 manifest 缺失/长度不符/条目非法/无 meta.chapterCount 时才 ensure（读 chapters.json + Map 校验/重建）。
+- `readChapterTextFile`：meta（小）→ 绑定越界 404 → manifest 找文件 → 读 txt；读取失败触发 ensure 重建再读。
+- `readChapterTextFiles(id,indexes)`：一次 meta+manifest，再以 16 并发读取目标 txt（Map 结果；缺失/失败为 null）；`getChapterMetaList(id)`：manifest → 轻量 `{index,title,charCount}`（不读 txt/chapters.json）。
+- `_plainChapters`：ensure 一次 → getChapters 一次（唯一一次 chapters.json 解析）→ readChapterTextFiles（Map）→ 逐条目换行/charCount，缺失回退 `extractPlainText`；返回结构不变。
+- `_preflightChapters`：优先 getChapterMetaList，生成带 content 占位的轻量列表供 pending/chapterProgress/索引校验；startAnalysis/startSummarize/startChapterAnalysis 使用它，任务内 V3/summarize 只在任务开始后各加载一次（现在 <1s）。
+- 前端：`book.js` 的 preparing 状态机（beginPrepare/endPrepare + 2s 定时器）在 POST await 前同步 paint：按钮 disabled + spinner +「准备中…」+ `.prepare-callout` 状态条；finally 恢复，随后由既有 attachTask/SSE 接管进度卡。
+
+### 26.3 关键边界
+- 行为兼容：空章（charCount=0）在 chapterProgress 中 skipped；ANALYSIS_NOTHING_TO_DO/NO_CHAPTER_ANALYSES/CHAPTER_NOT_FOUND 等错误码与文案不变；返回章节对象仍保留原字段 + content/charCount。
+- 回退：txt 缺失/读取失败 → `extractPlainText(c.content)`；自定义/旧 BookStore 无批量方法 → 逐章 readChapterTextFile 兼容；manifest 损坏 → ensure 重建。
+- 未改动提示词、模型任务、会话、计费、删除等其它逻辑；真实复现只消耗 3 章 map + 3 章 reduce（¥0.0335 估算），未跑整本 536 章。
+- 测试：`tests/chapter-read-perf.test.mjs` 3 用例（旧 137 + 新 3 = 140）；E2E 500 章大书步骤验证准备中/2s 慢提示/3 秒内进度卡；真实脚本 `tests/smoke/real-bigbook.mjs`。
+

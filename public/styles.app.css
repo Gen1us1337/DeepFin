@@ -1151,3 +1151,12 @@ html.has-desktop-shell body{overflow:hidden}
 .delete-confirm-warn { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--danger); font-size: 12.5px; font-weight: 600; line-height: 1.55; }
 .delete-confirm-warn .ic { width: 15px; height: 15px; flex: none; }
 
+
+/* ---------- v0.3.2：开始分析/立即总评 「准备中…」反馈 ---------- */
+.prepare-callout {
+  display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 10px;
+  border-radius: 10px; background: var(--accent-soft); border: 1px solid var(--accent-border);
+  color: var(--accent-text); font-size: 12px; line-height: 1.4;
+}
+.prepare-callout .spinner { width: 14px; height: 14px; flex: none; }
+

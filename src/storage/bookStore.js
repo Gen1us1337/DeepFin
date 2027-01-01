@@ -88,56 +88,141 @@ export class BookStore {
     return manifest;
   }
 
+  /** v0.3.2：manifest 结构与长度校验（纯本地小对象，不读 chapters.json）。 */
+  _manifestValid(manifest, expectedCount = null) {
+    if (!manifest || !Array.isArray(manifest.files)) return false;
+    if (expectedCount !== null && manifest.files.length !== expectedCount) return false;
+    const seenFiles = new Set();
+    let prevIndex = -Infinity;
+    for (const ent of manifest.files) {
+      if (!ent || !Number.isInteger(ent.index) || ent.index <= prevIndex) return false;
+      if (!safeChapterBasename(ent.file) || seenFiles.has(ent.file)) return false;
+      seenFiles.add(ent.file); prevIndex = ent.index;
+    }
+    return true;
+  }
+
   /** 机械拆章：幂等补拆分（旧书首次加载/分析前）；失败不抛（调用方可忽略）。 */
   async ensureChapterSplitFiles(id) {
     return this.lock.run(`book:${id}`, async () => {
       const dir = this._dir(id);
       const meta = await this._requireMeta(id);
-      const chapters = await readJson(path.join(dir, 'chapters.json'), null);
-      if (!Array.isArray(chapters)) return null;
       const chaptersDir = path.join(dir, CHAPTERS_DIR);
       const manifest = await readJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), null);
       const files = manifest && Array.isArray(manifest.files) ? manifest.files : null;
-      let ok = Boolean(files && files.length === chapters.length);
+      const expected = Number.isInteger(meta.chapterCount) ? meta.chapterCount : null;
+      // v0.3.2：manifest 有效且与 meta.chapterCount 一致时不再解析巨大的 chapters.json；用 Map 校验映射（替代 O(n²) find），再确认 txt 存在。
+      let ok = this._manifestValid(manifest, expected);
       if (ok) {
-        for (let i = 0; i < chapters.length; i++) {
-          const ent = files.find((f) => f && f.index === chapters[i].index);
-          if (!ent || !safeChapterBasename(ent.file)) { ok = false; break; }
-          try { await fsp.access(path.join(chaptersDir, ent.file)); } catch { ok = false; break; }
+        const byIndex = new Map(files.map((f) => [f.index, f]));
+        for (const ent of files) {
+          const hit = byIndex.get(ent.index);
+          if (!hit || !safeChapterBasename(hit.file)) { ok = false; break; }
+          try { await fsp.access(path.join(chaptersDir, hit.file)); } catch { ok = false; break; }
         }
       }
+      if (!ok && expected === null) {
+        // 兼容缺少 meta.chapterCount 的极旧数据：读一次 chapters.json，Map 校验后决定是否补拆分。
+        const chapters = await readJson(path.join(dir, 'chapters.json'), null);
+        if (!Array.isArray(chapters)) return null;
+        if (files && files.length === chapters.length) {
+          const byIndex = new Map(files.filter(Boolean).map((f) => [f.index, f]));
+          let legacyOk = true;
+          for (const ch of chapters) {
+            const ent = byIndex.get(ch.index);
+            if (!ent || !safeChapterBasename(ent.file)) { legacyOk = false; break; }
+            try { await fsp.access(path.join(chaptersDir, ent.file)); } catch { legacyOk = false; break; }
+          }
+          if (legacyOk) return manifest;
+        }
+        this.logger?.info?.('机械拆章补拆分（旧书一次）', { id: meta.id, chapters: chapters.length });
+        return this._writeChapterFilesUnlocked(dir, chapters);
+      }
       if (ok) return manifest;
+      const chapters = await readJson(path.join(dir, 'chapters.json'), null);
+      if (!Array.isArray(chapters)) return null;
       this.logger?.info?.('机械拆章补拆分（旧书一次）', { id: meta.id, chapters: chapters.length });
       return this._writeChapterFilesUnlocked(dir, chapters);
     });
   }
 
-  /** 读取 chapters/ 映射（如未拆分先补拆分）。 */
+  /** 读取 chapters/ 映射（如未拆分先补拆分）；v0.3.2：manifest 有效且长度=meta.chapterCount 时不读 chapters.json。 */
   async getChapterFileManifest(id) {
-    const chaptersDir = path.join(this._dir(id), CHAPTERS_DIR);
-    let manifest = await readJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), null);
-    const chapters = await readJson(path.join(this._dir(id), 'chapters.json'), null);
-    if (!manifest || !Array.isArray(manifest.files) || !Array.isArray(chapters) || manifest.files.length !== chapters.length) {
-      manifest = await this.ensureChapterSplitFiles(id);
-    }
-    return manifest;
+    const dir = this._dir(id);
+    const [meta, manifest] = await Promise.all([
+      this.getMeta(id),
+      readJson(path.join(dir, CHAPTERS_DIR, CHAPTER_INDEX_FILE), null),
+    ]);
+    const expected = Number.isInteger(meta?.chapterCount) ? meta.chapterCount : null;
+    if (expected !== null && this._manifestValid(manifest, expected)) return manifest;
+    return this.ensureChapterSplitFiles(id);
   }
 
-  /** 读取单章独立 txt 文本（纯文本，不含插图标记）；index 越界 → CHAPTER_NOT_FOUND。 */
+  /** 读取单章独立 txt 文本（纯文本，不含插图标记）；index 越界 → CHAPTER_NOT_FOUND。v0.3.2：不再为校验存在而读取整个 chapters.json。 */
   async readChapterTextFile(id, index) {
     if (!Number.isInteger(index) || index < 0) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
-    const chapters = await this.getChapters(id);
-    if (!chapters[index]) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
+    const meta = await this.getMeta(id);
+    if (Number.isInteger(meta?.chapterCount) && index >= meta.chapterCount) {
+      throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index, chapterCount: meta.chapterCount } });
+    }
+    const chaptersDir = path.join(this._dir(id), CHAPTERS_DIR);
     let manifest = await this.getChapterFileManifest(id);
     let ent = manifest?.files?.find((f) => f.index === index);
+    if (!ent || !safeChapterBasename(ent.file)) {
+      manifest = await this.ensureChapterSplitFiles(id);
+      ent = manifest?.files?.find((f) => f.index === index);
+    }
     if (!ent || !safeChapterBasename(ent.file)) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节文本文件不存在：${index}`, { status: 404, details: { index } });
-    const full = path.join(this._dir(id), CHAPTERS_DIR, ent.file);
-    try { return await fsp.readFile(full, 'utf8'); } catch {
+    try { return await fsp.readFile(path.join(chaptersDir, ent.file), 'utf8'); } catch {
       manifest = await this.ensureChapterSplitFiles(id);
       ent = manifest?.files?.find((f) => f.index === index);
       if (!ent || !safeChapterBasename(ent.file)) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节文本文件不存在：${index}`, { status: 404, details: { index } });
-      return fsp.readFile(path.join(this._dir(id), CHAPTERS_DIR, ent.file), 'utf8');
+      return fsp.readFile(path.join(chaptersDir, ent.file), 'utf8');
     }
+  }
+
+  /** v0.3.2：批量读取章节独立 txt（受限并发 16；缺失/读取失败对应值为 null，由调用方回退 chapters.json）。 */
+  async readChapterTextFiles(id, indexes = null) {
+    const meta = await this.getMeta(id);
+    const manifest = await this.getChapterFileManifest(id);
+    const files = Array.isArray(manifest?.files) ? manifest.files : [];
+    const byIndex = new Map(files.map((f) => [f.index, f]));
+    const wanted = Array.isArray(indexes)
+      ? [...new Set(indexes.filter((i) => Number.isInteger(i) && i >= 0 && (!Number.isInteger(meta?.chapterCount) || i < meta.chapterCount)))]
+      : files.map((f) => f.index);
+    const chaptersDir = path.join(this._dir(id), CHAPTERS_DIR);
+    const out = new Map();
+    let cursor = 0;
+    const workers = Math.max(1, Math.min(16, wanted.length || 1));
+    const run = async () => {
+      while (cursor < wanted.length) {
+        const idx = wanted[cursor++];
+        const ent = byIndex.get(idx);
+        if (!ent || !safeChapterBasename(ent.file)) { out.set(idx, null); continue; }
+        try { out.set(idx, await fsp.readFile(path.join(chaptersDir, ent.file), 'utf8')); } catch { out.set(idx, null); }
+      }
+    };
+    await Promise.all(Array.from({ length: workers }, () => run()));
+    return out;
+  }
+
+  /** v0.3.2：轻量章节元数据（index/title/charCount）——来自 manifest（不读 chapters.json）；manifest 不可用时回退 chapters.json。 */
+  async getChapterMetaList(id) {
+    const meta = await this.getMeta(id);
+    const expected = Number.isInteger(meta?.chapterCount) ? meta.chapterCount : null;
+    let manifest = null;
+    if (expected !== null) {
+      try { manifest = await this.getChapterFileManifest(id); } catch { manifest = null; }
+    }
+    if (expected !== null && this._manifestValid(manifest, expected)) {
+      return manifest.files.map((f) => ({ index: f.index, title: f.title || `第${f.index + 1}章`, charCount: Number(f.chars) || 0 }));
+    }
+    const list = await this.getChapters(id);
+    return list.map((c, i) => ({
+      index: Number.isInteger(c.index) ? c.index : i,
+      title: c.title || '',
+      charCount: Number.isFinite(Number(c.charCount)) ? Number(c.charCount) : String(c.content || '').replace(/\s+/g, '').length,
+    }));
   }
 
   /** 单章标题/正文更新（正文可选）并同步 chapters/ 下对应 txt 文件；防路径穿越只使用安全 basename。 */

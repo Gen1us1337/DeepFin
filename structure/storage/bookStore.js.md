@@ -77,3 +77,12 @@ await store.getProfile(id);                      // null 或档案对象
 
 ## v0.3.1 增补（删除失败明确报错 + 残留校验）
 - `delete(id)` 仍在 `book:<id>` 锁内校验 meta（不存在 404 BOOK_NOT_FOUND）后 `removePath(书目录)`（整目录含 source.*、chapters.json、chapters/、profile、chapter-analyses、analysis-session 等）；新增 try/catch：文件被占用/权限失败 → AppError `INTERNAL_ERROR`(500)「删除书籍目录失败：文件可能被占用或权限不足，请关闭占用后重试」（details 含 id/cause）；删除后 `exists(dir)` 仍为真 → 500「…目录仍有残留文件…」。不再静默成功。
+
+## v0.3.2 增补（大书读取性能：manifest 快路径 / 批量读 / 轻量元数据）
+- `_manifestValid(manifest, expectedCount=null)`（新增内部）：校验 files 数组、长度=expectedCount（若给定）、index 严格递增整数、安全唯一文件名；纯小对象校验，不读 chapters.json。
+- `ensureChapterSplitFiles(id)`：manifest 有效且长度=meta.chapterCount 时不再读/解析 chapters.json（旧实现每次读 4.75MB）；用 Map 校验映射并确认 txt 存在（替代 O(n²) files.find）；缺 meta.chapterCount 的极旧数据才回退读一次 chapters.json（Map 校验），否则失败/缺失时读 chapters.json 重建；仍持 book:<id> 锁、幂等、异常向上。
+- `getChapterFileManifest(id)`：并行读 meta.json + chapters/index.json；manifest 有效且长度=meta.chapterCount → 直接返回（不读 chapters.json）；否则 ensure 补拆分。
+- `readChapterTextFile(id,index)`：去除为校验存在的 `getChapters(id)` 大 JSON 读取；只读 meta（404/越界 404）→ manifest → 读 txt；ent 缺失/读取失败时 ensure 重建后再读；仍防路径穿越/抛 CHAPTER_NOT_FOUND。
+- 新增 `readChapterTextFiles(id, indexes=null) -> Map<number,string|null>`：meta + manifest 后按索引以受限并发 16 读 chapters/*.txt；缺失/读取失败对应 null（调用方回退 chapters.json）；indexes 可指定子集；不解析 chapters.json（manifest 有效时）。
+- 新增 `getChapterMetaList(id) -> [{index,title,charCount}]`：优先来自 manifest（files[].chars；不读 chapters.json，格式错误回退 ensure）；无有效 manifest/无 meta.chapterCount 时回退 getChapters 一次；供分析预检/轻量进度使用。
+- 相关测试：tests/chapter-read-perf.test.mjs（320 章只读一次 chapters.json、快路径损坏 chapters.json 仍可用、缺失 txt/回退/改名更新）；旧 token-saving/books 测试回归。

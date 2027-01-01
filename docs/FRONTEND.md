@@ -400,3 +400,12 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 后端级联/409/404：`tests/delete-flow.test.mjs` 2 用例（见 structure/tests/delete-flow.test.mjs.md）。
 - 已知限制：不提供批量删除/回收站；删除不可恢复（需确认）；若文件被其它程序占用，Windows 上会给出 500 明确错误，用户需关闭占用后重试；删除当前打开的书/作品从侧栏操作成功后会回到列表（其它页面无需特殊处理）。
 
+
+## 17. v0.3.2：单书页「准备中…」即时反馈（大书点击无反应修复的前端部分）
+
+- 背景：536 章书旧版点击开始分析/立即总评时，后端预检耗时数十秒导致 POST 不返回，页面没有任何状态变化；前端本轮在 POST 发出前即进入准备态。
+- state/控制：`preparing: null|'analyze'|'summarize'`、`prepareSlow:false`、`prepareTimer`（ctx.onCleanup 清理）；`beginPrepare(kind)` 在调用 api.post 前同步设置并 `paint()`，2 秒后若仍在准备则置 `prepareSlow=true` 重绘；`endPrepare()` 在 `finally` 清理并重绘（POST 返回 attachTask 或失败后恢复）。
+- 视觉/交互：所有 `data-book-action="analyze"`/`"summarize"` 按钮在准备期间 disabled（防重复点击/防并发启动）；被点击的动作按钮显示 `<span class="spinner sm">` + 「准备中…」；头部 `.bh-actions` / 报告 tab 显示 `[data-book-preparing]` 的 `.prepare-callout`（spinner +「正在准备分析/总评… 请稍候」；>2s 追加「大书首次读取需要一点时间，请稍候」）。样式在 `public/styles.app.css` v0.3.2 段，沿用 accent 主题 token（亮/暗适配、CSP 合规、无内联样式）。
+- 行为不变：`startAnalysis` 的重新开始确认、本次 override、重置 details、409 接管/ANALYSIS_NOTHING_TO_DO/错误卡、toast；`startSummarize` 的 override/409/错误卡/toast；估算/会话/进度卡/取消/轮询等原有逻辑保留。
+- 验证：E2E 500 章大书步骤（见 docs/DEVELOPMENT.md §23、structure/tests/ui/real-ui.mjs.md）；真实 536 章副本 POST analyze 38ms / summarize 20ms 后立即进入进度。
+

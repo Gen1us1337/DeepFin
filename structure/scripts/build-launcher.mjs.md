@@ -46,3 +46,6 @@ $ dist\知鱼 DeepFin.exe --remote-debugging-port=9222
 
 ## v0.3.1 增补
 - 启动器源码 scripts/launcher/DeepFinLauncher.cs 程序集/文件版本升为 0.3.1.0；构建流程不变。
+
+## v0.3.2 增补
+- 启动器源码 scripts/launcher/DeepFinLauncher.cs 程序集/文件版本升为 0.3.2.0；构建流程不变。

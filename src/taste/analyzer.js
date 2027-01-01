@@ -289,19 +289,50 @@ export class BookAnalyzer {
 
   async _plainChapters(bookId) {
     // v0.3.0：旧书首次分析/加载前自动机械补拆分；分批发送读取 chapters/ 下的独立 txt（失败回退 chapters.json 纯文本）。
+    // v0.3.2：只读一次 chapters.json；通过 BookStore.readChapterTextFiles（manifest 快路径 + 受限并发 16）批量读取 txt，
+    // 不再逐章调用 readChapterTextFile（旧实现每章重读并解析 4.75MB chapters.json，536 章会让事件循环卡死数十秒）。
     try { await this.bookStore.ensureChapterSplitFiles(bookId); } catch (err) { this.logger?.warn?.('机械拆章补拆分失败（回退 chapters.json）', { bookId, message: err?.message }); }
     const list = await this.bookStore.getChapters(bookId);
+    let textMap = null;
+    if (typeof this.bookStore.readChapterTextFiles === 'function') {
+      try { textMap = await this.bookStore.readChapterTextFiles(bookId); } catch (err) {
+        this.logger?.warn?.('批量读取章节 txt 失败（回退 chapters.json 纯文本）', { bookId, message: err?.message });
+        textMap = null;
+      }
+    } else if (typeof this.bookStore.readChapterTextFile === 'function') {
+      // 兼容旧/自定义 bookStore（v0.3.0 行为；大书应实现 readChapterTextFiles）
+      textMap = new Map();
+      for (const c of list) {
+        try { textMap.set(c.index, await this.bookStore.readChapterTextFile(bookId, c.index)); } catch { textMap.set(c.index, null); }
+      }
+    }
     const out = [];
     for (const c of list) {
-      let plain = null;
-      if (typeof this.bookStore.readChapterTextFile === 'function') {
-        try { plain = await this.bookStore.readChapterTextFile(bookId, c.index); } catch { plain = null; }
-      }
+      let plain = textMap ? textMap.get(c.index) : null;
       if (plain === null || plain === undefined) plain = extractPlainText(c.content || '');
       plain = String(plain).replace(/\r\n?/g, '\n');
       out.push({ ...c, content: plain, charCount: plain.replace(/\s+/g, '').length });
     }
     return out;
+  }
+
+  /**
+   * v0.3.2：发起任务前的轻量章节列表（只取 index/title/charCount，不读 536 个 txt / 不在预检解析大 JSON）。
+   * 返回对象带 content 占位仅供 chapterProgress 判断空章（charCount>0 → 'x'；空章 → ''）。
+   */
+  async _preflightChapters(bookId) {
+    let list = null;
+    if (typeof this.bookStore.getChapterMetaList === 'function') {
+      try { list = await this.bookStore.getChapterMetaList(bookId); } catch (err) {
+        this.logger?.warn?.('读取轻量章节元数据失败（回退完整章节）', { bookId, message: err?.message });
+        list = null;
+      }
+    }
+    if (!Array.isArray(list)) {
+      const full = await this._plainChapters(bookId);
+      return full.map((c) => ({ index: c.index, title: c.title, charCount: Number(c.charCount) || 0, content: (Number(c.charCount) || 0) > 0 ? 'x' : '' }));
+    }
+    return list.map((c) => ({ index: c.index, title: c.title, charCount: Number(c.charCount) || 0, content: (Number(c.charCount) || 0) > 0 ? 'x' : '' }));
   }
 
   /** v0.3.0：当前任务模型是否官方 DeepSeek flash（用于费用估算；其它通道仅 tokens）。 */
@@ -340,7 +371,7 @@ export class BookAnalyzer {
         throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，请等待当前任务完成或稍后查看结果', { status: 409, details: { taskId: active.id, status: active.status } });
       }
       if (useMode === 'chapter' && !reset) {
-        const chapters = await this._plainChapters(bookId);
+        const chapters = await this._preflightChapters(bookId);
         if (chapters.length === 0) throw new AppError(ErrorCodes.ANALYSIS_FAILED, '这本书没有可分析的章节', { status: 400 });
         const analyses = await this.bookStore.getChapterAnalyses(bookId);
         const pending = chapters.filter((c) => c.charCount > 0 && analyses.chapters[String(c.index)]?.status !== 'done');
@@ -385,7 +416,7 @@ export class BookAnalyzer {
     const meta = await this.bookStore.getMeta(bookId);
     if (!Array.isArray(indexes) || indexes.length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'indexes 必须是非空数组', { status: 400, details: { field: 'indexes' } });
     if (indexes.length > 500) throw new AppError(ErrorCodes.VALIDATION_ERROR, '一次最多分析 500 章', { status: 400, details: { field: 'indexes' } });
-    const chapters = await this._plainChapters(bookId);
+    const chapters = await this._preflightChapters(bookId);
     const uniq = [];
     for (const raw of indexes) {
       if (!Number.isInteger(raw) || raw < 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'indexes 只能包含非负整数', { status: 400, details: { field: 'indexes' } });
@@ -431,7 +462,7 @@ export class BookAnalyzer {
     this._validateSupplement(supplement);
     this._validateUpdateGlobal(updateGlobal);
     this.llm.ensureConfigured('taste.reduce', reduceOverride);
-    const chapters = await this._plainChapters(bookId);
+    const chapters = await this._preflightChapters(bookId);
     const analyses = await this.bookStore.getChapterAnalyses(bookId);
     const prog = chapterProgress(chapters, analyses);
     if (!prog.anyDone) {

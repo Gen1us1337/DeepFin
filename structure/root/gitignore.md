@@ -58,3 +58,6 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 
 ## v0.3.0 增补
 - 新增忽略 `tests/smoke/last-token-saving-result.json`（v0.3.0 真实省 Token 冒烟结果，仅脱敏统计/usage，不入库）；其余不变。
+
+## v0.3.2 增补
+- 新增忽略 `tests/smoke/last-bigbook-result.json`（大书 536 章真实复现脱敏结果）；其余不变。

@@ -40,3 +40,6 @@ const sse = await readSse(`${ctx.base}/api/v1/tasks/${taskId}/events`, { until: 
 
 ## v0.3.1 增补
 - /health 版本断言更新为 0.3.1；其余不变。删除级联/409/404 新用例在 tests/delete-flow.test.mjs。
+
+## v0.3.2 增补
+- /health 版本断言更新为 0.3.2；其余不变。
