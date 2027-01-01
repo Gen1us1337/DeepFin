@@ -144,7 +144,9 @@ export class OutlineService {
     for (let attempt = 0; attempt < 2 && !cleaned; attempt++) {
       try {
         res = await this._chatOutline(messages, { signal, override });
-        cleaned = sanitizeOutline(res.data, { chapterLength: project.chapterLength });
+        const planned = Number(project.plannedChapters);
+        const maxChapters = Math.max(100, Number.isInteger(planned) ? planned : 0);
+        cleaned = sanitizeOutline(res.data, { chapterLength: project.chapterLength, maxChapters, maxVolumes: Math.max(20, maxChapters) });
       } catch (err) {
         lastErr = err;
         if (err?.code !== ErrorCodes.MODEL_BAD_RESPONSE) throw err;
@@ -242,7 +244,7 @@ export class OutlineService {
 
   /**
    * 用户编辑大纲：可改章节标题/目标/关键事件/钩子/预计字数、增删章节、改卷名、改故事核心/主线/伏笔。
-   * 规范：volumes 至少 1 卷且至少 1 章；最多 20 卷 100 章；给定已有 id 的章节保留正文/版本。
+   * 规范：volumes 至少 1 卷且至少 1 章；上限随计划章数放宽（maxChapters = max(100, plannedChapters, 现有章节数)，卷数上限同章节上限且不少于 20）；给定已有 id 的章节保留正文/版本。
    */
   async updateOutline(projectId, body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw validationError('body', '请求体必须是对象');
@@ -255,10 +257,15 @@ export class OutlineService {
     const outline = await this.store.getOutline(projectId);
     if (!outline) throw new AppError(ErrorCodes.OUTLINE_NOT_FOUND, '这部作品还没有大纲，请先生成', { status: 404, details: { projectId } });
     const nowIso = this.now().toISOString();
+    // v0.4.2：不再写死 20 卷 / 100 章；至少容纳作品计划章数与既有大纲规模
+    const plannedCount = Number(project?.plannedChapters);
+    const existingChapters = (outline.volumes || []).reduce((n, v) => n + (Array.isArray(v.chapters) ? v.chapters.length : 0), 0);
+    const maxChapters = Math.max(100, Number.isInteger(plannedCount) ? plannedCount : 0, existingChapters);
+    const maxVolumes = Math.max(20, maxChapters, (outline.volumes || []).length);
     let nextVolumes = outline.volumes;
     if (body.volumes !== undefined) {
       if (!Array.isArray(body.volumes) || body.volumes.length === 0) throw validationError('volumes', 'volumes 必须是非空数组');
-      if (body.volumes.length > 20) throw validationError('volumes', '最多 20 卷');
+      if (body.volumes.length > maxVolumes) throw validationError('volumes', `最多 ${maxVolumes} 卷`);
       const inputIds = new Set();
       let idx = 0;
       nextVolumes = [];
@@ -269,7 +276,7 @@ export class OutlineService {
         if (!Array.isArray(v.chapters)) throw validationError('volumes', '每卷必须包含 chapters 数组');
         const chs = [];
         for (const raw of v.chapters) {
-          if (idx >= 100) throw validationError('volumes', '总章节数不能超过 100');
+          if (idx >= maxChapters) throw validationError('volumes', `总章节数不能超过 ${maxChapters}`);
           const c = cleanChapterInput(raw, idx, project);
           if (c.id) {
             if (inputIds.has(c.id)) throw validationError('volumes', `章节 id 重复：${c.id}`);

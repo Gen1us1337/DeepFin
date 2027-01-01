@@ -66,3 +66,7 @@
 ### 限制
 - 场景描述仍走 `art.scene` 任务（不随本次画图模型变化）；重画沿用当前临时画图模型（若已选择）。
 
+
+
+## v0.4.2 合并收尾增补
+- downloadRecord 经 downloadWithAuth → saveBlob：桌面端成功/回退/失败由保存管线提示（toast「已保存：文件名」或改存弹窗/错误 toast），仅在浏览器端（!r.desktop）保留「已开始下载：文件名」。

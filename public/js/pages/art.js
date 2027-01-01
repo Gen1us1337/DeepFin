@@ -562,7 +562,7 @@ export async function renderArt(container, ctx) {
       const ext = img.mime === 'image/jpeg' ? 'jpg' : img.mime === 'image/webp' ? 'webp' : 'png';
       const fallback = `${safeFileBase(img.caption || img.sceneDescription || 'art', 'art')}.${ext}`;
       const r = await downloadWithAuth(img.url, { fallbackName: fallback });
-      toast(`已开始下载：${r.filename}`, 'success');
+      if (!r?.desktop) toast(`已开始下载：${r.filename}`, 'success');
     } catch (err) { toast(errorText(err), 'error'); }
   }
 

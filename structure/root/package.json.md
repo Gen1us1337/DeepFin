@@ -104,3 +104,7 @@ npm run smoke:real
 ### v0.4.1
 - `version` 由 0.4.0 升至 0.4.1（package.json / package-lock.json 根与 packages[""]）；无依赖/脚本变化。
 
+
+
+## v0.4.2 增补
+- `version` 0.4.1 → **0.4.2**（`package-lock.json` 根/包两处同步）；scripts/build 配置不变。

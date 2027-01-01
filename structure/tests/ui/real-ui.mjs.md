@@ -175,3 +175,17 @@ $ node tests/ui/real-ui.mjs
 ## v0.4.1 增补（+1 步，共 45 步）
 - 新步骤「v0.4.1 导入弹窗内嵌口味问卷」：先 DELETE 清空问卷 → 打开导入弹窗（idle）断言 `.import-q` 折叠态文案与「填写口味问卷」→ 亮/暗折叠截图 → 展开 10 题（亮/暗截图）→ 答 Q1/Q2/Q3/Q5 并断言 localStorage 草稿 → 上传新 TXT 进入 done（问卷保持展开且答案保留）→ 点 4 星触发 paint 后答案仍保留 → 填说明 → 点「完成并保存」→ toast「已保存评分、说明和口味问卷」→ 断言书 userRating/userNote/补充说明系统块、GET 问卷 answers 一致且 current.profile/summary 存在（mock 模型，fallback=false，historyCount≥2）、草稿清除 → 我的口味显示临时画像并重拍亮/暗 `{light,dark}-taste-questionnaire.png` → 再次打开导入弹窗折叠区为「修改问卷答案」+「已填写，可修改」，展开后 Q1/Q5 已预填 → 取消关闭。
 - 新增截图：`{light,dark}-import-questionnaire-collapsed.png`、`{light,dark}-import-questionnaire-expanded.png`、`light-import-questionnaire-done.png`；重拍 `{light,dark}-taste-questionnaire.png`。本轮 E2E 45/45 步（305.7s；74 次截图 / 72 个浏览器 PNG），docs/screenshots 共 83 张 PNG（72 浏览器 + 5 最终 exe + 6 开发 Electron）。
+
+
+## v0.4.2 增补（+1 步，共 46 步）
+- 新增步骤「v0.4.2 1100×720 自适应」：先在 1440×900 单书页测三栏基线与 6 项字号基线（body/bh-title/按钮/tab/侧栏导航/meta）→ `setViewport(1100,720)` → 亮/暗各检查：
+  - 书库：无横向溢出（documentElement/#main/#view 的 scrollWidth-clientWidth ≤1、无元素越出视口），截图 `{light,dark}-1100-library.png`。
+  - 导入弹窗：打开并展开口味问卷 10 题，无溢出/弹窗在视口内、`.q-option` 字号 ≥13，截图 `{light,dark}-1100-import-questionnaire.png`，取消关闭。
+  - 单书页：无溢出；`.bh-title` 宽 >200 且 ≤3 行；封面 72×96（宽高比 0.70–0.79）；`.bh-actions` 在 `.bh-main` 下方且宽 ≥560、按钮全部在视口内且高 ≥28；字号不小于 1440 基线与下限；截图 `{light,dark}-1100-book-head.png`；再检查章节/关键词 tab 无溢出。
+  - 我的口味/设置/创作台/画图工坊/我的作品/编辑档案弹窗：无横向溢出；我的口味与设置截图 `{light,dark}-1100-taste.png`、`{light,dark}-1100-settings.png`。
+  - 1440×900 回归：操作区回到信息右侧、标题宽度与基线差异 ≤8px、封面 72×96。
+- 新增 10 张浏览器 PNG：`{light,dark}-1100-{library,book-head,taste,settings,import-questionnaire}.png`；原 1440 截图步骤不变。
+
+
+## v0.4.2 合并收尾增补（计划章数前端校验）
+- 新建作品步骤新增断言：#wmPlanned min="2"、无 max 属性、默认值 12、标签含「大于 1 的整数，不设上限」；填 1 提交出现「计划章数必须是大于 1 的整数」；随后改为 5 正常创建。其余步骤/截图数不变（仍 46 步/84 次截图）。

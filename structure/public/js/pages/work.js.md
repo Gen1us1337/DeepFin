@@ -87,3 +87,8 @@ await api.post(`/projects/${pid}/chat`, { message, action:'auto', ...(override?{
 - import `deleteProjectFlow`（deleteFlow.js）；`deleteProject()` 重写：`const result = await deleteProjectFlow(st.project); if (result?.deleted) { stopAutoPolling(); navigate('/works'); }`。
 - 确认框文案/级联范围/「不可恢复」/请求期间禁用同名删除按钮（含创作台 `[data-studio-action="delete-project"]`）/409 中文提示（AUTO_WRITE_IN_PROGRESS/PROJECT_BUSY）/成功 toast「已删除作品《书名》」/works:changed 刷新均与作品卡、侧栏一致；失败时不停止轮询、不跳转。
 - 旧文案「将删除…无法恢复」改为统一「将永久删除作品《书名》…删除后不可恢复」；旧 e2e 断言同步为不可恢复。
+
+
+## v0.4.2 合并收尾增补
+- 导出提示：exportBook / exportChapter 在桌面端保存成功由 saveBlob 显示「已保存：文件名」或改存提示，不再额外 toast；浏览器端（!r.desktop）仍提示「已开始下载：文件名」。
+- 大纲编辑弹窗（openOutlineEditor）上限动态化：maxOutlineChapters = Math.max(100, 计划章数, 既有大纲章节数)、maxOutlineVolumes = Math.max(20, maxOutlineChapters, 既有卷数)；标题文案「每卷至少 1 章；上限随计划章数放宽（最多 N 卷 / M 章）」；add-volume 按钮禁用/点击与 add-chapter 防超限、保存校验改为动态上限错误文案「卷数需在 1~N 之间」「章节总数不能超过 M 章」。不再写死 20 卷 / 100 章。

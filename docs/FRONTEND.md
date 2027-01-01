@@ -467,3 +467,64 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 浏览器 E2E `tests/ui/real-ui.mjs` 新增步骤「v0.4.1 导入弹窗内嵌口味问卷…」（共 45 步）：清空问卷 → 打开导入弹窗（折叠态文案/按钮）→ 展开 10 题 → 答 Q1/Q2/Q3/Q5（断言草稿）→ 导入 TXT 进入 done（答案/展开保留）→ 点星触发 paint 后答案仍保留 → 填写说明 → 点击「完成并保存」→ 断言 toast、书籍 `userRating/userNote/补充说明系统块`、`GET /taste/questionnaire` answers 一致且 `profile/summary` 存在（mock 模型 `fallback=false`，`historyCount` 递增）、草稿清除 → 我的口味页显示临时画像 → 再次打开导入弹窗显示「修改问卷答案」+「已填写，可修改」且已保存答案预填 → 取消关闭。
 - 截图：新增 `{light,dark}-import-questionnaire-collapsed.png`、`{light,dark}-import-questionnaire-expanded.png`、`light-import-questionnaire-done.png`，重拍 `{light,dark}-taste-questionnaire.png`；`docs/screenshots/` 共 83 张 PNG（亮/暗基础页截图同时重拍）。
 - JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条预期内 401/409 网络日志）；E2E 全部使用 mock LLM，真实模型调用 0。
+
+
+---
+
+## 20. v0.4.2：关闭提示框、默认窗口 1100×720 与 1100×720 自适应修复
+
+> 本轮约束：用户正在使用知鱼分析书——测试/E2E/桌面自测使用隔离数据副本与独立端口，不杀任何用户进程、不用 8787 端口跑测试、不动 `dist\data` 与 `dist\.deepfin-runtime`；打包输出先到 `tests\.tmp\build-v042\dist`，桌面自测通过后再复制到 `dist\`。
+
+### 20.1 Electron 关闭提示框（应用内样式化弹窗）
+- **主进程拦截**（`electron/main.cjs` + 纯逻辑 `electron/closeFlow.cjs`）：
+  - `mainWindow.on('close', e => { if (allowClose) return; e.preventDefault(); requestClose(mainWindow); })`：标题栏 ×（`window:close` → `win.close()`）、Alt+F4、系统关闭与渲染层 `window.close()` 统一走此路径；最小化按钮仍直接最小化。
+  - `requestClose`：用 `backend.services.tasks.list({limit:200})` → `collectActiveTasks` 只保留非终态 `queued/running`（分析、总评、整本分析、口味归纳、大纲生成、自动连写等所有任务类型）；整理为 `{title, tasks:[{label,title,status,progress}], hiddenCount}`；弹窗已开时忽略重复触发；窗口最小化时先恢复/显示/聚焦。
+  - 渲染层回传：`ipcMain.on('close:respond')` 仅接受当前待处理窗口且 `mode==='renderer'` 的回传；`nextCloseAction`：minimize → `win.minimize()`（后端/任务继续）；cancel → 留在应用；首次提示且存在活跃任务时选 close → stage 变 `confirm` 重新发 `close:request`；confirm 阶段选 close 或无活跃任务选 close → `approveAndClose`（`allowClose=true` 后 `win.close()` → window-all-closed → app.quit → before-quit 优雅关闭后端并释放端口）。
+  - **双保险回退**：渲染层 1.5s 未应答 / webContents 已销毁或崩溃 → `dialog.showMessageBox` 原生对话框（先 prompt，必要时再 confirm；按钮/默认/取消由 `buildClosePrompt` 生成，列出任务名与状态）；原生流程最小化/取消后向渲染层发 `close:dismiss` 收起残留弹窗（preload 暴露 `onCloseDismiss`）。
+  - 防递归：`before-quit` 首次进入时设 `allowClose=true` 并清理待处理提示；启动失败路径的 `app.quit()` 无窗口、不拦截；窗口 `closed` 清理状态。
+- **preload 白名单**（`electron/preload.cjs`）：`onCloseRequest(cb) -> unsubscribe`、`respondClose({choice})`（choice 仅 `minimize|close|cancel`）、`onCloseDismiss(cb)`；仍 contextIsolation+sandbox，不暴露 ipcRenderer/Node。
+- **渲染层**（`public/js/closeDialog.js`，由 `app.js initDesktopShell()` 初始化）：独立 `#closeDialogRoot`，不占用 `ui.js` 的单模态栈（用户已打开的导入/编辑弹窗不被替换）。弹窗结构 `.cd-overlay > .cd-box[role=alertdialog][aria-modal=true]`：
+  - 首次提示：标题「关闭知鱼 DeepFin？」，说明当前是否有进行中任务；有任务时显示「还有 N 个任务正在进行：」+ 任务列表（最多 6 行 + 另有 N 个）；按钮「最小化到任务栏」（默认聚焦）/「关闭应用」/「取消」。
+  - 二次确认：标题「还有 N 个任务正在进行」，说明关闭会中断这些任务、已完成进度会保留；按钮「仍要关闭」（danger）/「最小化到任务栏」/「取消」。
+  - Esc、点遮罩、取消按钮均视为取消；Tab 焦点限制在弹窗按钮内；选择后防连点；字体 13–19px（正常大小，不缩小）。
+- **样式**（`public/styles.app.css` v0.4.2 段 `.cd-*`）：主题变量、`z-index:400`、`width:min(540px,100%)`、`max-height:calc(100vh - 40px)` 内滚、≤520px 按钮换行放大；CSP 合规无内联样式。
+
+### 20.2 默认窗口 1100×720
+- `DEFAULT_WINDOW={width:1100,height:720,minWidth:1100,minHeight:720}`；`createWindow()` 读取 `screen.getPrimaryDisplay().workArea`（缺失时回退 workAreaSize），`fitWindowBounds(workArea, DEFAULT_WINDOW)` 夹取到工作区并居中（保留 workArea.x/y 偏移）；小屏时 min 尺寸同步收敛到实际宽高。
+- 无窗口 bounds 持久化：`desktop-runtime.json` 只写 url/port/dataDir/themePreference 等运行信息，不保存/恢复窗口位置大小；每次启动都用默认 1100×720（居中）。
+- main.cjs 顶部注释、`structure/electron/main.cjs.md`、`docs/DESKTOP.md §19` 已同步。
+
+### 20.3 1100×720 自适应修复（不缩放、不降字号）
+- 原则：禁止 `zoom` / `transform:scale()` / `-webkit-text-size-adjust` / 整体 rem/em 缩放；不改任何既有字号；只调列宽、换行、间距（`clamp` 仅用于间距未用于字号）。
+- **单书页头部**（`.report-page` 容器查询，`container-type:inline-size; container-name:bookpage`）：
+  - 宽屏（容器 > 900px，如 1440 下内容 1136px）：保持「封面 72×96 + 信息 + 右侧操作」三栏 grid；封面 `flex:none; aspect-ratio:3/4`，不再被压缩；`.bh-actions` `max-width:360px` 右对齐列。
+  - 窄内容（≤900px，如 1100 下 .report-page 内容宽 796px）：头部变两列，`.bh-actions` 跨整行（`grid-column:1/-1`）移到信息下方、横向 wrap、左对齐、顶部虚线分隔；`.bh-title` 自然占据信息列宽（实测 672px、1 行），永不竖排；`.bh-rating/.bh-note/.bh-run/.bh-meta/.bh-time` 全部可换行；分析方式 select 与 4 个按钮在操作区换行且不溢出。
+  - 同时 `.report-grid` 在容器 ≤900px 变单列、`.report-side` 纵排；章节详情网格 `.ch-dgrid` minmax(240px,1fr)。
+- **全局走查修复**：`.page-head/.page-actions/.book-foot/.book-card .book-top/.studio-tabs` 允许换行；书卡/作品标题 `overflow-wrap:anywhere`；对比书卡 auto-fit minmax(200px,1fr)；设置页关于区 `.about-row` 顶部对齐、`.v` 与内部 `.tiny` 允许换行（原来 `white-space:nowrap` 会把数据目录长文本撑出容器）；`.report-tools/.ch-toolbar/.art-gallery-tools` 子项 `min-width:0`。
+- **1100×720 实测**（E2E 新步骤）：书库、导入弹窗（含展开口味问卷 10 题）、单书页报告/章节/关键词、编辑档案弹窗、我的口味、设置、作品页均无横向溢出（documentElement/#main/#view scrollWidth-clientWidth ≤1 且无元素越出视口）；创作台、画图工坊同步骤亦通过溢出探针。
+- **字号对比（1440 → 1100，computed）**：body 14→14、`.bh-title` 23→23、主按钮 `.btn.lg` 13.5→13.5、`.book-tab` 14→14、侧栏 `.nav-item` 14→14、`.bh-meta` 12.5→12.5、导入问卷 `.q-option` 13；页面内无任何 `zoom/scale` 适配。
+- **1440×900 回归**：单书页操作区回到信息右侧（三栏）、标题宽度与改动前一致（622px，差异 ≤8px）、封面 72×96。
+
+### 20.4 测试与截图（v0.4.2）
+- 单元：新增 `tests/close-flow.test.mjs` 5 用例（活跃任务收集/文案/确认分支/窗口夹取居中/接线静态断言）；`tests/v040-taste-enhance.test.mjs` 8 用例不变；`tests/api.test.mjs`、`tests/projects-api.test.mjs` 版本断言升 0.4.2（含 UA 正则）。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**46/46 步通过**（336.1s；84 张截图），新增步骤「v0.4.2 1100×720 自适应」（亮/暗共 10 张新截图：`{light,dark}-1100-{library,book-head,taste,settings,import-questionnaire}.png`），JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409）。
+- 桌面 exe `tests/ui/desktop-smoke.mjs`：`connectToApp` 不再覆盖视口为 1440×900，验证真实默认窗口 1100×720；第 10 步为关闭提示框（× → 弹窗 → 取消留下 → 最小化到任务栏后进程/后端仍在 → 关闭应用退出码 0 与端口释放）；新增截图 `desktop-exe-close-dialog.png`。
+
+
+### 20.5 v0.4.2 合并收尾：桌面原生保存管线（修复「保存没权限」）
+- **根因**：Low 完整性（受限权限）实例受 Windows no-write-up 限制，Chromium Blob「另存为」无法写 Desktop/Documents 等 Medium 目录。改为桌面端所有导出/下载走 Electron 主进程原生保存对话框 + 直接写文件；权限失败自动改存 `<dataDir>/exports` 并应用内提示完整路径。
+- **模型层**：`electron/saveFlow.cjs`（纯逻辑）——`sanitizeFileName`（basename、非法字符、保留名 CON/NUL 等、≤180 保留扩展名）、`sanitizeFilters`（最多 8 组/8 扩展名、去重、白名单字符）、`toBuffer`（ArrayBuffer/TypedArray、≤200MB）、`isWritableDir`（写临时探针文件再删）、`pickDefaultDir`（桌面→下载→文档→exports）、`uniqueFileName`（` (2)` 编号）、`writeExportFile`（直接写 / EACCES|EPERM|EROFS|EBUSY|EISDIR 回退 exports 并保留 originalPath / 其它中文错误）、`friendlyWriteError`。
+- **主进程/预加载**：`main.cjs` 新增 `ipcMain.handle('file:save')`：仅主窗口请求；默认目录真实可写探测；`dialog.showSaveDialog({title:'保存文件',defaultPath,filters})`（取消返回 `{saved:false,canceled:true}`）；写入成功/回退返回 `{saved:true,path,fallback,originalPath}`；失败 `{saved:false,error}`；启动日志记录路径/字节数（不含内容/密钥）；环境变量 `DEEPFIN_SAVE_DIR` 仅自动化测试用（跳过原生对话框，直接写该目录并走同一写入/回退逻辑，不对渲染层暴露任意路径）。`preload.cjs` 仅新增受控 `saveFile({suggestedName,filters,data})` → `ipcRenderer.invoke('file:save')`（data 为 ArrayBuffer/TypedArray）。
+- **渲染层**：`public/js/download.js` 新增 `saveBlob(blobOrArrayBuffer, filename, {filters})`：桌面桥存在时转 ArrayBuffer 调 `saveFile`——成功 toast「已保存：<文件名>」；取消静默；失败抛中文错误（调用方 toast）；`fallback:true` 弹应用内模态 `.modal-save-fallback`：「文件已改存到应用数据目录」+ 说明「所选位置没有写入权限（应用当前以受限权限运行，可能由自动化/受限方式启动），文件已改存到：」+ 可选中完整路径块 `.save-fallback-path` + 「复制路径」（`copyText` 后 toast）+「知道了」（`closeModal`）。浏览器模式保持 `URL.createObjectURL`+`<a download>` 原逻辑，返回 `{desktop:false}`，调用方保留原「已开始下载」/「已导出口味卡片」toast。`downloadWithAuth` fetch 后调用 `saveBlob`（保留 Authorization、Content-Disposition 中文名、401 事件、HTTP 错误）。`filtersForName` 按扩展名生成 filters。
+- **入口覆盖**：`pages/taste.js` `downloadText`（我的口味卡片 .md/.html）改走 `saveBlob`（`exportCard` async + 错误 toast）；`pages/work.js`（作品 TXT/MD/MD-ZIP/EPUB3 + 单章 TXT）与 `pages/art.js`（图片下载）经 `downloadWithAuth` 自动生效，桌面端不再重复 toast。全项目仅 `download.js` 保留 `createObjectURL` / `a.click()`。
+- **样式**：`.modal-save-fallback` 的 `.save-fallback-note`(13.5px)/`.save-fallback-path`(13px 等宽、`user-select:all`、可换行、最大高 160px 内滚)/`.save-fallback-filename`(12px)；E/F 主题变量、CSP 合规。
+- **测试**：`tests/save-flow.test.mjs` 6 用例（文件名/filters/toBuffer/可写探测顺序/重名/直接写入+真实只读文件 EPERM 回退 exports 含 (2)/ENOSPC 中文错误/接线静态断言）；desktop-smoke 第 9 步用 `DEEPFIN_SAVE_DIR=<副本>/save-out`：导出我的口味卡片 Markdown 断言 toast「已保存：我的口味卡片.md」+ 文件开头「# 我的口味卡片」；将 `我的口味卡片.html` 设为只读触发 EPERM → 自动改存 `data/exports/我的口味卡片.html`，断言弹窗路径/文案/按钮/路径字号 13px、截图 `desktop-exe-save-fallback.png`、点复制路径与知道了关闭。
+
+### 20.6 v0.4.2 合并收尾：计划章数无上限（>1 的整数）与大纲上限放宽
+- `public/js/workModal.js`：`#wmPlanned` `min="2"`、无 `max`、标签「大于 1 的整数，不设上限」；校验 `Number.isInteger && >= 2`，错误「计划章数必须是大于 1 的整数。」；默认仍 12。
+- `src/creation/projectService.js`：`_validateFields(fields,{validatePlanned=true})`——plannedChapters 必须整数且 ≥2、无上限，默认 12；`update()` 仅在 patch 携带 `plannedChapters` 时校验，未携带保留旧值（旧数据 1 或 >100 可读取、可改其它字段）；一旦提交必须 ≥2。
+- `src/creation/validate.js` `sanitizeOutline(raw,{chapterLength,maxVolumes=Infinity,maxChapters=Infinity})` 默认不截断；`outlineService.generateOutline` 按 `maxChapters=Math.max(100, plannedChapters)`、`maxVolumes=Math.max(20,maxChapters)` 传入；`updateOutline` 动态 `maxChapters=Math.max(100, plannedChapters, 既有大纲章节数)`、`maxVolumes=Math.max(20,maxChapters, 既有卷数)`，超限 400 文案「最多 N 卷」「总章节数不能超过 N」。
+- `public/js/pages/work.js` 大纲编辑弹窗：同样动态上限；文案「每卷至少 1 章；上限随计划章数放宽（最多 N 卷 / M 章）」；`add-volume`/`add-chapter` 防超限；保存校验用动态上限。超过 100 章/20 卷（如计划 250 章）可正常保存回读；不专门做超大编辑器性能优化。
+- `docs/API.md`：`POST /projects` `plannedChapters(大于 1 的整数,不设上限,默认12)`；`PATCH /projects/:id` 说明旧值兼容；`PUT /projects/:id/outline` 上限随 plannedChapters 动态放宽的公式。
+- **测试**：`tests/planned-chapters.test.mjs` 4 用例（0/1/2.5/字符串/null 等 400；2/12/250/100000 创建回读；PATCH 1 400 / 300 成功；旧数据 1 读取与更新其它字段保留；sanitizeOutline 默认接受 120 章/25 卷且显式上限可截断；PUT outline 250 章作品保存 25 卷/120 章并回读一致，260 卷/101 卷超限 400）；`tests/projects-api.test.mjs` 既有 plannedChapters:1 改 2；E2E 新建作品步骤断言 min=2/无 max/默认 12/标签文案与填 1 报错。
+- **最终验证（v0.4.2 合并收尾）**：`npm test` **163/163 通过**（100.3s；148 旧 + 5 close-flow + 6 save-flow + 4 planned-chapters）；浏览器 E2E **46/46 步通过**（305.6s；84 次截图/82 个浏览器 PNG）；desktop-smoke 结果见 `docs/DESKTOP.md §19`。

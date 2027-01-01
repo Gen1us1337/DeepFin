@@ -65,7 +65,7 @@ async function connectToApp(debugPort, { timeoutMs = 60000 } = {}) {
     } catch { return null; }
   }, { timeoutMs, label: 'Electron 窗口远程调试目标' });
   const page = await new CdpPage(target.webSocketDebuggerUrl).connect();
-  await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // v0.4.2：不再强制 1440×900，保留真实默认窗口 1100×720 供布局/截图验证
   return { page, target };
 }
 
@@ -100,14 +100,17 @@ try {
   // 记录运行前是否存在相关用户数据目录：不存在的才在结束后清理（不误删真实用户数据）
   // 便携版：<exe 所在目录>\\data + .deepfin-runtime；安装版：%APPDATA%\\DeepFin
   const cleanupCandidates = [
-    path.join(exeDir, 'data'), path.join(exeDir, '.deepfin-runtime'),
+    path.join(exeDir, 'data'), path.join(exeDir, '.deepfin-runtime'), path.join(exeDir, 'save-out'),
     path.join(process.env.APPDATA || '', 'DeepFin'), path.join(os.homedir(), 'AppData', 'Roaming', 'DeepFin'),
   ];
   const preExisting = new Map(cleanupCandidates.filter(Boolean).map((p) => [p, fs.existsSync(p)]));
 
   // 真实启动（默认数据目录；不设 DEEPFIN_DATA_DIR）。为测试关闭启动自动更新检查（避免外网依赖）。
   // 注意：若宿主环境设置了 ELECTRON_RUN_AS_NODE=1，Electron 会退化成普通 Node 进程；启动桌面版前必须移除该变量
-  const launchEnv = { ...process.env, DEEPFIN_DISABLE_UPDATE_CHECK: '1', DEEPFIN_LOG_LEVEL: 'warn', DEEPFIN_NO_ERROR_DIALOG: '1' };
+  const saveOutDir = path.join(exeDir, 'save-out');
+  try { fs.mkdirSync(saveOutDir, { recursive: true }); } catch { /* ignore */ }
+  // v0.4.2：DEEPFIN_SAVE_DIR 仅测试钩子——跳过原生保存对话框，直接存到隔离副本目录（走同一写入/回退逻辑）
+  const launchEnv = { ...process.env, DEEPFIN_DISABLE_UPDATE_CHECK: '1', DEEPFIN_LOG_LEVEL: 'warn', DEEPFIN_NO_ERROR_DIALOG: '1', DEEPFIN_SAVE_DIR: saveOutDir };
   delete launchEnv.ELECTRON_RUN_AS_NODE;
   child = spawn(exePath, [`--remote-debugging-port=${debugPort}`], {
     cwd: exeDir,
@@ -142,7 +145,18 @@ try {
     assert(shell.desktopClass === 'true', '桌面壳未添加 desktop-shell 类');
     assert(page.jsErrors.length === 0, `JS 异常：${page.jsErrors.join(' | ')}`);
     assert(page.cspViolations.length === 0, `CSP 违规：${page.cspViolations.join(' | ')}`);
-    return { summary: `document.title="${title}"；preload 只读标志存在；window.require/process 未暴露；圆角（顶 ${shell.radiusTop} / 底 ${shell.radiusBottom}）+ 自绘标题栏（3 个窗口按钮）；JS/CSP 错误 0` };
+    // v0.4.2：默认窗口 1100×720；书库页在 1100 宽下无横向溢出
+    const winInfo = await page.evaluate(`(() => ({ outerW: window.outerWidth, outerH: window.outerHeight, innerW: window.innerWidth, innerH: window.innerHeight, docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, mainOverflow: (document.getElementById('main')?.scrollWidth || 0) - (document.getElementById('main')?.clientWidth || 0), screenW: screen.width, screenH: screen.height, availW: screen.availWidth, availH: screen.availHeight }))()`);
+    let cdpBounds = null;
+    try {
+      const w = await page.send('Browser.getWindowForTarget');
+      if (w?.windowId) { const b = await page.send('Browser.getWindowBounds', { windowId: w.windowId }); cdpBounds = b?.bounds || null; }
+    } catch { /* Electron 可能不支持 Browser.getWindowBounds；以 window.outerWidth/outerHeight 为准 */ }
+    const winW = cdpBounds?.width || winInfo.outerW;
+    const winH = cdpBounds?.height || winInfo.outerH;
+    assert(winW === 1100 && winH === 720, `默认窗口应为 1100×720（实际 ${winW}×${winH}；outer ${winInfo.outerW}×${winInfo.outerH}；cdp ${JSON.stringify(cdpBounds)}）`);
+    assert(winInfo.docOverflow <= 1 && winInfo.mainOverflow <= 1, `桌面 1100×720 书库页出现横向溢出：doc ${winInfo.docOverflow} / main ${winInfo.mainOverflow}`);
+    return { summary: `document.title="${title}"；preload 只读标志存在；window.require/process 未暴露；圆角（顶 ${shell.radiusTop} / 底 ${shell.radiusBottom}）+ 自绘标题栏（3 个窗口按钮）；默认窗口 ${winW}×${winH}；书库页无横向溢出；JS/CSP 错误 0` };
   });
 
   const runtime = await step('读取运行信息：打包模式、后端端口、默认数据目录', async () => {
@@ -295,20 +309,92 @@ try {
     return { summary: '桌面窗口 #/art 画图工坊：侧栏 6 项、作品自动选中、15 个画风预设加载、人物空态与提取引导、自由创作可输入；无画图模型时明确引导去设置且按钮禁用；JS/CSP 错误 0' };
   });
 
-  await step('关闭窗口 → 应用退出 → 后端端口释放', async () => {
-    let windowClosed = false;
-    try { await page.evaluate('window.close()'); windowClosed = true; } catch { windowClosed = false; }
-    // 等待进程退出（window.close 会关闭 BrowserWindow → window-all-closed → app.quit → before-quit 关闭后端）
+  await step('桌面原生保存（v0.4.2）：导出我的口味卡片 Markdown 真实落盘；只读目标写入失败自动改存 <dataDir>/exports 并弹改存提示（完整路径/复制路径/知道了）', async () => {
+    const saveOut = path.join(exeDir, 'save-out');
+    const qRes = await fetch(`http://127.0.0.1:${backendPort}/api/v1/taste/questionnaire`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers: { q1_genre: ['xifang_fantasy'], q5_pov: 'first' } }) });
+    assert(qRes.status === 200 || qRes.status === 201, `创建临时口味画像失败：HTTP ${qRes.status} ${(await qRes.text()).slice(0, 160)}`);
+    await page.evaluate(`location.hash = '/taste'`);
+    await page.waitForExpression(`location.hash === '#/taste' && document.querySelector('[data-taste-action="export-md"]:not([disabled])') && document.querySelector('[data-taste-action="export-html"]:not([disabled])')`, { timeoutMs: 12000, label: '我的口味导出按钮' });
+    // 1) 正常保存：DEEPFIN_SAVE_DIR 直接落盘 + toast「已保存：<文件名>」
+    await page.evaluate(`(() => { document.querySelector('[data-taste-action="export-md"]')?.click(); return true; })()`);
+    await page.waitForExpression(`[...document.querySelectorAll('#toastRoot .toast')].some((t) => (t.innerText || '').includes('已保存：我的口味卡片.md'))`, { timeoutMs: 8000, label: '保存成功 toast' });
+    const mdPath = path.join(saveOut, '我的口味卡片.md');
+    const mdText = await fsp.readFile(mdPath, 'utf8');
+    assert(mdText.startsWith('# 我的口味卡片') && Buffer.byteLength(mdText) > 100, `Markdown 导出内容异常：${mdText.slice(0, 60)}`);
+    // 2) 只读目标（模拟所选位置不可写，EPERM）→ 自动改存 <dataDir>/exports + 应用内提示
+    const htmlName = '我的口味卡片.html';
+    const htmlTarget = path.join(saveOut, htmlName);
+    await fsp.writeFile(htmlTarget, 'readonly-placeholder');
+    await fsp.chmod(htmlTarget, 0o444);
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 7000 }).catch(() => {});
+    await page.evaluate(`(() => { document.querySelector('[data-taste-action="export-html"]')?.click(); return true; })()`);
+    await page.waitForExpression(`document.querySelector('.modal-save-fallback .save-fallback-path')`, { timeoutMs: 10000, label: '改存提示弹窗' });
+    const fb = await page.evaluate(`(() => { const m = document.querySelector('.modal-save-fallback'); const p = m?.querySelector('.save-fallback-path'); return { text: m?.innerText || '', path: p?.innerText || '', buttons: [...m.querySelectorAll('button')].map((b) => (b.innerText || '').trim()), pathFont: p ? parseFloat(getComputedStyle(p).fontSize) : 0 }; })()`);
+    const fbPath = path.join(dataDir, 'exports', htmlName);
+    assert(fb.path === fbPath, `改存路径不符：${fb.path} != ${fbPath}`);
+    assert(fb.text.includes('所选位置没有写入权限') && fb.buttons.includes('复制路径') && fb.buttons.includes('知道了'), `改存提示内容不完整：${fb.text.slice(0, 180)}`);
+    const htmlText = await fsp.readFile(fbPath, 'utf8');
+    assert(/<html/i.test(htmlText) && htmlText.length > 500 && htmlText.includes('我的口味卡片'), `HTML 卡片改存内容异常（${htmlText.length} 字符）`);
+    await sleep(260);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-save-fallback.png')); screenshots.push('docs/screenshots/desktop-exe-save-fallback.png');
+    await page.evaluate(`(() => { document.querySelector('.modal-save-fallback [data-save-action="copy-path"]')?.click(); return true; })()`);
+    await page.waitForExpression(`[...document.querySelectorAll('#toastRoot .toast')].some((t) => (t.innerText || '').includes('复制'))`, { timeoutMs: 4000, label: '复制路径提示' }).catch(() => {});
+    await page.evaluate(`(() => { document.querySelector('.modal-save-fallback .modal-foot [data-modal-close]')?.click(); return true; })()`);
+    await page.waitForExpression(`!document.querySelector('.modal-save-fallback')`, { timeoutMs: 4000, label: '改存提示关闭' });
+    await fsp.chmod(htmlTarget, 0o666).catch(() => {});
+    assert(page.jsErrors.length === 0 && page.cspViolations.length === 0, `原生保存步骤 JS/CSP 报错：${page.jsErrors.concat(page.cspViolations).join(' | ')}`);
+    return { summary: `Markdown 落盘 ${mdPath}（${Buffer.byteLength(mdText)} 字节，开头「# 我的口味卡片」），toast「已保存：我的口味卡片.md」；只读目标 EPERM → 自动改存 ${fb.path}（HTML ${htmlText.length} 字符），弹窗展示完整路径 + 复制路径/知道了（路径字体 ${fb.pathFont}px）；JS/CSP 错误 0` };
+  });
+
+  await step('关闭提示框（v0.4.2）：标题栏 × → 应用内弹窗 → 取消留下 → 最小化到任务栏（进程/后端仍在）→ 再关闭选「关闭应用」→ 退出码 0、端口释放', async () => {
+    const healthOk = async () => (await httpStatus(`http://127.0.0.1:${backendPort}/api/v1/health`)) === 200;
+    const openCloseDialog = async () => {
+      await page.evaluate(`(() => { document.querySelector('#titlebar [data-win="close"]')?.click(); return true; })()`);
+      await page.waitForExpression(`document.querySelector('#closeDialogRoot .cd-box') && document.querySelectorAll('#closeDialogRoot [data-close-choice]').length >= 3`, { timeoutMs: 5000, label: '关闭提示框' });
+      await sleep(180);
+    };
+    const dialogGone = async () => page.waitForExpression(`!document.querySelector('#closeDialogRoot .cd-box')`, { timeoutMs: 5000, label: '关闭提示框消失' });
+    // 1) 第一次：取消 → 留在应用
+    await openCloseDialog();
+    const dlg = await page.evaluate(`(() => { const box = document.querySelector('#closeDialogRoot .cd-box'); return { text: box?.innerText || '', buttons: [...document.querySelectorAll('#closeDialogRoot [data-close-choice]')].map((b) => ({ id: b.dataset.closeChoice, label: (b.innerText || '').trim(), disabled: b.disabled, focused: b === document.activeElement })), modal: box?.getAttribute('role'), ariaModal: box?.getAttribute('aria-modal') }; })()`);
+    for (const s of ['关闭知鱼 DeepFin？', '最小化到任务栏', '关闭应用', '取消', '当前没有正在进行的后台任务']) assert(dlg.text.includes(s), `关闭提示框缺少「${s}」：${dlg.text.slice(0, 200)}`);
+    assert(dlg.buttons.length === 3 && dlg.buttons.map((b) => b.id).join(',') === 'minimize,close,cancel', `关闭提示框按钮异常：${JSON.stringify(dlg.buttons)}`);
+    assert(dlg.buttons.find((b) => b.id === 'minimize')?.focused === true, '关闭提示框默认应聚焦「最小化到任务栏」');
+    assert(dlg.modal === 'alertdialog' && dlg.ariaModal === 'true', '关闭提示框应带 alertdialog/aria-modal');
+    await sleep(150);
+    await page.screenshot(path.join(SHOT_DIR, 'desktop-exe-close-dialog.png')); screenshots.push('docs/screenshots/desktop-exe-close-dialog.png');
+    await page.evaluate(`(() => { document.querySelector('#closeDialogRoot [data-close-choice="cancel"]')?.click(); return true; })()`);
+    await dialogGone();
+    await sleep(350);
+    assert(await page.evaluate('2 + 2') === 4 && !exitInfo && await healthOk(), '点「取消」后应用应留在运行中且后端可访问');
+    // 2) 第二次：最小化到任务栏 → 弹窗消失，进程/后端继续运行
+    await openCloseDialog();
+    await page.evaluate(`(() => { document.querySelector('#closeDialogRoot [data-close-choice="minimize"]')?.click(); return true; })()`);
+    await dialogGone();
+    await sleep(700);
+    assert(!exitInfo && await healthOk(), '选择「最小化到任务栏」后应用/后端应继续运行');
+    let minBounds = null;
+    try {
+      const w = await page.send('Browser.getWindowForTarget');
+      if (w?.windowId) { const b = await page.send('Browser.getWindowBounds', { windowId: w.windowId }); minBounds = b?.bounds || null; }
+    } catch { /* 不支持时以下面的进程/后端存活为证据 */ }
+    const stillAlive = await page.evaluate('document.readyState');
+    assert(Boolean(stillAlive), '最小化后页面应仍可访问');
+    // 3) 第三次：关闭应用（当前无进行中任务，主进程直接放行）→ 正常退出、端口释放
+    await openCloseDialog();
+    await page.evaluate(`(() => { document.querySelector('#closeDialogRoot [data-close-choice="close"]')?.click(); return true; })()`);
     await waitFor(() => Boolean(exitInfo), { timeoutMs: 12000, label: '桌面进程退出' }).catch(async () => {
-      // 结束前最后确认一次；若仍未退出则强制结束（记录说明）
+      // 仅在测试自己启动的子进程仍未退出时兜底结束（不触碰任何用户进程）
       if (page) { try { await page.send('Browser.close'); } catch { /* ignore */ } }
       await sleep(1500);
       if (!exitInfo) killTree(child.pid);
+      await sleep(500);
     });
-    assert(exitInfo || true, '');
-    const released = await waitFor(async () => (await httpStatus(`http://127.0.0.1:${backendPort}/api/v1/health`)) === 0, { timeoutMs: 8000, label: '端口释放' }).then(() => true).catch(() => false);
+    assert(exitInfo, '选择「关闭应用」后进程应退出');
+    assert(exitInfo.code === 0, `退出码应为 0（实际 ${JSON.stringify(exitInfo)}）`);
+    const released = await waitFor(async () => !(await healthOk()), { timeoutMs: 8000, label: '端口释放' }).then(() => true).catch(() => false);
     assert(released, `后端端口 ${backendPort} 在退出后仍可访问`);
-    return { summary: `window.close=${windowClosed}；进程 exit=${JSON.stringify(exitInfo)}；端口 ${backendPort} 已释放（连接失败）` };
+    return { summary: `关闭提示框文案/3 按钮/默认聚焦最小化；取消后仍运行；最小化后后端仍健康（windowState=${minBounds?.windowState || '未知'}）；选「关闭应用」→ exit=${JSON.stringify(exitInfo)}；端口 ${backendPort} 已释放` };
   });
 } catch (err) {
   fatal = err;
@@ -324,7 +410,7 @@ try {
       if (!fs.existsSync(target)) continue;
       const abs = path.resolve(target);
       const base = path.basename(abs);
-      const allowed = ((base === 'data' || base === '.deepfin-runtime') && exeDir && path.dirname(abs) === path.resolve(exeDir))
+      const allowed = ((base === 'data' || base === '.deepfin-runtime' || base === 'save-out') && exeDir && path.dirname(abs) === path.resolve(exeDir))
         || (base === 'DeepFin' && /[\\/]AppData[\\/]Roaming[\\/]DeepFin$/i.test(abs));
       if (allowed) await fsp.rm(abs, { recursive: true, force: true }).catch(() => {});
     }

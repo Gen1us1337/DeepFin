@@ -110,7 +110,7 @@ function normalizeRole(role) {
  * @param {{chapterLength?: number}} [opts]
  * @returns {{outline: object, warnings: string[]}}
  */
-export function sanitizeOutline(raw, { chapterLength = 2500 } = {}) {
+export function sanitizeOutline(raw, { chapterLength = 2500, maxVolumes = Infinity, maxChapters = Infinity } = {}) {
   if (!isObj(raw)) throw badResponse('04 大纲结果不是 JSON 对象');
   const warnings = [];
   const coreRaw = isObj(raw.story_core) ? raw.story_core : (isObj(raw.storyCore) ? raw.storyCore : {});
@@ -181,14 +181,15 @@ export function sanitizeOutline(raw, { chapterLength = 2500 } = {}) {
   const volumes = [];
   let total = 0;
   const rawVolumes = Array.isArray(raw.outline) ? raw.outline : (Array.isArray(raw.volumes) ? raw.volumes : []);
-  for (let vi = 0; vi < rawVolumes.length && volumes.length < 20; vi++) {
+  // v0.4.2：不再写死 20 卷 / 100 章截断；由调用方按计划章数传入上限（默认 Infinity）
+  for (let vi = 0; vi < rawVolumes.length && volumes.length < maxVolumes; vi++) {
     const v = rawVolumes[vi];
     if (!isObj(v)) continue;
     const title = toText(v.volume ?? v.title, 80) || `第 ${vi + 1} 卷`;
     const chs = [];
     for (const c of Array.isArray(v.chapters) ? v.chapters : []) {
       if (!isObj(c)) continue;
-      if (total >= 100) break;
+      if (total >= maxChapters) break;
       const rawTitle = toText(c.title ?? c.name, 100);
       const chTitle = stripChapterPrefix(rawTitle) || `未命名章节`;
       chs.push({

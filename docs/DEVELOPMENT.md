@@ -584,3 +584,50 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 - 问卷区加载失败只显示错误+重试，不阻塞导入；此时保存只写评分/说明。
 - 问卷 POST 同步（服务端最长约 180s，按钮显示「正在生成临时口味画像…」）；部分失败保留弹窗并只重试失败侧；「跳过」不写任何内容；仅当全部清空原已保存答案并保存时 DELETE 问卷。
 - 不支持「其他」自由文本；三个 exe 未签名；NSIS 未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测；本轮真实模型调用 0。
+
+
+---
+
+## 26. v0.4.2：关闭提示框 / 默认窗口 1100×720 / 1100×720 自适应修复（2027-01-01）
+
+### 26.1 需求与边界
+- 三件事：① Electron 关闭拦截 + 应用内提示框（最小化到任务栏 / 关闭应用 / 取消；有进行中任务时列任务名并二次确认「仍要关闭」）；② 默认窗口 1100×720（原 1440×900），小屏按工作区夹取居中，无 bounds 持久化；③ 1100×720 下全局比例/自适应修复（禁止 zoom/transform:scale/字号缩小；单书页头部改用容器查询在内容不足时把操作区移到信息下方全宽）。
+- 安全边界：用户正在使用知鱼分析书——测试/E2E/桌面自测一律用隔离数据副本与独立端口（startTestApp 随机端口；exe 副本 tests/.tmp/desktop-exe-v042），绝不用 8787 跑测试、不 taskkill/Stop-Process 任何用户 electron/node/知鱼 DeepFin.exe、不动 dist/data 与 dist/.deepfin-runtime；构建输出先到 tests/.tmp/build-v042/dist，桌面自测通过后再复制三个最终 exe 到 dist 目录（若被占用保留原文件并如实报告）。
+- 未联网查资料（未调用 web_search / web_fetch）；容器查询等按标准 CSS 实现，并在真实 Edge（无头）+ 最终 Electron 33 中实测。
+
+### 26.2 实现摘要
+- 新增 `electron/closeFlow.cjs`（纯逻辑，可在 node:test 直接 require）：`collectActiveTasks`（queued/running；全任务类型）、`buildClosePrompt`（prompt 无任务/有任务、confirm 二次确认；列前 6 个任务 + hiddenCount；默认聚焦/默认按钮 minimize，取消 cancel）、`nextCloseAction`（close 且首次提示且有活跃任务 → confirm；confirm close → close；其余 cancel）、`fitWindowBounds`（1100×720 在工作区夹取居中；小屏收敛 min）。
+- `electron/main.cjs`：默认窗口 `DEFAULT_WINDOW=1100×720`，`screen.getPrimaryDisplay().workArea` → `fitWindowBounds` → BrowserWindow x/y/width/height/min*；`mainWindow.on('close')` 拦截 + `allowClose` 防递归；`requestClose` 汇总 `backend.services.tasks.list({limit:200})` 活跃任务 → `close:request`；`close:respond` 分支 minimize/cancel/confirm/close；`approveAndClose` 后走现有 window-all-closed → app.quit → before-quit 优雅关闭后端与端口；1.5s 未应答/渲染层不可用回退 `dialog.showMessageBox`（原生两段确认）；原生完成后 `close:dismiss` 收起渲染层弹窗；`before-quit` 首次进入设 `allowClose=true`。
+- `electron/preload.cjs`：新增受控 `onCloseRequest(cb)`、`respondClose({choice})`（白名单 minimize|close|cancel）、`onCloseDismiss(cb)`；保持 contextIsolation+sandbox。
+- `public/js/closeDialog.js`（新）+ `app.js initDesktopShell()` 调用：独立 `#closeDialogRoot`（不占用 ui.js 单模态栈，不打断用户当前打开的导入/编辑弹窗）；`.cd-overlay/.cd-box[role=alertdialog][aria-modal=true]`；任务列表、二次确认、Esc/遮罩取消、默认聚焦最小化、Tab 焦点圈定、防连点。
+- `public/styles.app.css` v0.4.2 段：`.report-page` 容器（`container-type:inline-size; container-name:bookpage`）；`.report-page .book-head` 宽屏 3 列 grid、封面 72×96 + `aspect-ratio:3/4` + `flex:none`、`.bh-actions` 最大 360px；`@container bookpage (max-width:900px)` 头部两列 + 操作区跨整行横排左对齐 + 报告单列；`@container (max-width:560px)` 进一步单列；`.bh-note` 允许换行；页面通用 flex-wrap；`.about-row .v` 允许换行；`.cd-*` 关闭弹窗样式（主题变量、无内联样式）。未引入 zoom/scale/字号缩小。
+- 版本/文档/测试：package.json/lock、启动器程序集 0.4.2.0、settings 兜底 0.4.2；新增 `tests/close-flow.test.mjs`（5 用例）；`tests/api.test.mjs`、`tests/projects-api.test.mjs`（含 UA 正则）更新；`tests/ui/real-ui.mjs` 新增 v0.4.2 步骤（46 步）；`tests/ui/desktop-smoke.mjs` 不再覆盖 1440×900 视口，第 2 步断言 1100×720 + 书库无溢出，末步改为关闭提示框全流程（9 步）；文档新增 `docs/RELEASE_NOTES_v0.4.2.md`，增补 `docs/FRONTEND.md §20`、`docs/DESKTOP.md §19`、`docs/DEVELOPMENT.md §26`、README、CHANGELOG；structure 新增 3 份（`electron/closeFlow.cjs.md`、`public/js/closeDialog.js.md`、`tests/close-flow.test.mjs.md`）+ 增补既有 11 份，`structures.md` 共 165 份。
+
+### 26.3 统一验证（阶段最后一步；隔离环境）
+- `npm test`：**153/153 通过**（101.7s；148 旧用例 + 5 个 v0.4.2 用例）。首次全量 151/153：① `tests/projects-api.test.mjs` 更新检查 UA 正则仍写死 `DeepFin/0.4.1`（已改 0.4.2）；② 既有 272 章百万字关键词性能用例在全量并发负载下耗时 5354ms 超过 4000ms 预算（单独复跑 850.8ms 通过），第二次全量 153/153 通过。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**46/46 步通过**（336.1s；84 次截图 = 74 旧 + 10 新，唯一浏览器 PNG 82 张；`docs/screenshots/` 共 **94 张** = 82 浏览器 + 6 最终 exe（含新 `desktop-exe-close-dialog.png`）+ 6 开发 Electron；JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条预期内 401/409））。
+  - 首轮失败：追加 v0.4.2 CSS 时经 shell 追加导致换行被写成字面量（反斜杠 n），容器查询整体失效（单书页 1100 下仍双栏、main 溢出 6px）→ 还原为真实换行并清除该段（已修复）。
+  - 二次检查又发现设置页「关于」`.about-row .v` 继承 `white-space:nowrap` 导致长数据目录文本超出容器（被 overflow:hidden 截断但子 span 越界）→ v0.4.2 段允许换行后无溢出。
+  - 新步骤 v0.4.2 结果：1100×720 全程无横向溢出（documentElement/#main/#view scrollWidth-clientWidth ≤1 且无元素越出视口；覆盖书库、导入问卷折叠/展开、单书页报告/章节/关键词、编辑档案弹窗、我的口味、设置、创作台、画图工坊、我的作品）；单书页标题宽 672px/1 行、封面 72×96、操作区下移（top 219 ≥ main bottom 209）宽 758px、主要按钮全部可见且高 ≥28px；字号 1440→1100 无缩小（body 14→14、标题 23→23、主按钮 13.5→13.5、tab 14→14、导航 14→14、meta 12.5→12.5、问卷选项 13）；1440 回归三栏（标题宽 622px，差异 ≤8px）。
+  - 新截图 10 张：`{light,dark}-1100-{library,book-head,taste,settings,import-questionnaire}.png`。
+- 构建（`tests/.tmp/build-v042/dist`）：清 `ELECTRON_RUN_AS_NODE`/代理，`CSC_IDENTITY_AUTO_DISCOVERY=false`、镜像 npmmirror，`node scripts/make-icon.mjs` + `electron-builder --win nsis portable --x64 --config.electronDist=node_modules/electron/dist --config.directories.output=tests/.tmp/build-v042/dist`（exit 0，约 10 分钟）；启动器用系统 csc 编译到临时目录（0.4.2.0）。旧 dist 文件未清理（用户可能在用）。
+- 最终 exe `desktop-smoke`（副本 `tests/.tmp/desktop-exe-v042`，启动器/portable 均来自临时构建目录；未写用户 `dist/data`）：**9/9 步通过，62.0s**（启动 36.8s）；默认窗口 1100×720（CDP/outer 双读一致）、书库无溢出；关闭弹窗步骤：标题栏 × → `.cd-box`（3 按钮、默认聚焦最小化、含无任务文案）→ 取消后进程/后端仍在 → 最小化到任务栏（弹窗消失、进程未退出、/health 200、页面可访问；CDP `Browser.getWindowBounds` 在 Electron 不可用故 windowState=未知，以进程+后端+页面存活为证）→ 再关闭选「关闭应用」→ exit code 0、端口 54592 释放；新增截图 `desktop-exe-close-dialog.png`，其余 5 张 desktop-exe 截图更新为 1100×720；原 `dist/data` mtime 17:00:21 前后未变。
+- 最终 exe 复制到 `dist` 目录：`DeepFin-0.4.2-portable.exe`、`DeepFin-Setup-0.4.2.exe` 复制成功；`知鱼 DeepFin.exe` 因用户正在运行该启动器被占用（文件锁）复制失败 → 按边界未杀进程、保留 `dist/知鱼 DeepFin.exe`（0.4.1.0），新版 0.4.2.0 启动器保留在 `tests/.tmp/build-v042/dist/知鱼 DeepFin.exe`（可在关闭应用后手动复制替换）。旧 0.4.1 portable/setup 未清理（保留，用户可能在用）；旧 0.4.1 启动器启动时仍会按名称排序选最新的 `DeepFin-0.4.2-portable.exe`。
+- 真实模型调用 0；未打印密钥；未提交 dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*。
+
+### 26.4 未做 / 已知限制
+- 有活跃任务时的「关闭应用 → 二次确认」只在 `tests/close-flow.test.mjs` 单测覆盖核心逻辑（任务收集、文案、按钮、confirm 分支）；桌面冒烟因无模型 Key 未安全造长任务，未做真实二次确认弹窗截图。
+- 原生 `dialog.showMessageBox` 回退（1.5s 无人应答）未做自动化触发验证（代码路径 + 单测静态接线断言覆盖）。
+- CDP 在 Electron 33 中不支持 `Browser.getWindowBounds`，最小化状态只能以「弹窗关闭、进程未退出、后端 /health 200、页面可访问」为证。
+- `dist/知鱼 DeepFin.exe` 仍为 0.4.1.0（文件被用户运行中的进程锁定，未强杀）；功能与 0.4.2 启动器相同（仅程序集版本不同），且会启动最新 portable。新版启动器位于 `tests/.tmp/build-v042/dist/知鱼 DeepFin.exe`。
+- 三个 exe 未签名；NSIS 未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测；未重跑历史真实模型 smoke；未推送 GitHub、未建 Release。
+
+
+### 26.5 合并收尾（W33，版本保持 0.4.2）：原生保存管線 + 计划章数无上限——最终验证补充
+- 实现：新增 `electron/saveFlow.cjs`（文件名/filters/200MB 校验、真实可写探针、重名编号、EACCES/EPERM/EROFS/EBUSY/EISDIR 回退 exports、中文错误）；`main.cjs` `ipcMain.handle('file:save')`（主窗口限定、原生保存对话框、`DEEPFIN_SAVE_DIR` 仅测试钩子）；`preload.cjs` 受控 `saveFile`；`download.js` `saveBlob` + `.modal-save-fallback` 改存提示（完整路径/复制路径/知道了，`copyText`）；`taste/work/art` 导出统一并去掉桌面重复 toast；`workModal/projectService/validate/outlineService/work.js` 放开计划章数（≥2 整数无上限、默认 12、旧数据 1/>100 更新其它字段兼容）与大纲卷/章上限（动态 `Math.max(100, plannedChapters, 既有)`）；`docs/API.md`、README-user.md、README 同步。
+- 测试：`npm test` **163/163 通过**（100.3s；148 旧 + 5 close-flow + 6 save-flow + 4 planned-chapters）；新增 `tests/save-flow.test.mjs`（真实只读文件 EPERM → exports 回退与重名 (2)、ENOSPC 中文错误、探针顺序、接线断言）与 `tests/planned-chapters.test.mjs`（非法值 400、2/12/250/100000、PATCH 1→400 / 300→成功、旧数据 1 兼容、sanitizeOutline 与 PUT outline 25 卷/120 章回读、超动态上限 400）；E2E 新建作品步骤新增 min=2/无 max/默认 12/标签文案/填 1 报错断言，我的口味卡片浏览器导出步骤继续通过。
+- 浏览器 E2E：**46/46 步通过**（305.6s；84 次截图/82 个浏览器 PNG；JS/CSP/非预期 console.error 0（2 条预期内 401/409））。
+- 桌面 exe：重新打包三次到 `tests/.tmp/build-v042/dist`（首版 → 合并收尾首轮 → 修复改存弹窗「知道了」未绑定 closeModal 后的终版）；终版副本 `tests/.tmp/desktop-exe-v042` 运行 `desktop-smoke` **10/10 步通过，65.2s**（启动 35.2s；首次自测 8/9 失败于改存弹窗关闭，修 `download.js` 后通过）：新增原生保存步骤——`DEEPFIN_SAVE_DIR=<副本>/save-out`，导出我的口味卡片 Markdown → toast「已保存：我的口味卡片.md」+ 文件 565 字节开头「# 我的口味卡片」；将 `我的口味卡片.html` 设为只读（chmod 0444）→ 写入 EPERM → 自动改存 `<dataDir>/exports/我的口味卡片.html`（2306 字符）→ 弹窗显示完整路径/复制路径/知道了（路径 13px）→ 复制并关闭；新增截图 `desktop-exe-save-fallback.png`（exe 截图共 7 张，均为 1100×720）；关闭弹窗/最小化/关闭应用 → exit 0、端口释放；用户 `dist/data` mtime 17:00:21 前后未变。
+- 终版产物（三个 exe 均已复制到 `dist/`；本次用户旧启动器文件锁已释放，覆盖成功）：portable 80,579,592 B / `d16f9273d924612b150a3c86af7b06e500a2cb25d8514a1b1ef9d40df5c9ce04`；Setup 87,955,741 B / `9886839e7121e1bb1090948f80e1240716e0e8924162dd244991ba5b2c098488`；启动器 0.4.2.0 14,336 B / `67f3ca03f9c528340d4dc25c505f5787f4d993b08cb42eb5e52b32f2d796e55d`；旧 0.4.1 portable/setup 保留未清理；`dist/win-unpacked` 为旧内容。
+- 截图：`docs/screenshots/` 共 **95 张** = 82 浏览器 + 7 最终 exe + 6 开发 Electron；失败截图已清理。
+- 已知限制：原生 `dialog.showSaveDialog` 本身未在无人值守测试中点击（通过 `DEEPFIN_SAVE_DIR` 测试钩子与 `saveFlow` 单测覆盖目录选择/探针/只读回退）；>100 章大纲编辑弹窗一次渲染全部章节行，未做超大编辑器性能优化；有活跃任务的二次确认/原生 1.5s 对话框回退仅单测；exe 未签名、NSIS 未自动化安装/卸载、真实模型调用 0；未推送 GitHub、未建 Release。

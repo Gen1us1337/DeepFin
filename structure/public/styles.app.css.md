@@ -94,3 +94,16 @@
 - 将问卷条目样式选择器扩展为 `.modal-questionnaire .q-item, .import-q-body .q-item`（复用既有题目/选项/滑块/计数样式）。
 - 追加：`.import-q`（边框卡片，左对齐）、`.import-q-head/.import-q-title`、`.import-q-panel`（虚线上分隔）、`.import-q-msg/.import-q-status`、`.import-q-body .q-item` 间距；≤640px 折叠头纵排。使用 E/F 主题变量、无内联样式（CSP 合规）；弹窗内不嵌套独立滚动容器。
 
+
+
+---
+
+## v0.4.2 增补（关闭提示框样式 + 1100×720 自适应）
+- 单书页容器查询：`.report-page{container-type:inline-size;container-name:bookpage}`；`.report-page .book-head` 改 3 列 grid（封面 72×96 + `aspect-ratio:3/4` + 信息 `minmax(0,1fr)` + 操作区 `max-width:360px` 右对齐）；`@container bookpage (max-width:900px)` 时头部 2 列、`.bh-actions` 跨整行（`grid-column:1/-1`）转横向 wrap 左对齐、顶部虚线分隔；`.report-grid` 单列；`.bh-note` 允许换行；`@container (max-width:560px)` 进一步单列。
+- 全局换行补充：`.page-head/.page-actions/.book-foot/.book-card .book-top/.studio-tabs` flex-wrap、长标题 `overflow-wrap:anywhere`、对比书卡 auto-fit minmax(200px,1fr)。
+- 关闭提示框（`.cd-*`，独立根 `#closeDialogRoot`）：`.cd-overlay`（fixed、z-index 400、overlay 背景+blur）内含 `.cd-box`（min(540px,100%)、max-height 滚动、surface/line/shadow-lg、20px 圆角）；`.cd-head/.cd-ic(.is-confirm 用 warn)/.cd-title/.cd-message`、`.cd-tasks/.cd-task*/.cd-task-state`、`.cd-desc/.cd-actions/.cd-note`；≤520px 按钮等宽换行。全部主题变量，无内联样式。
+- 不引入 `zoom` / `transform:scale` / 字号缩小；仅调列宽/换行/间距。
+
+
+### v0.4.2 合并收尾增补（改存提示弹窗样式）
+- 追加 .modal-save-fallback：.save-fallback-note（13.5px 说明）、.save-fallback-path（完整路径块：等宽 13px、user-select:all、自动换行、最大高 160px 内滚）、.save-fallback-filename（12px 辅助说明）。主题变量、无内联样式。

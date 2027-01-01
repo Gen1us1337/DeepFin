@@ -30,3 +30,8 @@ const c = sanitizeConsistency(res.data, { chapterText: chapter.content });
 if (!c.ok) warnings.push(c.summary);
 ```
 测试：`tests/creation.test.mjs`。
+
+
+## v0.4.2 合并收尾增补（sanitizeOutline 不再写死 20 卷/100 章）
+- 签名扩展为 sanitizeOutline(raw, { chapterLength = 2500, maxVolumes = Infinity, maxChapters = Infinity } = {})；循环条件 volumes.length < maxVolumes、章节 total >= maxChapters 截断（默认 Infinity 不截断）。
+- outlineService.generate 调用时传入 maxChapters = Math.max(100, plannedChapters) 与 maxVolumes = Math.max(20, maxChapters)；其他调用方（测试）默认无上限。

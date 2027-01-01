@@ -13,6 +13,7 @@ import { icon, esc, openModal, closeModal, toast, errorText, emit, fmtNum } from
 import { openImportModal } from './importModal.js';
 import { openWorkModal } from './workModal.js';
 import { deleteBookFlow, deleteProjectFlow } from './deleteFlow.js';
+import { initCloseDialog } from './closeDialog.js';
 import { renderLibrary } from './pages/library.js';
 import { renderBook } from './pages/book.js';
 import { renderTaste } from './pages/taste.js';
@@ -49,6 +50,7 @@ function initDesktopShell() {
   const desk = window.deepfinDesktop;
   if (!desk || !desk.isDesktop) return;
   document.body.classList.add('desktop-shell');
+  try { initCloseDialog(); } catch { /* ignore */ }
   const bar = document.getElementById('titlebar');
   if (!bar) return;
   const icMin = '<svg class="tb-ic" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" fill="none"/></svg>';

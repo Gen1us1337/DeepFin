@@ -2,7 +2,7 @@
  * 知鱼 DeepFin · 新建作品弹窗（真实 POST /api/v1/projects）
  * - 口味档案多选：我的口味（全局画像）+ 已分析单书档案，可逐项设权重（0.1~5）；
  * - 写作模式：原创参照 / 同人续写·改写（同人必须选来源原书）；创作节奏：人机协作 / 全自动连写；
- * - 每章字数默认 2500 可调（300~8000）；计划章数 / 视角 / 尺度放在「更多设置」；
+ * - 每章字数默认 2500 可调（300~8000）；计划章数（默认 12，必须是大于 1 的整数，不设上限）/ 视角 / 尺度放在「更多设置」；
  * - 校验与错误内联提示；创建成功后进入 #/work/<id>（带「作品已创建」标记）。
  */
 import * as api from './api.js';
@@ -147,7 +147,7 @@ export async function openWorkModal({ presetProfileIds = [] } = {}) {
         <details class="wm-adv">
           <summary>${icon('sliders')} 更多设置（计划章数 / 视角 / 尺度）</summary>
           <div class="form-row wm-adv-row">
-            <div class="field"><label class="f-label" for="wmPlanned">计划章数 <span class="opt">1~100</span></label><input id="wmPlanned" class="input" type="number" min="1" max="100" step="1" value="${esc(draft.plannedChapters)}" data-wm-field="plannedChapters"></div>
+            <div class="field"><label class="f-label" for="wmPlanned">计划章数 <span class="opt">大于 1 的整数，不设上限</span></label><input id="wmPlanned" class="input" type="number" min="2" step="1" value="${esc(draft.plannedChapters)}" data-wm-field="plannedChapters"></div>
             <div class="field"><label class="f-label" for="wmPerspective">叙事视角 <span class="opt">最多 60 字</span></label><input id="wmPerspective" class="input" value="${esc(draft.perspective)}" data-wm-field="perspective" maxlength="60" placeholder="第三人称限知" autocomplete="off"></div>
             <div class="field"><label class="f-label" for="wmRating">尺度 <span class="opt">最多 30 字</span></label><input id="wmRating" class="input" value="${esc(draft.rating)}" data-wm-field="rating" maxlength="30" placeholder="全年龄" autocomplete="off"></div>
           </div>
@@ -192,7 +192,7 @@ export async function openWorkModal({ presetProfileIds = [] } = {}) {
     const chapterLength = Number(draft.chapterLength);
     if (!Number.isInteger(chapterLength) || chapterLength < 300 || chapterLength > 8000) return { field: '#wmLen', msg: '每章字数必须是 300~8000 的整数。' };
     const plannedChapters = Number(draft.plannedChapters);
-    if (!Number.isInteger(plannedChapters) || plannedChapters < 1 || plannedChapters > 100) return { field: '#wmPlanned', msg: '计划章数必须是 1~100 的整数。' };
+    if (!Number.isInteger(plannedChapters) || plannedChapters < 2) return { field: '#wmPlanned', msg: '计划章数必须是大于 1 的整数。' };
     const perspective = draft.perspective.trim() || '第三人称限知';
     if (perspective.length > 60) return { field: '#wmPerspective', msg: '叙事视角不能超过 60 字。' };
     const rating = draft.rating.trim() || '全年龄';

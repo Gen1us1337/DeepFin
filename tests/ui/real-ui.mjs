@@ -588,6 +588,9 @@ try {
     await click('.works-page .page-head [data-works-action="new"]');
     await waitModalReady();
     await page.waitForExpression(`document.querySelector('.modal-work .pick-chip')`, { timeoutMs: 8000, label: '新建作品弹窗选项' });
+    // v0.4.2：计划章数大于 1 的整数、不设上限（默认 12；min=2、无 max；标签文案同步）
+    const plannedAttrs = await ev(`(() => { const el = document.querySelector('#wmPlanned'); const lab = el?.closest('.field')?.querySelector('.f-label')?.textContent || ''; return { min: el?.getAttribute('min'), max: el?.getAttribute('max'), value: el?.value, label: lab }; })()`);
+    assert(plannedAttrs.min === '2' && plannedAttrs.max === null && plannedAttrs.value === '12' && plannedAttrs.label.includes('大于 1 的整数，不设上限'), `计划章数输入框属性/文案异常：${JSON.stringify(plannedAttrs)}`);
     // 校验：空标题
     await click('[data-wm-action="submit"]');
     await page.waitForExpression(`document.querySelector('#wmError')?.innerText.includes('请填写作品名')`, { timeoutMs: 3000, label: '标题必填校验' });
@@ -607,6 +610,10 @@ try {
     await fill('#wmSource', bookId);
     await click('.modal-work [data-wm-action="rhythm"][data-value="auto"]');
     await click('.modal-work [data-wm-action="length"][data-value="2000"]');
+    // 校验：计划章数 1 被拒绝（大于 1 的整数）
+    await fill('#wmPlanned', '1');
+    await click('[data-wm-action="submit"]');
+    await page.waitForExpression(`document.querySelector('#wmError')?.innerText.includes('计划章数必须是大于 1 的整数')`, { timeoutMs: 3000, label: '计划章数 ≥2 校验' });
     await fill('#wmPlanned', '5');
     await fill('#wmPerspective', '第三人称限知');
     await fill('#wmRating', '全年龄');
@@ -2224,6 +2231,126 @@ try {
     }
     await setTheme('light');
     return { summary: `已保存 ${screenshots.length} 张截图（${['light', 'dark'].map((t) => `${t}×6 页+新建弹窗+单书本次分析选项/关键词找情节+创作台 6 视角+画图工坊 4 视角`).join(' / ')}）` };
+  });
+
+  // ============================================================ v0.4.2：1100×720 比例/自适应（亮/暗关键页 + 1440 回归）
+  await step('v0.4.2 1100×720 自适应：单书页头部重排/封面 3:4/标题不竖排/操作区下移/按钮可见/字号不缩小；书库、我的口味、设置、导入问卷、创作台、画图工坊、作品页无横向溢出；1440 三栏回归', async () => {
+    await setTheme('light');
+    await page.setViewport(1440, 900);
+    await go(`/book/${bookId}`, '.book-head');
+    await sleep(200);
+    const fontSel = { body: 'body', bhTitle: '.bh-title', headBtn: '.bh-actions .btn.lg', bookTab: '.book-tab', navItem: '.nav-item', bhMeta: '.bh-meta' };
+    const readFonts = async () => ev(`(() => { const sel = ${js(fontSel)}; const out = {}; for (const k of Object.keys(sel)) { const el = document.querySelector(sel[k]); out[k] = el ? parseFloat(getComputedStyle(el).fontSize) : 0; } return out; })()`);
+    const baseline = await readFonts();
+    const wide = await ev(`(() => { const r = (s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; return { main: r('.bh-main'), actions: r('.bh-actions'), title: r('.bh-title'), vw: innerWidth }; })()`);
+    assert(wide && wide.main && wide.actions && wide.actions.left > wide.main.right - 4, `1440 宽屏单书页应保持三栏（操作区在信息右侧）：${JSON.stringify(wide)}`);
+    assert(wide.title.width > 300, `1440 标题宽度异常：${wide.title.width}`);
+    const probe = async (label) => {
+      const o = await ev(`(() => { const de = document.documentElement; const main = document.getElementById('main'); const view = document.getElementById('view'); const vw = window.innerWidth; const over = []; for (const el of document.querySelectorAll('body *')) { const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.position === 'fixed') continue; const r = el.getBoundingClientRect(); if (r.width < 2) continue; if (r.right > vw + 1.5 || r.left < -1.5) { const cls = typeof el.className === 'string' ? el.className.slice(0, 40) : el.tagName; over.push(cls + '[' + Math.round(r.left) + ',' + Math.round(r.right) + ']'); if (over.length >= 6) break; } } return { doc: de.scrollWidth - de.clientWidth, main: main ? main.scrollWidth - main.clientWidth : 0, view: view ? view.scrollWidth - view.clientWidth : 0, over, vw }; })()`);
+      assert(o.doc <= 1, `${label}：文档出现横向溢出 ${o.doc}px`);
+      assert(o.main <= 1 && o.view <= 1, `${label}：主内容区出现横向溢出（main ${o.main} / view ${o.view}）`);
+      assert(o.over.length === 0, `${label}：以下元素超出视口：${o.over.join('；')}`);
+      return o;
+    };
+    await page.setViewport(1100, 720);
+    await sleep(220);
+    const floors = { body: 14, bhTitle: 23, headBtn: 13.5, bookTab: 14, navItem: 14, bhMeta: 12.5, qOption: 13 };
+    const metrics = { baseline, at1100: null, header: null, wide: { titleWidth: Math.round(wide.title.width), actionsLeft: Math.round(wide.actions.left), mainRight: Math.round(wide.main.right) } };
+    for (const theme of ['light', 'dark']) {
+      await setTheme(theme);
+      // 书库
+      await go('/library', '.book-card');
+      await page.waitForExpression(`document.querySelectorAll('.book-card').length >= 1`);
+      await probe(`${theme} 书库`);
+      await shot(`${theme}-1100-library.png`);
+      // 导入参考书弹窗 + 展开的口味问卷
+      await click('[data-side-action="open-import"]');
+      await waitModalReady();
+      await page.waitForExpression(`document.querySelector('.modal-import [data-import-q-slot]') && (document.querySelector('.modal-import [data-import-action="q-toggle"]') || document.querySelector('.modal-import .import-q-msg'))`, { timeoutMs: 8000, label: '导入弹窗问卷区' });
+      if (await exists('.modal-import [data-import-action="q-toggle"]') && !(await exists('.modal-import [data-import-q-body]'))) {
+        await click('.modal-import [data-import-action="q-toggle"]');
+      }
+      await page.waitForExpression(`document.querySelectorAll('.modal-import [data-import-q-body] .q-item').length === 10`, { timeoutMs: 6000, label: '导入弹窗问卷展开' });
+      await probe(`${theme} 导入问卷`);
+      const qFont = await ev(`parseFloat(getComputedStyle(document.querySelector('.modal-import .q-option')).fontSize)`);
+      const qModal = await ev(`(() => { const m = document.querySelector('.modal-import'); const b = m.getBoundingClientRect(); return { width: b.width, left: b.left, right: b.right, vw: innerWidth, bodyOverflow: document.body.scrollWidth - document.body.clientWidth }; })()`);
+      assert(qModal.left >= 0 && qModal.right <= qModal.vw + 0.5 && qModal.bodyOverflow <= 1, `${theme} 导入问卷弹窗超出视口：${JSON.stringify(qModal)}`);
+      assert(qFont >= floors.qOption, `${theme} 导入问卷选项字号 ${qFont} < ${floors.qOption}`);
+      if (theme === 'light') { metrics.qOptionFont = qFont; await shot('light-1100-import-questionnaire.png'); }
+      else await shot('dark-1100-import-questionnaire.png');
+      await click('.modal-import [data-import-action="cancel"]');
+      await waitModalGone();
+      // 单书页（口味报告）
+      await go(`/book/${bookId}`, '.book-head');
+      await page.waitForExpression(`document.querySelector('.portrait-card')`, { timeoutMs: 8000, label: '单书页报告就绪（1100）' });
+      await sleep(280);
+      await probe(`${theme} 单书页报告`);
+      const h = await ev(`(() => { const q = (s) => document.querySelector(s); const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; const title = q('.bh-title'); const cs = getComputedStyle(title); const cover = q('.book-head .cover'); const main = q('.bh-main'); const actions = q('.bh-actions'); const btns = [...document.querySelectorAll('.bh-actions .btn, .book-tabs .book-tab')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => ({ text: (b.innerText || '').trim().slice(0, 14), ...r(b) })); const cr = r(cover); return { vw: innerWidth, vh: innerHeight, title: r(title), titleLines: Math.round(title.getBoundingClientRect().height / parseFloat(cs.lineHeight || '28')), cover: cr, coverAspect: cr ? cr.width / cr.height : 0, main: r(main), actions: r(actions), head: r(q('.book-head')), btns, font: { body: parseFloat(getComputedStyle(document.body).fontSize), bhTitle: parseFloat(cs.fontSize), headBtn: parseFloat(getComputedStyle(q('.bh-actions .btn.lg')).fontSize), bookTab: parseFloat(getComputedStyle(q('.book-tab')).fontSize), navItem: parseFloat(getComputedStyle(q('.nav-item')).fontSize), bhMeta: parseFloat(getComputedStyle(q('.bh-meta')).fontSize) } }; })()`);
+      assert(h.title.width > 200, `${theme} 单书页标题宽度仅 ${h.title.width}px（疑似被挤压）`);
+      assert(h.titleLines <= 3, `${theme} 单书页标题折行 ${h.titleLines} 行（应 ≤3 行）`);
+      assert(h.cover && Math.abs(h.cover.width - 72) <= 2 && Math.abs(h.cover.height - 96) <= 2 && h.coverAspect >= 0.70 && h.coverAspect <= 0.79, `${theme} 封面尺寸/比例异常：${JSON.stringify(h.cover)} aspect=${h.coverAspect}`);
+      assert(h.actions.top >= h.main.bottom - 6, `${theme} 1100 宽下操作区应换到信息下方：main.bottom=${Math.round(h.main.bottom)} actions.top=${Math.round(h.actions.top)}`);
+      assert(h.actions.width >= 560, `${theme} 操作区未占满信息下方：${h.actions.width}`);
+      assert(h.btns.length >= 4 && h.btns.every((b) => b.left >= 0 && b.right <= h.vw + 0.5 && b.top >= 0 && b.height >= 28), `${theme} 主要按钮超出视口或过小：${JSON.stringify(h.btns)}`);
+      for (const [k, floor] of Object.entries(floors)) {
+        if (k === 'qOption') continue;
+        if (!(k in h.font)) continue;
+        assert(h.font[k] >= floor, `${theme} 字号缩小：${k}=${h.font[k]} < ${floor}`);
+        if (baseline[k]) assert(h.font[k] >= baseline[k] - 0.01, `${theme} 字号小于 1440 基线：${k} ${h.font[k]} < ${baseline[k]}`);
+      }
+      if (theme === 'light') { metrics.header = { titleWidth: Math.round(h.title.width), titleLines: h.titleLines, cover: `${Math.round(h.cover.width)}×${Math.round(h.cover.height)}`, actionsTop: Math.round(h.actions.top), mainBottom: Math.round(h.main.bottom), actionsWidth: Math.round(h.actions.width), fonts: h.font }; metrics.at1100 = h.font; }
+      await shot(`${theme}-1100-book-head.png`);
+      // 章节分析 / 关键词 tab 同页检查
+      await click('[data-book-tab="chapters"]');
+      await page.waitForExpression(`document.querySelectorAll('.ch-row').length >= 1`, { timeoutMs: 6000, label: '章节 tab（1100）' });
+      await probe(`${theme} 单书页章节 tab`);
+      await click('[data-book-tab="keywords"]');
+      await page.waitForExpression(`document.querySelector('.kw-query-card [data-kw-input]')`, { timeoutMs: 5000, label: '关键词 tab（1100）' });
+      await probe(`${theme} 单书页关键词 tab`);
+      await click('[data-book-tab="report"]');
+      // 我的口味
+      await go('/taste', '.taste-hero');
+      await page.waitForExpression(`document.querySelector('.taste-hero') && !document.querySelector('.pref-exs .spinner')`, { timeoutMs: 9000, label: '我的口味（1100）' });
+      await sleep(220);
+      await probe(`${theme} 我的口味`);
+      await shot(`${theme}-1100-taste.png`);
+      // 设置
+      await go('/settings', '#apiBox .api-card');
+      await page.waitForExpression(`document.querySelectorAll('#tasksCard .task-row').length === 16 && document.querySelector('#personasBox') && document.querySelector('#appearBox')`, { timeoutMs: 12000, label: '设置页（1100）' });
+      await sleep(200);
+      await probe(`${theme} 设置`);
+      await shot(`${theme}-1100-settings.png`);
+      // 创作台 / 画图工坊 / 我的作品
+      await go(`/work/${uiProjectId}`, '.studio-page #studioCenter .studio-center-inner');
+      await page.waitForExpression(`document.querySelector('.studio-page .chat-view, .studio-page .chapter-view')`, { timeoutMs: 10000, label: '创作台（1100）' });
+      await sleep(180);
+      await probe(`${theme} 创作台`);
+      await go('/art', '.art-page .art-setup');
+      await page.waitForExpression(`document.querySelectorAll('.style-chip').length === 15`, { timeoutMs: 9000, label: '画图工坊（1100）' });
+      await probe(`${theme} 画图工坊`);
+      await go('/works', '.work-card');
+      await probe(`${theme} 我的作品`);
+      // 编辑档案弹窗（半宽 820）在 1100 下也应可见
+      await go(`/book/${bookId}`, '.book-head');
+      await click('.book-head [data-book-action="edit-profile"]');
+      await waitModalReady();
+      await page.waitForExpression(`document.querySelector('.modal-profile-edit .pf-section') || document.querySelector('.modal-profile-edit .empty') || document.querySelector('.modal-profile-edit .modal-note')`, { timeoutMs: 6000, label: '编辑档案弹窗（1100）' }).catch(() => {});
+      await probe(`${theme} 编辑档案弹窗`);
+      await ev(`(() => { const b = document.querySelector('.modal-profile-edit [data-modal-close]') || document.querySelector('.modal-profile-edit [data-pf-action="cancel"]'); if (b) b.click(); return true; })()`);
+      await waitModalGone();
+    }
+    // 1440×900 回归：三栏布局不劣化
+    await page.setViewport(1440, 900);
+    await setTheme('light');
+    await sleep(200);
+    await go(`/book/${bookId}`, '.book-head');
+    await sleep(200);
+    await probe('1440 单书页回归');
+    const wide2 = await ev(`(() => { const r = (s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; return { main: r('.bh-main'), actions: r('.bh-actions'), title: r('.bh-title'), cover: r('.book-head .cover'), vw: innerWidth }; })()`);
+    assert(wide2.actions.left > wide2.main.right - 4, `1440 回归：操作区应回到信息右侧 ${JSON.stringify(wide2)}`);
+    assert(Math.abs(wide2.title.width - wide.title.width) <= 8, `1440 回归：标题宽度变化过大 ${wide.title.width} → ${wide2.title.width}`);
+    assert(Math.abs(wide2.cover.width - 72) <= 2 && Math.abs(wide2.cover.height - 96) <= 2, `1440 回归：封面尺寸异常 ${JSON.stringify(wide2.cover)}`);
+    return { summary: `1100×720：无横向溢出；单书页头部重排（标题宽 ${metrics.header.titleWidth}px / ${metrics.header.titleLines} 行，封面 ${metrics.header.cover}，操作区下移 ${metrics.header.actionsTop >= metrics.header.mainBottom - 6 ? '是' : '否'}、宽 ${metrics.header.actionsWidth}px）；字号 1440→1100 无缩小（body ${baseline.body}→${metrics.at1100.body}、标题 ${baseline.bhTitle}→${metrics.at1100.bhTitle}、主按钮 ${baseline.headBtn}→${metrics.at1100.headBtn}、tab ${baseline.bookTab}→${metrics.at1100.bookTab}、问卷选项 ${metrics.qOptionFont}）；1440 三栏回归（标题宽 ${Math.round(wide2.title.width)}px）` };
   });
 
   // ============================================================ 8. 路由直链 / 刷新 / ?theme= / 键盘 Esc / 无报错汇总

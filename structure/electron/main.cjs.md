@@ -64,3 +64,21 @@ node tests/ui/desktop-smoke.mjs
 ### 备注
 - 开发模式（Electron 33）在本机 Windows Server 2019 启动需 CLI `--no-sandbox --disable-gpu`（见 docs/DESKTOP.md §11）；透明窗口背景由渲染层 CSS 变量绘制，backgroundColor 保持透明以保留圆角。
 
+
+
+## v0.4.2 增补（默认窗口 1100×720 + 关闭提示框）
+- 依赖新增 `screen` 与 `./closeFlow.cjs`（`collectActiveTasks / buildClosePrompt / nextCloseAction / fitWindowBounds`）。
+- 默认窗口：`DEFAULT_WINDOW={width:1100,height:720,minWidth:1100,minHeight:720}`；`createWindow()` 读取 `screen.getPrimaryDisplay().workArea`（回退 workAreaSize），`fitWindowBounds` 夹取并居中后传入 `x/y/width/height/minWidth/minHeight`。**不读取、不持久化窗口 bounds**（`desktop-runtime.json` 仅记录 url/port/dataDir 等运行信息）。
+- 关闭拦截：`mainWindow.on('close', e => { if (allowClose) return; e.preventDefault(); requestClose(mainWindow); })`；标题栏 `window:close` 仍调用 `win.close()`，与 Alt+F4/系统关闭/渲染层 `window.close()` 走同一拦截路径。
+- 状态：`allowClose`、`closePending={win,stage:'prompt'|'confirm',tasks,mode:'renderer'|'native',timer}`、`CLOSE_RENDERER_TIMEOUT_MS=1500`。`requestClose` 防重复（弹窗打开期间再点 × 不叠加），恢复并聚焦窗口；`activeTasksSnapshot()` 调 `backend?.services?.tasks?.list?.({limit:200})` → `collectActiveTasks`（queued/running 全任务类型）。
+- 渲染层：`webContents.send('close:request', buildClosePrompt(...))`；`ipcMain.on('close:respond')` 校验来源窗口与 mode，`nextCloseAction` 分支：minimize → `win.minimize()`；cancel → 清除；confirm → 以 stage='confirm' 重发并重置 1.5s 定时器；close → `approveAndClose(win)`（`allowClose=true` 后 `win.close()`，经 window-all-closed → app.quit → before-quit 优雅关闭后端）。
+- 回退：渲染层 1.5s 未应答 / webContents 销毁或崩溃 → `runNativeCloseFlow` 用 `dialog.showMessageBox`（进程内循环 prompt → confirm），按钮/默认项/取消项由 `buildClosePrompt` 生成，文案列出任务名与状态；原生流程最小化/取消后调用 `dismissRendererCloseDialog` 发 `close:dismiss` 让渲染层收起残留弹窗（preload 另有 `onCloseDismiss`）。
+- `before-quit` 首次进入时设置 `allowClose=true` 并清除待处理提示，避免递归；启动失败路径的 `app.quit()` 无窗口、不受影响。`closed` 时清理 `closePending` 并置 `mainWindow=null`。
+- 单测：`tests/close-flow.test.mjs`（纯逻辑 + 接线静态断言）；桌面实测：`tests/ui/desktop-smoke.mjs`（默认 1100×720、× → 弹窗、取消留下、最小化到任务栏后进程/后端仍在、关闭应用退出码 0 与端口释放）。
+
+
+## v0.4.2 合并收尾增补（原生保存 IPC file:save）
+- 引入 ./saveFlow.cjs（sanitizeFileName / sanitizeFilters / toBuffer / pickDefaultDir / writeExportFile）；新增 ipcMain.handle('file:save', ...)：仅接受主窗口 webContents 的请求；payload 仅取 suggestedName/filters/data；toBuffer 校验 ArrayBuffer/TypedArray 与 200MB 上限。
+- 目标路径：若环境变量 DEEPFIN_SAVE_DIR 非空（仅自动化/自测钩子，跳过原生对话框）→ path.resolve(testDir)/suggestedName；否则 pickDefaultDir({candidates:[app.getPath('desktop'), downloads, documents], exportsDir: path.join(dataDir,'exports')}) 选真实可写默认目录 → dialog.showSaveDialog(win,{title:'保存文件',defaultPath,filters})；取消返回 {saved:false,canceled:true}。
+- 写入：writeExportFile(targetPath, buffer, {exportsDir})；权限/只读/同名文件夹错误自动回退 <dataDir>/exports（重名加 (2) 等），返回 {saved:true,path,fallback,originalPath}；其它 IO 错误/回退仍失败返回 {saved:false,error:中文}；异常不吞，logStartup 记录 [save] saved|fallback|error（仅路径/字节数，不含内容/密钥）。
+- 单测 tests/save-flow.test.mjs；桌面冒烟用 DEEPFIN_SAVE_DIR 验证正常落盘与只读目标回退。

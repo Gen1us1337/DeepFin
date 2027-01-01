@@ -2,6 +2,32 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.4.2] — 2027-01-01
+
+v0.4.2（含合并收尾）：Electron 关闭提示框（最小化到任务栏 / 关闭应用 / 取消；有进行中任务时列任务并二次确认「仍要关闭」；1.5s 未应答回退原生对话框）+ 默认窗口 1100×720（小屏按工作区夹取居中，无 bounds 持久化）+ 1100×720 比例/自适应修复（容器查询重排单书页头部、全局换行，不缩放、不降字号）+ 修复「保存没权限」（桌面端统一原生保存对话框；权限失败自动改存应用数据目录 exports 并弹窗提示完整路径/复制路径）+ 计划章数改为大于 1 的整数、无上限（大纲卷/章上限随计划章数放宽）。版本保持 0.4.2；**不推 GitHub、不建 Release**。发布说明/SHA256/限制见 [docs/RELEASE_NOTES_v0.4.2.md](docs/RELEASE_NOTES_v0.4.2.md)。
+
+### 改动
+- **关闭流程**：新增 `electron/closeFlow.cjs`（`collectActiveTasks / buildClosePrompt / nextCloseAction / fitWindowBounds`）；`electron/main.cjs` 拦截 `close`（`allowClose` 防递归），汇总 `backend.services.tasks.list` 的 queued/running 任务，IPC `close:request / close:respond / close:dismiss`；无渲染应答 1.5s 回退 `dialog.showMessageBox`；`electron/preload.cjs` 新增受控 `onCloseRequest / respondClose / onCloseDismiss`（choice 白名单）；新增 `public/js/closeDialog.js`（独立 `#closeDialogRoot`，不占用 ui.js 单模态栈；Esc/遮罩取消、默认聚焦最小化、Tab 圈定、防连点）；`public/js/app.js initDesktopShell()` 调用 `initCloseDialog()`。
+- **默认窗口**：`createWindow()` 1100×720（min 1100×720），`screen.getPrimaryDisplay().workArea` + `fitWindowBounds` 夹取居中；不读取/保存窗口 bounds。
+- **1100×720 自适应**：`public/styles.app.css` v0.4.2 段——`.report-page` 容器查询（`container-name:bookpage`）：宽屏 3 列；≤900px 头部两列、操作区下移全宽横排左对齐、报告单列；封面 `flex:none; aspect-ratio:3/4` 72×96；`.bh-note` 等换行；通用 `.page-head/.page-actions/.book-foot/.book-card .book-top/.studio-tabs` 换行；设置页关于区 `.about-row .v` 允许换行；`.cd-*` 关闭弹窗样式；无 zoom/scale/字号缩小。
+- **保存没权限修复（合并收尾）**：新增 `electron/saveFlow.cjs`（文件名/filters/数据校验、桌面→下载→文档真实可写探针、重名编号、写入失败 EACCES/EPERM/EROFS/EBUSY/EISDIR 自动改存 `<dataDir>/exports`）；`main.cjs` 新增 `ipcMain.handle('file:save')`（原生 `dialog.showSaveDialog`、200MB 上限、`DEEPFIN_SAVE_DIR` 仅测试钩子）；`preload.cjs` 受控 `saveFile`；`public/js/download.js` 新增 `saveBlob`（桌面走主进程原生保存；浏览器保持 `<a download>`），`downloadWithAuth`、我的口味卡片（`taste.js`）与作品/单章导出、画图图片下载全部统一；成功 toast「已保存：文件名」、取消静默、失败中文错误、权限失败弹 `.modal-save-fallback` 显示完整路径与「复制路径 / 知道了」。
+- **计划章数无上限（合并收尾）**：`workModal.js` 计划章数 min=2、无 max、标签「大于 1 的整数，不设上限」、校验 ≥2 整数（默认 12）；`projectService` 新建/PATCH 提交时 ≥2 整数无上限，未携带 `plannedChapters` 的更新保留旧值（兼容旧数据 1 或 >100）；`sanitizeOutline` 去掉固定 20 卷/100 章截断（默认无上限，生成时按 `Math.max(100, plannedChapters)` 放宽）；`outlineService.updateOutline` 按 `max(100, plannedChapters, 既有)` 动态上限；`work.js` 大纲编辑弹窗同步动态上限与文案；`docs/API.md` 同步。
+- **版本/测试**：0.4.2（package/lock、启动器 0.4.2.0、settings 兜底、api/projects-api 断言与 UA 正则）；新增 `tests/close-flow.test.mjs` 5 用例、`tests/save-flow.test.mjs` 6 用例、`tests/planned-chapters.test.mjs` 4 用例；E2E 新增 v0.4.2 1100×720 步骤并补充新建作品计划章数属性/文案/填 1 报错断言（46 步，10 张亮/暗 1100 截图）；desktop-smoke 不再强设 1440×900 视口，验证 1100×720、关闭弹窗与原生保存导出/回退全流程（10 步）。
+- **文档**：`docs/RELEASE_NOTES_v0.4.2.md`、`docs/FRONTEND.md §20`、`docs/DEVELOPMENT.md §26`、`docs/DESKTOP.md §19`、`docs/API.md`、README、README-user.md、CHANGELOG；structure 新增 6 份 + 增补 19 份，`structures.md` 共 168 份。
+
+### 验证（2027-01-01）
+- `npm test`：**163/163 通过**（100.3s；148 旧 + 5 close-flow + 6 save-flow + 4 planned-chapters）。
+- 浏览器 E2E：**46/46 步通过**（305.6s；84 次截图/82 个浏览器 PNG；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409））；新建作品步骤补充计划章数 min=2/无 max/默认 12/标签文案/填 1 报错断言；我的口味卡片 Markdown/HTML 浏览器下载步骤继续通过。
+- 桌面 exe `desktop-smoke`（副本目录，隔离数据/端口，未碰用户进程/dist/data）：**10/10 步通过**（65.2s，启动 35.2s；默认窗口 1100×720、关闭弹窗取消/最小化/关闭应用 → exit 0 端口释放；新增原生保存步骤：`DEEPFIN_SAVE_DIR` 导出我的口味卡片 Markdown 落盘 565 字节 + toast「已保存：我的口味卡片.md」；只读 HTML 目标 EPERM → 自动回退 `data/exports/我的口味卡片.html`（2306 字符）并弹出改存提示（完整路径/复制路径/知道了，路径 13px）；新增 `desktop-exe-save-fallback.png` 与 `desktop-exe-close-dialog.png`，7 张 desktop-exe 截图更新为 1100×720）；真实模型调用 0。
+- 截图：`docs/screenshots/` 共 **95 张** = 82 浏览器 + 7 最终 exe + 6 开发 Electron。
+- 产物：`dist/DeepFin-0.4.2-portable.exe` 80,579,592 B / `d16f9273d924612b150a3c86af7b06e500a2cb25d8514a1b1ef9d40df5c9ce04`；`dist/DeepFin-Setup-0.4.2.exe` 87,955,741 B / `9886839e7121e1bb1090948f80e1240716e0e8924162dd244991ba5b2c098488`；启动器 0.4.2.0 14,336 B / `67f3ca03f9c528340d4dc25c505f5787f4d993b08cb42eb5e52b32f2d796e55d`（本次旧启动器文件锁已释放，三个 exe 均已复制到 `dist/`；首轮构建/复制情况见发布说明）；旧 0.4.1 portable/setup 保留未清理。
+
+### 已知限制
+- 有活跃任务的二次确认、原生 dialog 1.5s 回退只在单测覆盖；CDP 在 Electron 33 不支持 `Browser.getWindowBounds`，最小化以进程/后端/页面存活为证。
+- 桌面原生保存的 `dialog.showSaveDialog` 本身未在无人值守测试中点击（desktop-smoke 使用仅自动化用的 `DEEPFIN_SAVE_DIR` 钩子跳过对话框；目录选择/探针/重名/只读回退由单测与真实只读文件覆盖）；`DEEPFIN_SAVE_DIR` 不对渲染层暴露。
+- >100 章大纲编辑弹窗一次渲染全部章节行，未专门做超大编辑器性能优化（120 章/25 卷实测正常；数千章可能卡顿）；`sanitizeOutline` 生成上限 `Math.max(100, plannedChapters)`，`updateOutline` 上限 `Math.max(100, plannedChapters, 既有章/卷数)`。
+- 旧 `dist/DeepFin-0.4.1-portable.exe` / Setup 0.4.1 保留在 dist；三个 exe 未签名、NSIS 未自动化安装/卸载、desktop-smoke 为无 Key mock 自测、真实模型调用 0。
+
 ## [0.4.1] — 2027-01-01
 
 v0.4.1：把「冷启动口味问卷」放进「导入参考书」弹窗，随「完成并保存」一并保存评分、说明与问卷；不做 W28 的侧栏/页面新增入口（侧栏与我的口味页现有入口保持不变）。版本升至 0.4.1 并重新打包三个 exe。**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.4.1.md](docs/RELEASE_NOTES_v0.4.1.md)。

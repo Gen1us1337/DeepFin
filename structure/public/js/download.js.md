@@ -29,3 +29,9 @@ const { filename, bytes } = await downloadWithAuth('/projects/p_xxx/export?forma
 toast(`已开始下载：${filename}`, 'success');
 ```
 自测：`tests/ui/real-ui.mjs` 中单章 TXT 与全书 EPUB 下载提示断言；`public/js/content.js`、`work.js` 使用。
+
+
+## v0.4.2 合并收尾增补（桌面原生保存管线）
+- 新增 saveBlob(blobOrArrayBuffer, filename, {filters})：桌面端（window.deepfinDesktop?.saveFile）把 Blob/ArrayBuffer/TypedArray 转为 ArrayBuffer 调 saveFile({suggestedName, filters, data})；取消静默返回 {saved:false,canceled:true,desktop:true}；成功用 toast('已保存：文件名','success') 并返回 {...res, desktop:true, filename}；fallback:true 时用 openModal 弹出 .modal-save-fallback（标题「文件已改存到应用数据目录」、说明「所选位置没有写入权限（应用当前以受限权限运行，可能由自动化/受限方式启动），文件已改存到：」、可选择/复制的完整路径 [data-save-fallback-path]、「复制路径」[data-save-action="copy-path"]（copyText + toast）、「知道了」[data-modal-close]）；失败抛中文 Error 由调用方 toast。浏览器端（无桌面桥）保持 URL.createObjectURL + <a download>，返回 {saved:true,desktop:false,browser:true}，不弹 toast（调用方保留原「已开始下载」提示）。
+- 新增 filtersForName(name)（md/html/txt/zip/epub/png/jpg/jpeg/webp/json → 原生对话框 filters）；downloadWithAuth fetch 后调用 saveBlob，保留 Authorization、401 事件、Content-Disposition 中文文件名解析、HTTP 错误，返回结果附带 desktop 与 bytes。
+- 覆盖入口：pages/taste.js 的 downloadText（我的口味卡片 .md/.html）、pages/work.js（作品 TXT/MD/MD-ZIP/EPUB3 与单章 TXT）、pages/art.js（图片下载）；全项目仅 download.js 保留 createObjectURL。

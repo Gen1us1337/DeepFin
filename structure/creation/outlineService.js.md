@@ -35,3 +35,8 @@ const view = await outlineService.getOutlineView(pid);   // view.volumes[0].chap
 - `startGenerate(projectId, {instructions, override=null})`：`ensureConfigured('outline', override)`；override 随任务 runner 传入 `_runGenerate`。
 - `_chatOutline(messages, {signal, override=null})`：`chatJson({taskId:'outline', override, temperature:0.5,maxTokens:8192,timeoutMs:240000,retries:1,signal})`；生成/清洗/保存/确认逻辑不变。
 
+
+
+## v0.4.2 合并收尾增补（大纲上限随计划章数放宽）
+- generateOutline：sanitizeOutline 传入 maxChapters = Math.max(100, plannedChapters, 0)、maxVolumes = Math.max(20, maxChapters)，填 200 章不再被截到 100 章。
+- updateOutline：maxChapters = Math.max(100, plannedChapters, 既有大纲章节数)、maxVolumes = Math.max(20, maxChapters, 既有卷数)；校验 volumes.length > maxVolumes → 400「最多 N 卷」，idx >= maxChapters → 400「总章节数不能超过 N」；注释同步。

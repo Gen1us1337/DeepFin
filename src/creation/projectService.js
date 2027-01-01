@@ -134,7 +134,7 @@ export class ProjectService {
     return bookId.trim();
   }
 
-  async _validateFields(fields) {
+  async _validateFields(fields, { validatePlanned = true } = {}) {
     const title = normalizeTitle(fields.title);
     const inspiration = normalizeInspiration(fields.inspiration);
     const writingMode = fields.writingMode === undefined ? 'original' : fields.writingMode;
@@ -145,8 +145,9 @@ export class ProjectService {
     const tags = normalizeTags(fields.tags);
     let chapterLength = fields.chapterLength === undefined ? 2500 : fields.chapterLength;
     if (!Number.isInteger(chapterLength) || chapterLength < 300 || chapterLength > 8000) throw vErr('chapterLength', '每章字数必须是 300~8000 的整数');
+    // v0.4.2：计划章数默认 12，必须是大于 1 的整数，不设上限；旧数据（1 或 >100）在更新其它字段时保留原值不报错。
     let plannedChapters = fields.plannedChapters === undefined ? 12 : fields.plannedChapters;
-    if (!Number.isInteger(plannedChapters) || plannedChapters < 1 || plannedChapters > 100) throw vErr('plannedChapters', '计划章数必须是 1~100 的整数');
+    if (validatePlanned && (!Number.isInteger(plannedChapters) || plannedChapters < 2)) throw vErr('plannedChapters', '计划章数必须是大于 1 的整数');
     const perspective = normalizeOptionString(fields.perspective, 'perspective', '第三人称限知', 60);
     const rating = normalizeOptionString(fields.rating, 'rating', '全年龄', 30);
     const { profileIds, profileWeights } = await this.validateProfiles(fields.profileIds ?? [], fields.profileWeights);
@@ -195,7 +196,8 @@ export class ProjectService {
     if (patch.status !== undefined && !PROJECT_STATUSES.includes(patch.status)) throw vErr('status', `status 只能是 ${PROJECT_STATUSES.join(' / ')}`);
     const cur = await this.store.getProject(id);
     const merged = { ...cur, ...patch };
-    const fields = await this._validateFields(merged);
+    // 请求未携带 plannedChapters 时不做新规则校验（兼容旧数据里已有的 1 或 >100）；一旦提交就必须 ≥2 的整数
+    const fields = await this._validateFields(merged, { validatePlanned: patch.plannedChapters !== undefined });
     const next = { ...fields, status: patch.status !== undefined ? patch.status : cur.status };
     return this.store.mutateProject(id, (project) => {
       Object.assign(project, next);

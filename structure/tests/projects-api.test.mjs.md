@@ -67,3 +67,11 @@ npm.cmd test
 ### v0.4.1
 - User-Agent 断言 `DeepFin/0.4.1`、currentVersion `0.4.1`（fake release latest 仍为 `0.5.0`，hasUpdate=true）。
 
+
+
+## v0.4.2 增补
+- 更新检查断言 `currentVersion` 由 `0.4.1` 更新为 `0.4.2`（fake latest 0.5.0 不变）。
+
+
+## v0.4.2 合并收尾增补
+- 原「新建只有 1 章」用例 plannedChapters: 1 改为 2（新规则要求 ≥2）；其余断言不变。更完整的计划章数校验/旧数据兼容在 tests/planned-chapters.test.mjs（v0.4.2 合并收尾增补）。

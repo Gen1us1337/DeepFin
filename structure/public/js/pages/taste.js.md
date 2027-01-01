@@ -36,3 +36,8 @@ const off = api.subscribeTask(task.taskId || task.id, { onDone: () => load(true)
 - **导出口味卡片**：`.export-card[data-taste-export]` 含风格选择 `[data-taste-export-theme]`（E 亮色/F 暗色）、Markdown 与 HTML 按钮；`buildCardData()` 取真实全局画像（无则问卷临时画像），汇总来源书评分/说明与平均文风评分；`cardMarkdown()` 生成「我的口味卡片.md」，`cardHtml(d, theme)` 生成自包含可打印 HTML（内联 CSS、@media print、E/F 配色），Blob 下载（文件名「我的口味卡片.md / .html」）。
 - 事件：click 动作新增 `open-questionnaire/compare/export-md/export-html`；change 处理对比勾选（超 4 回退并 toast）与导出风格。
 
+
+
+## v0.4.2 合并收尾增补
+- downloadText(filename, content, mime) 改为 async：构造 Blob 后调用 download.js 的 saveBlob(blob, filename)（桌面原生保存/回退提示；浏览器保持 a download）。
+- exportCard(kind) 改为 async：await downloadText；桌面端（r.desktop）由 saveBlob 负责「已保存：…」toast 或改存提示弹窗，不再重复 toast；浏览器端保留「已导出口味卡片（HTML/Markdown）」toast；异常 toast errorText。

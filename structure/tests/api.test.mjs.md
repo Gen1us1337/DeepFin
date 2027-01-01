@@ -55,3 +55,7 @@ const sse = await readSse(`${ctx.base}/api/v1/tasks/${taskId}/events`, { until: 
 ### v0.4.1
 - `/api/v1/health` 版本断言更新为 `0.4.1`。
 
+
+
+## v0.4.2 增补
+- `/health` 版本断言由 `0.4.1` 更新为 `0.4.2`。

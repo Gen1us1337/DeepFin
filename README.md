@@ -8,8 +8,18 @@
 
 > **DeepFin** (知鱼) is a local-first AI novel-writing workbench for Windows and the browser: import and analyze the books you love, build a taste profile, then plan, draft, illustrate and export your own novels. All user data stays on your machine (`127.0.0.1` only, no telemetry, no login). Released under PolyForm Noncommercial 1.0.0.
 
-**当前版本：v0.4.1（2027-01-01 导入弹窗内嵌口味问卷）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.4.1.md](docs/RELEASE_NOTES_v0.4.1.md)（v0.4.0 保留在 [docs/RELEASE_NOTES_v0.4.0.md](docs/RELEASE_NOTES_v0.4.0.md)，更早版本说明保留在 docs/ 对应版本）。
+> 普通用户？看这里：[普通用户使用说明（通俗版）](README-user.md)
 
+**当前版本：v0.4.2（2027-01-01 关闭提示框 + 默认窗口 1100×720 + 自适应修复 + 保存没权限修复 + 计划章数无上限）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.4.2.md](docs/RELEASE_NOTES_v0.4.2.md)（旧版本说明保留在 docs/ 对应版本）。
+
+> **v0.4.2（2027-01-01 含合并收尾）关闭提示框 + 默认窗口 1100×720 + 自适应修复 + 保存没权限修复 + 计划章数无上限**：
+> - **关闭提示框（Electron）**：标题栏 × / Alt+F4 / 系统关闭统一被主进程拦截 → 应用内样式化弹窗（`public/js/closeDialog.js`，独立根节点不打断已打开的 modal）：**最小化到任务栏**（默认，保留窗口与所有后台任务）/ **关闭应用** / **取消**；有进行中任务（queued/running，全任务类型）时列出任务名/书名/进度，选「关闭应用」后二次确认「仍要关闭 / 最小化到任务栏 / 取消」；Esc/遮罩=取消；1.5s 未应答回退原生 `dialog.showMessageBox`；纯逻辑在 `electron/closeFlow.cjs`，IPC 白名单 `close:request / close:respond / close:dismiss`（preload `onCloseRequest / respondClose / onCloseDismiss`）。`before-quit` 放行避免递归；确认关闭后正常优雅关闭后端并释放端口。
+> - **默认窗口**：`createWindow()` 1100×720（min 1100×720，原 1440×900）；按 `screen.getPrimaryDisplay().workArea` 用 `fitWindowBounds` 夹取并居中（小屏收敛 min）；无窗口 bounds 持久化。
+> - **1100×720 自适应（不缩放、不降字号）**：单书页 `.report-page` 容器查询——宽屏保持「封面 72×96 + 信息 + 右侧操作」三栏；内容宽 ≤900px 时操作区（分析方式 select + 4 按钮）移到信息下方全宽横排左对齐、报告单列；封面 `flex:none; aspect-ratio:3/4` 不再被压缩；标题占满信息列（实测 672px、1 行）；`.bh-note` 等换行；全局 `.page-head/.page-actions/.book-foot/.book-card .book-top/.studio-tabs` 换行、设置页关于区长文本可换行。无 `zoom`/`transform:scale`/`-webkit-text-size-adjust`，所有既有字号不变（body 14 / 标题 23 / 主按钮 13.5 / tab 14 / 问卷选项 13 均与 1440 一致）。
+> - **保存没权限修复**：桌面端所有导出/下载改走 Electron 主进程原生保存对话框（`preload.saveFile` → IPC `file:save` → `dialog.showSaveDialog` + 直接写文件；纯逻辑 `electron/saveFlow.cjs`）；默认目录按「桌面 → 下载 → 文档」真实可写探针，都不可写用 `<dataDir>/exports`；写入遇 EACCES/EPERM/EROFS/EBUSY/EISDIR 自动改存 `<dataDir>/exports`（重名 ` (2)`）并弹应用内提示显示完整路径（可复制/知道了）；`public/js/download.js` 新增 `saveBlob`（`downloadWithAuth`、我的口味卡片、作品/单章导出、画图下载统一；浏览器仍 `<a download>`）；成功 toast「已保存：文件名」，取消静默，失败中文错误；`DEEPFIN_SAVE_DIR` 仅自动化测试钩子。
+> - **计划章数无上限**：大于 1 的整数（≥2，不设上限），默认仍 12；`workModal` min=2/无 max、`projectService` 创建与 PATCH 提交时校验（未携带时保留旧值，兼容旧数据 1 或 >100）；`sanitizeOutline` 与 `outlineService.updateOutline`、`work.js` 大纲编辑弹窗不再写死 20 卷/100 章，按 `Math.max(100, plannedChapters, 既有)` 动态放宽（计划 250 章可保存 25 卷/120 章大纲）。
+> - **验证**：`npm test` **163/163**（100.3s；新增 `tests/close-flow.test.mjs` 5 用例、`tests/save-flow.test.mjs` 6 用例、`tests/planned-chapters.test.mjs` 4 用例）；浏览器 E2E **46/46 步通过**（305.6s；84 次截图/82 个浏览器 PNG；docs/screenshots 共 **95 张** = 82 浏览器 + 7 最终 exe + 6 开发 Electron；新增 `{light,dark}-1100-{library,book-head,taste,settings,import-questionnaire}.png`、`desktop-exe-close-dialog.png` 与 `desktop-exe-save-fallback.png`；新建作品步骤补充计划章数属性/文案/填 1 报错断言；JS/CSP 违规 0、非预期 console.error 0）；最终 exe `desktop-smoke` **10/10**（65.2s；默认窗口 1100×720、关闭弹窗取消/最小化/关闭应用 → exit 0 端口释放；新增原生保存步骤：Markdown 落盘 + toast，只读目标回退 data/exports 并弹改存提示/复制路径；隔离副本，未碰用户进程/dist/data）；真实模型调用 **0**；未联网查资料；不推 GitHub、不建 Release。详见 [docs/RELEASE_NOTES_v0.4.2.md](docs/RELEASE_NOTES_v0.4.2.md)。
+>
 > **v0.4.1（2027-01-01）导入参考书弹窗内嵌「口味问卷（选填）」**：
 > - **位置与折叠**：打开导入弹窗时并行 `GET /api/v1/taste/questionnaire`（失败不阻塞导入，可重试）；idle（选文件）在 dropzone 下方、done（导入成功）在评分/说明之后，默认折叠（标题「口味问卷（选填）」+ 说明 + 「填写口味问卷」/已有答案「修改问卷答案」/展开「收起问卷」）；展开后在弹窗内原地做文心核心 10 题（弹窗 body 滚动、不嵌套滚动弹窗；已保存答案预填并标「已填写，可修改」）；答案存 state，点星/导入成功重绘不丢；草稿沿用 localStorage `deepfin.questionnaireDraft.v1`。
 > - **随「完成并保存」一起保存**：并发 `PATCH /books/:id {userRating,userNote}` + 问卷请求——仅本次改动过问卷且答案非空 → `POST /taste/questionnaire`；把已保存答案全部清空 → `DELETE /taste/questionnaire`；未碰问卷不发请求（不重复调模型）；保存中按钮禁用并显示「正在生成临时口味画像…」/保存中 + 问卷区状态；部分失败保留弹窗与已成功一侧、重试只重发失败侧；成功 toast「已保存评分、说明和口味问卷」（fallback 追加提示）否则「已保存评分与说明」；「跳过」不写任何内容；「再次导入」重置问卷区并重新加载。
@@ -106,7 +116,12 @@
 ![v0.2.1 单书页 · 总评失败状态（章节分析已保留，可重试总评）](docs/screenshots/book-summary-failed.png)
 ![v0.2.1 设置页 · 通道测试连接成功（亮色）](docs/screenshots/light-settings-channel-test.png)
 
-`docs/screenshots/` 共 **83 张**（v0.4.1 实测已刷新）：**72 张浏览器截图**（v0.4.1 新增亮/暗：`{light,dark}-import-questionnaire-collapsed.png`、`{light,dark}-import-questionnaire-expanded.png`、`light-import-questionnaire-done.png`；并重拍 `{light,dark}-taste-questionnaire.png` 与既有亮/暗 6 页基础截图：书库、口味报告/单书页、我的口味、我的作品、设置、插件市场 + 新建作品弹窗 + 单书本次分析选项 + 单书文笔指纹/文风打分/视角口吻 + 单书章节分析（展开详情）+ 单书关键词找情节 + 设置页通道测试连接 + 创作台 6 视角 + 画图工坊 4 视角 + 删除确认框 + v0.4.0 新增报告原地编辑/雷点×/版本/章节编辑/对比/问卷弹窗等截图）+ **5 张 v0.4.1 最终 exe 实测**（`desktop-exe-{library,book-keywords,settings,studio,art}.png`，同名更新）+ **6 张 v0.2.0 阶段 1 开发模式 Electron 窗口截图**（`desktop-window-{light,dark}-{library,studio,settings}.png`）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；自测数据不含真实密钥或用户数据；失败截图 `_fail.png` / `_desktop-fail.png` 已清理。
+![v0.4.2 1100×720 单书页头部重排（亮色，操作区移到信息下方）](docs/screenshots/light-1100-book-head.png)
+![v0.4.2 1100×720 单书页头部重排（暗色）](docs/screenshots/dark-1100-book-head.png)
+![v0.4.2 最终 exe 关闭提示框（应用内样式化弹窗）](docs/screenshots/desktop-exe-close-dialog.png)
+![v0.4.2 最终 exe 原生保存回退提示（只读目标 → 自动改存 data/exports）](docs/screenshots/desktop-exe-save-fallback.png)
+
+`docs/screenshots/` 共 **95 张**（v0.4.2 实测已刷新）：**82 张浏览器截图**（v0.4.2 新增亮/暗 1100×720：`{light,dark}-1100-{library,book-head,taste,settings,import-questionnaire}.png`；另含 v0.4.1 导入弹窗问卷折叠/展开/保存后截图、v0.4.0 报告原地编辑/雷点×/版本/章节编辑/对比/问卷弹窗、亮/暗 6 页基础截图、新建作品弹窗、单书本分析选项/文笔指纹/章节分析/关键词、设置页通道测试、创作台 6 视角、画图工坊 4 视角、删除确认框）+ **7 张 v0.4.2 最终 exe 实测**（`desktop-exe-{library,book-keywords,settings,studio,art,close-dialog,save-fallback}.png`，前 5 张更新为 1100×720）+ **6 张 v0.2.0 阶段 1 开发模式 Electron 窗口截图**（`desktop-window-{light,dark}-{library,studio,settings}.png`）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；自测数据不含真实密钥或用户数据；失败截图 `_fail.png` / `_desktop-fail.png` 已清理。
 
 ---
 
@@ -114,30 +129,31 @@
 
 ### 方式 A：Windows 桌面版（推荐）
 
-**下载与安装（GitHub Release 附件，v0.4.1）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.4.1-portable.exe`（便携版）或 `DeepFin-Setup-0.4.1.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.4.1.md](docs/RELEASE_NOTES_v0.4.1.md)。
+**下载与安装（GitHub Release 附件，v0.4.2）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.4.2-portable.exe`（便携版）或 `DeepFin-Setup-0.4.2.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.4.2.md](docs/RELEASE_NOTES_v0.4.2.md)。
 
 | Release 附件 | 用途 | 数据目录 | 备注 |
 |---|---|---|---|
-| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动为子进程关闭 Chromium 沙箱并追加 `--no-sandbox`，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.4.1-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist\知鱼 DeepFin.exe` 是同一文件；程序集/文件版本 0.4.1.0 |
-| `DeepFin-0.4.1-portable.exe`（免安装便携版，约 76.81 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30–60 秒）；旧内核请用启动器启动 |
-| `DeepFin-Setup-0.4.1.exe`（NSIS 安装包，约 83.87 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
+| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动为子进程关闭 Chromium 沙箱并追加 `--no-sandbox`，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.4.2-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist/知鱼 DeepFin.exe` 是同一文件；程序集/文件版本 0.4.2.0（本地 dist 已是 0.4.2.0 启动器） |
+| `DeepFin-0.4.2-portable.exe`（免安装便携版，约 76.85 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30–60 秒）；旧内核请用启动器启动 |
+| `DeepFin-Setup-0.4.2.exe`（NSIS 安装包，约 83.88 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
 
 - **未签名提示**：三个 exe 均未做代码签名，Windows SmartScreen 可能提示「未知发布者」→ 点击「更多信息 → 仍要运行」；如不放心可自行核对 Release Notes 中的 SHA256。
-- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.4.1-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
+- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.4.2-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
 - 便携版首次启动需要解压到临时目录（本机约 30–60 秒），请耐心等待窗口出现；**数据**在 `data\`，`.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）；**从 v0.4.0 及更早版本升级请先备份 `data\`，替换 exe 即可**（向后兼容旧数据；本版本后端接口/数据格式/问卷题目未变）。
 - 桌面版模型配置来自设置页（写入数据目录 `settings.json`）；**打包版不读取 `.env.local`**（也不会把它打进 exe）。首次使用请到「设置 → 模型与思考」添加通道并分配任务（或先载入示例数据看界面）；**关键词找情节的本地检索不需要模型 Key**。
 - 安装版卸载不会自动删除 `%APPDATA%\DeepFin\data`（避免误删作品）；如需彻底清除请手动删除该数据目录。
 
-在当前项目根已构建后的产物（`dist/`，已 gitignore；旧 v0.4.0/v0.3.2/v0.3.1/v0.3.0/v0.2.1/v0.2.0/v0.1.0 exe 已清理，**`dist\data` 用户真实数据未删除/未覆盖**）：
+在当前项目根已构建后的产物（`dist/`，已 gitignore；**`dist\data` 用户真实数据未删除/未覆盖**）：
 
 | 入口 | 说明 | 大小（字节） |
 |---|---|---|
-| `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器（现代 Windows 原样启动便携版；旧内核如 Windows Server 2019 自动处理 Chromium 沙箱兼容；文件版本 0.4.1.0） | 14 KB（14,336） |
-| `dist\DeepFin-0.4.1-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.81 MB（80,539,892） |
-| `dist\DeepFin-Setup-0.4.1.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.87 MB（87,941,741） |
-| `dist\win-unpacked\知鱼 DeepFin.exe` | 解包版（调试/自测用） | — |
+| `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器 0.4.2.0（已覆盖为本次终版；旧文件锁已释放，复制成功） | 14 KB（14,336） |
+| `dist\DeepFin-0.4.2-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.85 MB（80,579,592） |
+| `dist\DeepFin-Setup-0.4.2.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.88 MB（87,955,741） |
+| `dist\DeepFin-0.4.1-portable.exe` / `dist\DeepFin-Setup-0.4.1.exe` | 旧版 0.4.1（按边界未清理，用户可能正在使用） | 80,539,892 / 87,941,741 |
+| `dist\win-unpacked\知鱼 DeepFin.exe` | 解包版（调试/自测用，旧版内容） | — |
 
-> 最终构建 SHA256（小写十六进制）：启动器 `9aed44a23681f95cee856f02c5f91f81f3ac3fd214d01565320d53b30304f4ec`；便携版 `a43b2e7a1d506a75d0b70c5a3d7ed6daa69a6148bcc324b536daf172ff41efba`；安装包 `56f3f7276bb83c6b3b04cd3f4a9940eca75c5fc746ac97e24a93de9d85335c93`。构建时间 2027-01-01（安装包 16:34:30、便携版 16:41:51、启动器 16:41:55）。
+> v0.4.2 最终构建 SHA256（小写十六进制，含合并收尾重新打包）：便携版 `d16f9273d924612b150a3c86af7b06e500a2cb25d8514a1b1ef9d40df5c9ce04`；安装包 `9886839e7121e1bb1090948f80e1240716e0e8924162dd244991ba5b2c098488`；启动器 0.4.2.0 `67f3ca03f9c528340d4dc25c505f5787f4d993b08cb42eb5e52b32f2d796e55d`（三个 exe 均已复制到 `dist/`；构建于 2027-01-01 18:23–18:35，隔离临时目录，桌面自测 10/10 通过后复制）。
 
 > 本地构建产物即上表 `dist\` 下三个 exe（`dist\` 不入库）；在项目根运行 `start.bat` 也会优先启动已构建的桌面程序/启动器，其次开发模式 Electron。
 >
@@ -176,6 +192,15 @@ npm start                 # = node server.js
 ---
 
 ## 功能特性（累计）
+
+### v0.4.2（2027-01-01）：关闭提示框、默认窗口 1100×720 与自适应修复
+
+- **关闭提示框（Electron）**：`electron/closeFlow.cjs`（纯逻辑）+ `electron/main.cjs` `close` 拦截 + preload 白名单 IPC（`onCloseRequest / respondClose / onCloseDismiss`）+ `public/js/closeDialog.js` 应用内弹窗（`.cd-overlay/.cd-box`，独立 `#closeDialogRoot`）。默认聚焦「最小化到任务栏」；有 queued/running 任务时列任务名/书名/进度，选「关闭应用」二次确认「仍要关闭」；Esc/遮罩取消；1.5s 无应答回退原生 `dialog.showMessageBox`；确认关闭后 `allowClose` 放行并正常优雅退出释放端口；启动失败 app.quit 不拦截。
+- **默认窗口**：1100×720（min 1100×720），`fitWindowBounds` 按主屏工作区夹取居中，无 bounds 持久化。
+- **1100×720 自适应**：`.report-page` 容器查询（≤900px 时头部操作区移到信息下方全宽、报告单列；宽屏保持三栏）；封面 `flex:none; aspect-ratio:3/4`；`.bh-note` 与全局若干 flex 容器允许换行；设置页关于区长文本可换行；不缩放、不降字号。
+- **保存没权限修复（合并收尾）**：`electron/saveFlow.cjs`（文件名/filters/≤200MB 校验、桌面→下载→文档真实探针、exports 回退、重名编号）+ `main.cjs` `ipcMain.handle('file:save')`（原生 showSaveDialog、`DEEPFIN_SAVE_DIR` 仅测试钩子）+ `preload.cjs` 受控 `saveFile` + `download.js` `saveBlob` / 改存提示模态 `.modal-save-fallback`（完整路径/复制路径/知道了）；我的口味卡片、作品/单章导出、画图下载全部统一，浏览器仍走 a[download]。
+- **计划章数无上限（合并收尾）**：`workModal.js` min=2/无 max/标签「大于 1 的整数，不设上限」/校验 ≥2；`projectService` 新建与 PATCH 提交 ≥2 整数无上限，未携带时保留旧值（旧数据 1 或 >100 兼容）；`sanitizeOutline` 默认不截断、生成按 `Math.max(100, plannedChapters)`；`updateOutline` 与 `work.js` 大纲编辑弹窗按 `Math.max(100, plannedChapters, 既有)` 动态放宽（计划 250 章可存 25 卷/120 章）；`docs/API.md` 同步。
+- **测试/文档**：`tests/close-flow.test.mjs` + `tests/save-flow.test.mjs` + `tests/planned-chapters.test.mjs`；E2E 46 步（新增 10 张 1100×720 亮/暗截图）；desktop-smoke 10 步（1100×720 + 关闭弹窗 + 原生保存导出/回退）；`docs/RELEASE_NOTES_v0.4.2.md`、`docs/FRONTEND.md §20`、`docs/DEVELOPMENT.md §26`、`docs/DESKTOP.md §19`、structure 新增 6 份 + 增补 19 份（共 168 份）。
 
 ### v0.4.1（2027-01-01）：导入参考书弹窗内嵌口味问卷，随「完成并保存」一并保存
 
@@ -457,6 +482,7 @@ npm.cmd run build:win      # 重新打包 Windows 桌面版（图标 → 安装�
 npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 data/）
 ```
 
+- **v0.4.2 验证（2027-01-01 实际运行，含合并收尾）**：`npm test` **163/163 通过**（100.3s；148 旧 + 5 close-flow + 6 save-flow + 4 planned-chapters）；浏览器 E2E `smoke:ui` **46/46 步通过**（305.6s；84 次截图 / 82 个浏览器 PNG；docs/screenshots 共 **95 张** = 82 浏览器 + 7 最终 exe + 6 开发 Electron；新建作品步骤补充计划章数属性/文案/填 1 报错断言；1100×720 无溢出/头部重排/字号不缩小/1440 三栏回归；浏览器导出仍 a[download] 不回归；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409））；最终 v0.4.2 exe `smoke:desktop` **10/10 步通过**（65.2s，启动 35.2s；默认窗口 1100×720；新增原生保存步骤：`DEEPFIN_SAVE_DIR` 导出 Markdown 落盘 + toast，只读 HTML 目标 EPERM 自动改存 `data/exports/我的口味卡片.html` 并弹改存提示/复制路径/知道了；关闭弹窗取消/最小化/关闭应用 → exit 0 端口释放；见 [docs/DESKTOP.md §19](docs/DESKTOP.md)）；真实模型调用 0；未联网查资料；未动用户 `dist\data`（mtime 17:00:21 未变）；三个终版 exe 均已复制到 `dist/`（首次启动器文件锁已释放，覆盖成功）；未推送 GitHub、未创建 Release。
 - **v0.4.1 验证（2027-01-01 实际运行）**：`npm test` **148/148 通过**（100.8s；新增「v0.4.1 单元：问卷可复用渲染/归一化/收集/必答校验/互斥与上限」，`tests/v040-taste-enhance.test.mjs` 7→8 用例；首次全量 147/148 为新用例期望值笔误，修正后复跑通过）；浏览器 E2E `smoke:ui` **45/45 步通过**（305.7s；74 次截图 / 72 个浏览器 PNG；docs/screenshots 共 **83 张**；新增步骤「v0.4.1 导入弹窗内嵌口味问卷」：折叠/展开 10 题 → 答题与草稿 → 导入 done 保留答案 → 点星重绘不丢 → 完成并保存（评分+说明+问卷）→ 我的口味临时画像 → 再次打开预填已保存答案；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 网络日志））；最终 v0.4.1 exe `smoke:desktop` **9/9 步通过**（60.9s，启动窗口 37.6s；见 [docs/DESKTOP.md §18](docs/DESKTOP.md)）；真实模型调用 0；未动用户 `dist\data`；未推送 GitHub、未创建 Release。
 - **v0.4.0 验证（2027-01-01 实际运行）**：`npm test` **147/147 通过**（94.8s；新增 `tests/v040-taste-enhance.test.mjs` 7 用例；首次全量唯一失败为 update-check 夹具 URL 未同步，已修正并复跑通过）；浏览器 E2E `smoke:ui` **44/44 步通过**（233.4s，本轮缓存 67 张截图，docs/screenshots 共 78 张；新增 3 步：v0.4.0 书页（导入评分/头部评分说明/原地编辑保留引文/反馈/雷点×/删除条目/历史版本预览与恢复+恢复前备份）、章节分析（编辑弹窗/忽略与恢复）、我的口味（多书对比/时间线/Markdown 与暗色自包含 HTML 导出 Blob 校验/问卷 10 题提交与临时画像）；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 网络日志））；最终 v0.4.0 exe `smoke:desktop` **9/9 步通过**（53.8s，启动窗口 31.9s；见 [docs/DESKTOP.md §17](docs/DESKTOP.md)）；真实模型调用 0；未动用户 `dist\data`；未推送 GitHub、未创建 Release。
 - **v0.3.2 验证（2027-01-01 实际运行）**：`npm test` **140/140 通过**（69.6s；新增 `tests/chapter-read-perf.test.mjs` 3 用例）；真实 `tests/smoke/real-bigbook.mjs`（536 章副本，官方 deepseek-flash，估算 ¥0.0335）通过：残留任务启动后 interrupted，GET 书 218ms、POST analyze 38ms、1170ms 进度 3%、首批 3 章 5746ms 完成 progress 5% 后取消；POST summarize 20ms、469ms 进度 68%、completed 100%；`smoke:ui` **41/41 步通过**（181.6s，50 张浏览器截图；新增大书 500 章步骤：开始分析 527ms 出现进度卡、立即总评含 2.2s 人为延迟 2733ms 出现进度卡，准备中/2s 慢提示/完成状态均验证）。

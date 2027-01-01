@@ -46,3 +46,9 @@ const md = await projectService.exportProject(p.id, 'md');
 ## 里程碑 5 增补
 - `create` 在新建作品对象中初始化 `artStyle: null`（画图工坊默认画风；由 `ArtService.setDefaultStyle` 维护；`create`/`update` 的白名单均不接受 `artStyle`，`PATCH /projects/:id` 不会改动它）。
 - `detail`/`list` 返回的作品对象自然包含 `artStyle`（详情透传完整 project；列表为精选字段，未含 artStyle——前端画图工坊读取 `GET /projects/:id` 详情）。
+
+
+## v0.4.2 合并收尾增补（计划章数 ≥2 且无上限）
+- _validateFields(fields, { validatePlanned = true })：plannedChapters 缺省 12；validatePlanned 时必须是整数且 >= 2（不再有 100 上限），否则抛 VALIDATION_ERROR，消息「计划章数必须是大于 1 的整数」。
+- update()：仅当 patch.plannedChapters !== undefined 时按新规则校验（validatePlanned: patch.plannedChapters !== undefined）；请求未携带时保留旧值，兼容旧数据里已有的 1 或 >100 不报错。create 始终校验。
+- 读取/列表/detail 不校验计划章数，旧数据可正常读取。

@@ -1285,3 +1285,91 @@ html.has-desktop-shell body{overflow:hidden}
   .import-q-head { flex-direction: column; align-items: stretch; }
   .import-q-head .btn { align-self: flex-start; }
 }
+
+
+/* ==========================================================================
+ * v0.4.2 · 默认 1100×720 的比例 / 自适应修复
+ * 原则：不使用 zoom / transform:scale / 文字缩放，不降低任何字号；只调整布局、列宽、换行与间距。
+ * 单书页使用容器查询（以 .report-page 内容宽度为准，而非视口），侧栏 252px 下内容约 796px 时自动重排。
+ * ========================================================================== */
+.report-page { container-type: inline-size; container-name: bookpage; }
+.report-page .book-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 8px 16px; }
+.report-page .book-head .cover { width: 72px; height: 96px; aspect-ratio: 3 / 4; flex: none; align-self: start; }
+.report-page .bh-main { min-width: 0; }
+.report-page .bh-title { overflow-wrap: anywhere; word-break: break-word; }
+.report-page .bh-tags, .report-page .bh-meta, .report-page .bh-time { min-width: 0; }
+.report-page .bh-time { flex-wrap: wrap; }
+.report-page .bh-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; flex: none; min-width: 0; max-width: 360px; }
+.report-page .bh-actions .row { justify-content: flex-end; }
+.report-page .bh-actions .bh-primary-row .btn { flex: 0 0 auto; }
+.report-page .bh-rating { min-width: 0; }
+.report-page .bh-actions > * { max-width: 100%; }
+.bh-note { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.bh-run { overflow-wrap: anywhere; }
+.report-page .an-ov-row { min-width: 0; }
+.report-page .an-ov-field { flex-wrap: wrap; }
+@container bookpage (max-width: 900px) {
+  .report-page .book-head { grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px; }
+  .report-page .bh-actions { grid-column: 1 / -1; align-items: flex-start; max-width: none; width: 100%; flex-direction: row; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .report-page .bh-actions .row { justify-content: flex-start; }
+  .report-page .bh-primary-row { flex: 1 1 auto; }
+  .report-page .bh-actions .bh-mode { flex: 0 1 auto; min-width: 0; }
+  .report-page .bh-actions .bh-mode select { min-width: 132px; max-width: 100%; }
+  .report-page .analysis-override-panel { width: 100%; }
+  .report-page .report-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .report-page .report-side { display: flex; flex-direction: column; gap: 11px; }
+  .report-page .report-side .side-card:last-child { grid-column: auto; }
+  .report-page .ch-dgrid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+}
+@container bookpage (max-width: 560px) {
+  .report-page .dims-grid { grid-template-columns: minmax(0, 1fr); }
+  .report-page .book-head { grid-template-columns: minmax(0, 1fr); }
+  .report-page .book-head .cover { width: 72px; height: 96px; }
+}
+/* 全局 1100×720 走查补充：只加换行/最小宽度，不改字号与整体视觉 */
+.page-head { flex-wrap: wrap; }
+.page-actions { flex-wrap: wrap; max-width: 100%; }
+.book-foot { flex-wrap: wrap; }
+.book-card .book-top { flex-wrap: wrap; }
+.book-card .book-name, .work-title { overflow-wrap: anywhere; }
+.studio-tabs { flex-wrap: wrap; }
+.cmp-books { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.report-tools > *, .ch-toolbar > *, .art-gallery-tools { min-width: 0; }
+.settings-page .about-row { align-items: flex-start; }
+.settings-page .about-row .v, .settings-page .about-row .v .tiny { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+
+/* ==========================================================================
+ * v0.4.2 · 关闭提示框（Electron 关闭拦截 → 应用内样式化弹窗；独立于 ui.js 单模态栈）
+ * ========================================================================== */
+.cd-overlay { position: fixed; inset: 0; z-index: 400; padding: 24px; display: flex; align-items: center; justify-content: center; background: var(--overlay); backdrop-filter: blur(4px); animation: fadeIn .16s ease both; }
+.cd-box { width: min(540px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-lg); padding: 22px 24px 18px; animation: modalIn .18s ease both; font-size: 14px; line-height: 1.6; }
+.cd-head { display: flex; align-items: flex-start; gap: 12px; }
+.cd-ic { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent-text); font-weight: 700; font-size: 20px; line-height: 1; }
+.cd-box.is-confirm .cd-ic { background: var(--warn-soft); color: var(--warn); }
+.cd-head-main { min-width: 0; flex: 1; }
+.cd-title { font-size: 19px; font-weight: 700; line-height: 1.35; margin: 2px 0 0; letter-spacing: -.005em; overflow-wrap: anywhere; }
+.cd-message { font-size: 14px; font-weight: 600; color: var(--ink); margin-top: 4px; overflow-wrap: anywhere; }
+.cd-tasks { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); padding: 10px 12px; }
+.cd-tasks-title { font-size: 12.5px; color: var(--ink-2); font-weight: 600; margin-bottom: 6px; }
+.cd-task-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.cd-task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 1.55; }
+.cd-task-label { font-weight: 600; color: var(--ink); }
+.cd-task-title { color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; }
+.cd-task-state { margin-left: auto; font-size: 12px; color: var(--accent-text); white-space: nowrap; }
+.cd-box.is-confirm .cd-task-state { color: var(--warn); }
+.cd-task-more { font-size: 12px; color: var(--ink-3); }
+.cd-desc { margin: 12px 0 0; font-size: 13px; color: var(--ink-2); line-height: 1.7; }
+.cd-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.cd-actions .btn { white-space: nowrap; min-height: 36px; }
+.cd-note { margin: 10px 0 0; font-size: 12px; color: var(--ink-3); text-align: right; }
+@media (max-width: 520px) {
+  .cd-box { padding: 18px 16px 14px; }
+  .cd-actions .btn { flex: 1 1 auto; }
+}
+
+/* ==========================================================================
+ * v0.4.2 · 受限权限下导出改存的应用内提示（桌面原生保存回退）
+ * ========================================================================== */
+.modal-save-fallback .save-fallback-note { font-size: 13.5px; line-height: 1.7; color: var(--ink); }
+.modal-save-fallback .save-fallback-path { display: block; margin: 2px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--ink); font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; max-height: 160px; overflow: auto; }
+.modal-save-fallback .save-fallback-filename { font-size: 12px; line-height: 1.6; color: var(--ink-2); }

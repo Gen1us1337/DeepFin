@@ -514,3 +514,65 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 
 ### 18.4 已知限制
 - 三个 exe 未做代码签名（SmartScreen 可能提示未知发布者）；NSIS 安装包未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测（未连接真实模型）；本轮真实模型 API 调用 0。
+
+
+---
+
+## 19. v0.4.2 最终打包与桌面 exe 实测（2027-01-01）
+
+### 19.1 窗口与关闭流程（本轮变化）
+- 默认窗口 1100×720（最小 1100×720）；`createWindow()` 以 `screen.getPrimaryDisplay().workArea` + `fitWindowBounds` 夹取并居中；不持久化/不恢复窗口 bounds。
+- 关闭提示框：`main.cjs` 拦截 `close`，通过受控 IPC `close:request / close:respond` 交给渲染层 `public/js/closeDialog.js`（`.cd-box` 应用内弹窗）；有进行中任务（queued/running，`backend.services.tasks.list`）时列出任务并二次确认；1.5s 未应答回退 `dialog.showMessageBox`。标题栏最小化仍直接最小化。
+
+### 19.2 构建记录（输出先到隔离目录）
+- 环境：Windows Server 2019 build 17763、Node v26.15.1、electron-builder 26.18.0、Electron 33.4.11；版本 0.4.2（package/lock、启动器程序集/文件版本 0.4.2.0、settings 兜底 0.4.2）。
+- 命令（§12.2 本地 Electron 分发；清除 `ELECTRON_RUN_AS_NODE` 与代理环境变量、`CSC_IDENTITY_AUTO_DISCOVERY=false`、`ELECTRON_MIRROR`/`ELECTRON_BUILDER_BINARIES_MIRROR` 指 npmmirror）：`node scripts/make-icon.mjs` → `node node_modules/electron-builder/cli.js --win nsis portable --x64 --config.electronDist=node_modules/electron/dist --config.directories.output=tests/.tmp/build-v042/dist`（exit 0，约 10 分钟；日志 `tests/.tmp/build-v042.log`）→ 用系统 `csc.exe` 将 `scripts/launcher/DeepFinLauncher.cs` 编译到 `tests/.tmp/build-v042/dist/知鱼 DeepFin.exe`（0.4.2.0）。
+- 未在构建阶段写入用户 `dist/data`、`dist/.deepfin-runtime`；未杀任何用户进程。
+
+### 19.3 产物（临时构建目录与 dist/）
+
+| 文件 | 字节数 | SHA256 | 说明 |
+|---|---|---|---|
+| `tests/.tmp/build-v042/dist/DeepFin-0.4.2-portable.exe` → `dist/DeepFin-0.4.2-portable.exe` | 80,554,941 | `c7d62ba7dc05c786eb56bfffb1ca613c6ae7bca3c7fa63683c0eb377d847d705` | 便携版（单文件；数据在 exe 同目录 data/），已复制到 dist |
+| `tests/.tmp/build-v042/dist/DeepFin-Setup-0.4.2.exe` → `dist/DeepFin-Setup-0.4.2.exe` | 87,949,792 | `e9efa0d393e3ce2b5ad1992f030d5dafb9aae893e5d30d323c31763e7e305e9b` | NSIS 安装包（当前用户/可选目录；数据 %APPDATA%\DeepFin\data），已复制到 dist |
+| `tests/.tmp/build-v042/dist/知鱼 DeepFin.exe`（新版启动器 0.4.2.0） | 14,336 | `50462a524dbc0e2f4d8c70cce9f10b91cf02816ac08eaf371a254a087578f455` | **复制到 dist 失败**：`dist/知鱼 DeepFin.exe` 正被用户运行中的进程占用（文件锁）；按边界未杀进程，保留旧 0.4.1.0 启动器（14,336 B / `9aed44a23681f95cee856f02c5f91f81f3ac3fd214d01565320d53b30304f4ec`） |
+
+- 说明：旧启动器逻辑与新版相同——在 dist 目录按文件名排序取最后一个 `DeepFin-*-portable.exe`，因此现有 0.4.1.0 启动器会直接启动最新的 `DeepFin-0.4.2-portable.exe`；用户关闭应用后可把 `tests/.tmp/build-v042/dist/知鱼 DeepFin.exe` 复制覆盖 `dist/知鱼 DeepFin.exe` 获得 0.4.2.0 版本信息。
+- 旧 `dist/DeepFin-0.4.1-portable.exe`、`dist/DeepFin-Setup-0.4.1.exe`（及 blockmap）按「不清理用户可能在用的旧 exe」保留，未删除；`dist/data`、`dist/.deepfin-runtime` 未改动。
+
+### 19.4 桌面 exe 自测（v0.4.2 临时构建副本，不写用户 dist/data）
+- 做法：新建 `tests/.tmp/desktop-exe-v042/`，复制临时构建的 `知鱼 DeepFin.exe`（0.4.2.0）与 `DeepFin-0.4.2-portable.exe`，运行 `node tests/ui/desktop-smoke.mjs "tests/.tmp/desktop-exe-v042/知鱼 DeepFin.exe"`；测试后副本目录（含 data/.deepfin-runtime）已清理。测试使用自身随机空闲端口 54592（非 8787），未触碰用户进程与数据。
+- 结果：**9/9 步通过，62.0s**（启动桌面窗口 36.8s）；JS/CSP/console.error 0；6 张 desktop-exe 截图（5 张旧图更新为 1100×720 + 新增 `desktop-exe-close-dialog.png`）。
+  1. 启动启动器 0.4.2.0 → 便携版 → Electron 独立桌面窗口（36.8s）✔
+  2. 页面加载：品牌/书库首屏、preload 只读、圆角+自绘标题栏、**默认窗口 1100×720（CDP/outer 一致）**、书库无横向溢出、JS/CSP 0 ✔
+  3. packaged=true portableMode=true；仅 127.0.0.1:54592；数据目录在副本 ✔
+  4. 桌面窗口内真实导入 TXT（《sample-book》3 章）→ 书卡/侧栏/落盘 ✔
+  5. 单书页：三 tab → 关键词「林晚」本地检索 3 章/高亮/勾选，无模型调用 ✔
+  6. 设置页新布局（通道/16 任务/分析与文笔词表）✔
+  7. 示例数据 + 新建作品 → 对话式创作台 ✔
+  8. 画图工坊（侧栏第 6 项、预设、自由创作、无画图模型引导）✔
+  9. **关闭提示框（v0.4.2）**：标题栏 × → `.cd-box` 应用内弹窗（3 按钮、默认聚焦最小化、含无任务文案、alertdialog/aria-modal）→ 截图 → 取消后页面/后端仍在 → 再开选「最小化到任务栏」（弹窗消失、进程未退出、/health 200、页面可访问）→ 再开选「关闭应用」→ exit code 0、端口 54592 释放 ✔
+- 结果文件 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 测试后核对：用户 `dist/data` mtime 17:00:21 前后未变；`tests/.tmp/desktop-exe-v042` 已清理；`docs/screenshots/` 共 94 张 PNG（82 浏览器 + 6 最终 exe + 6 开发 Electron）。
+
+### 19.5 已知限制
+- 关闭提示框中「有活跃任务时的二次确认」在桌面冒烟中未安全造长任务，由 `tests/close-flow.test.mjs` 单测覆盖核心逻辑；原生 `dialog.showMessageBox` 1.5s 回退未做自动化触发；CDP 在 Electron 33 中不支持 `Browser.getWindowBounds`，最小化以进程/后端/页面存活为证。
+- `dist/知鱼 DeepFin.exe` 仍为 0.4.1.0（文件锁，未杀用户进程）；新版启动器在 `tests/.tmp/build-v042/dist/知鱼 DeepFin.exe`，功能等价且旧启动器会启动最新 0.4.2 portable。
+- 三个 exe 未做代码签名；NSIS 安装包未做自动化安装/卸载验证；desktop-smoke 为无 Key mock 自测（未连接真实模型）；本轮真实模型 API 调用 0。
+
+
+### 19.6 合并收尾更新（终版，以此为准；19.1–19.5 为首轮记录）
+- 版本仍 **0.4.2**（package/lock、启动器程序集 0.4.2.0、settings 兜底不变）；本轮把「原生保存管线（修复保存没权限）」与「计划章数无上限/大纲上限放宽」并入。
+- 终版构建（输出 `tests/.tmp/build-v042/dist`，日志 `tests/.tmp/build-v042c.log`，exit 0）：清 ELECTRON_RUN_AS_NODE/代理 + `CSC_IDENTITY_AUTO_DISCOVERY=false` + 镜像 npmmirror → `electron-builder --win nsis portable --x64 --config.electronDist=node_modules/electron/dist --config.directories.output=tests/.tmp/build-v042/dist` → 系统 csc 编译启动器到临时目录（0.4.2.0）。共构建 3 次（首版 → 合并收尾首轮 → 修复改存弹窗关闭后的终版），都以隔离目录为输出。
+- 终版产物（**三个 exe 本次均已复制到 `dist/`**；首轮曾因用户运行中的旧启动器文件锁复制失败未杀进程，这次旧进程已释放锁，覆盖成功）：
+
+| 文件 | 字节数 | SHA256 | 说明 |
+|---|---|---|---|
+| `dist/DeepFin-0.4.2-portable.exe` | 80,579,592 | `d16f9273d924612b150a3c86af7b06e500a2cb25d8514a1b1ef9d40df5c9ce04` | 便携版（终版） |
+| `dist/DeepFin-Setup-0.4.2.exe` | 87,955,741 | `9886839e7121e1bb1090948f80e1240716e0e8924162dd244991ba5b2c098488` | NSIS 安装包（终版） |
+| `dist/知鱼 DeepFin.exe`（临时目录同文件亦保留） | 14,336 | `67f3ca03f9c528340d4dc25c505f5787f4d993b08cb42eb5e52b32f2d796e55d` | 启动器 0.4.2.0（终版） |
+
+- 桌面自测（终版副本 `tests/.tmp/desktop-exe-v042`，运行后清理；隔离数据与自动端口，不写用户 data，不杀任何用户进程）：**10/10 步通过，65.2s**（启动 35.2s）。新增第 9 步「桌面原生保存」：启动环境带 `DEEPFIN_SAVE_DIR=<副本>/save-out`；POST /taste/questionnaire（无模型 → 本地模板兜底）→ #/taste 导出 Markdown → toast「已保存：我的口味卡片.md」+ `save-out/我的口味卡片.md`（565 字节，开头「# 我的口味卡片」）→ 把 `save-out/我的口味卡片.html` chmod 0444 → 导出 HTML → 写入 EPERM → 自动回退 `data/exports/我的口味卡片.html`（2306 字符，含 `<html>` 与「我的口味卡片」）→ `.modal-save-fallback` 显示「所选位置没有写入权限」、完整路径、复制路径/知道了（路径 13px）→ 截图 `desktop-exe-save-fallback.png` → 点复制路径、知道了关闭弹窗；第 10 步关闭弹窗取消/最小化/关闭应用 → exit 0、端口释放。首次自测 8/9 失败为改存弹窗「知道了」未绑定 closeModal，修 `download.js` 后重打包通过。
+- 其余步骤：默认窗口 1100×720、书库无溢出、导入/单书/设置/创作台/画图工坊通过；7 张 desktop-exe 截图均为 1100×720（含新 `desktop-exe-save-fallback.png` 与 `desktop-exe-close-dialog.png`）。
+- 用户 `dist/data` mtime 17:00:21 前后未变；旧 0.4.1 portable/setup 与 blockmap 保留在 dist（未主动清理）；`dist/win-unpacked` 仍为旧内容。
+- 已知限制：`dialog.showSaveDialog` 原生对话框本身未在无人值守测试中点击（由 `DEEPFIN_SAVE_DIR` 仅测试钩子 + `saveFlow` 单测覆盖目录探测/重名/只读回退）；有活跃任务二次确认与 1.5s 原生回退仅单测；>100 章大纲编辑弹窗未做超大性能优化；三个 exe 未签名；NSIS 未自动化安装/卸载；desktop-smoke 无 Key mock；真实模型调用 0。

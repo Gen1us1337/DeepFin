@@ -802,9 +802,9 @@ await call('/market/install', { method: 'POST', body: JSON.stringify({ id: 'exam
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /projects?status&q&limit(1..200,默认100)&offset` | 列表摘要 `{total,items}`；items 含 `writtenChapters/progressPercent/wordCount/status/writingMode/pacing/hasOutline/outlineConfirmed` 等 |
-| `POST /projects` | 201 `{project}`。body：`title(1..80,必填), inspiration(1..500,必填), genre(≤40), tags(≤10×20), writingMode:'original'|'fanfic', pacing:'collab'|'auto', profileIds(1..6,必填; 'global' 需全局画像已生成, 否则需该书已有档案), profileWeights?(键∈profileIds, 值 0.1..5), fanficSourceBookId(fanfic 必填且书存在; original 忽略置 null), chapterLength(300..8000,默认2500), plannedChapters(1..100,默认12), perspective(≤60,默认'第三人称限知'), rating(≤30,默认'全年龄')`；未知字段 400。初始 `status:'planning'` |
+| `POST /projects` | 201 `{project}`。body：`title(1..80,必填), inspiration(1..500,必填), genre(≤40), tags(≤10×20), writingMode:'original'|'fanfic', pacing:'collab'|'auto', profileIds(1..6,必填; 'global' 需全局画像已生成, 否则需该书已有档案), profileWeights?(键∈profileIds, 值 0.1..5), fanficSourceBookId(fanfic 必填且书存在; original 忽略置 null), chapterLength(300..8000,默认2500), plannedChapters(大于 1 的整数,不设上限,默认12), perspective(≤60,默认'第三人称限知'), rating(≤30,默认'全年龄')`；未知字段 400。初始 `status:'planning'` |
 | `GET /projects/:id` | `{project, stats:{totalChapters,writtenChapters,doneChapters,wordCount,progressPercent}, outline:{exists,confirmed,confirmedAt,chapterCount}}` |
-| `PATCH /projects/:id` | 可改上述字段 + `status∈planning|writing|paused|completed`；有活动任务 → 409（auto_write→`AUTO_WRITE_IN_PROGRESS`，其它→`PROJECT_BUSY`）→ `{project}` |
+| `PATCH /projects/:id` | 可改上述字段 + `status∈planning|writing|paused|completed`；`plannedChapters` 提交时必须是大于 1 的整数（≥2，无上限），请求未携带时保留旧值（兼容旧数据里已有的 1 或 >100，不因旧值报错）；有活动任务 → 409（auto_write→`AUTO_WRITE_IN_PROGRESS`，其它→`PROJECT_BUSY`）→ `{project}` |
 | `DELETE /projects/:id` | 有活动任务 409；成功 `{deleted:true,id}`（递归删除作品目录） |
 | `GET /projects/:id/export?format=txt|md` | 默认 txt；附件响应（非 JSON）：含书名、卷标题、`第 N 章 标题`、已写正文（仅导出有正文章节）；头：`Content-Disposition: attachment; filename="project-<id>.<fmt>"; filename*=UTF-8''<encoded>`、`X-Export-Chapters`、`X-Export-WordCount`、`Cache-Control:no-store`；格式非法 400 |
 | `GET /projects/:id/media/:file` | 图片字节（仅 images/ 白名单 png/jpg/jpeg/webp）；404 JSON；Token 开启时允许 `?token=` |
@@ -823,7 +823,7 @@ POST /api/v1/projects
 |---|---|
 | `POST /projects/:id/outline/generate` | body 可 `{instructions?≤2000}`（未知字段 400）；返回 202 `{taskId,status,task}`（任务 type `outline_generate`，meta.projectId；进度经 `GET /tasks/:id`、SSE `/tasks/:id/events` 或 `/events?channel=project:<id>`）。已有活动任务 → 409 `PROJECT_BUSY`；未配置文本模型 → 400 `MODEL_NOT_CONFIGURED`。任务 result：`{projectId,chapterCount,volumeCount,confirmedAt,requiresConfirm,warnings,model}`。失败（04 输出无效重试一次仍失败）→ 任务 failed（`MODEL_BAD_RESPONSE`） |
 | `GET /projects/:id/outline` | `{outline}`（叠加章节状态）；无大纲 404 `OUTLINE_NOT_FOUND` |
-| `PUT /projects/:id/outline` | body 仅允许 `volumes,storyCore,mainPlot,foreshadowing`；volumes 1..20 卷、每卷 ≥1 章、总章 ≤100、title 必填 ≤120、targetWords 100..10000；带已有章节 id 保留正文/版本，重复 id 400；**collab 编辑后 confirmedAt=null（需重新确认），auto 自动确认**；storyCore/mainPlot/foreshadowing 同步进故事圣经并记 history `outline_edit`；返回 `{outline}`；有活动任务 409 |
+| `PUT /projects/:id/outline` | body 仅允许 `volumes,storyCore,mainPlot,foreshadowing`；volumes ≥1 卷、每卷 ≥1 章、title 必填 ≤120、targetWords 100..10000；**卷数/章节总数上限随作品 `plannedChapters` 放宽**：`maxChapters = max(100, plannedChapters, 现有大纲章节数)`、`maxVolumes = max(20, maxChapters, 现有卷数)`（例如计划 250 章可保存 25 卷/120 章；超过上限返回 400 并提示最多多少卷/章）；带已有章节 id 保留正文/版本，重复 id 400；**collab 编辑后 confirmedAt=null（需重新确认），auto 自动确认**；storyCore/mainPlot/foreshadowing 同步进故事圣经并记 history `outline_edit`；返回 `{outline}`；有活动任务 409 |
 | `POST /projects/:id/outline/confirm` | 标记已确认（已有 confirmedAt 保留）；`{outline}`；无大纲 404 |
 
 - 04 输入：作品信息 + 口味档案 +（同人）原书简介/前文节选/口味档案或（原创）风格参照 + `预计 N 章 / 每章 M 字`；输出 JSON 经清洗为 storyCore/mainPlot/characters/world/foreshadowing/volumes。生成/编辑同时重写 `chapters.json`（新章节 status=pending）并初始化 story-bible（保留旧 history/图片）；生成时删除被移除章节的版本文件并重置滚动摘要；作品 status → writing。auto pacing 生成后大纲自动确认。

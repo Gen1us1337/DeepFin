@@ -594,7 +594,7 @@ test('08 编辑与对话式创作：续写/重写/扩写/润色、快捷指令�
     r = await api(`/api/v1/projects/${pid}/chat`, { method: 'POST', body: { message: '重写一下', action: 'rewrite', chapterId: cids[2] } });
     assert.equal(r.status, 200); // cids[2] 已被上一步写好；改用新项目验证空章报错见下
     // 新建只有 1 章、未写正文的项目验证 rewrite 空章报错
-    const p2 = await newProject(api, { title: '空章项目', plannedChapters: 1 });
+    const p2 = await newProject(api, { title: '空章项目', plannedChapters: 2 });
     const pid2 = p2.body.data.project.id;
     const o2 = await makeOutline(api, pid2);
     r = await api(`/api/v1/projects/${pid2}/chat`, { method: 'POST', body: { message: '重写一下', action: 'rewrite', chapterId: o2.cids[0] } });
@@ -1363,13 +1363,13 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
   try {
     // 启动后非阻塞自动检查一次
     await waitUntil(() => ghCalls.length >= 1, { timeoutMs: 4000, label: 'startup update check' });
-    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.4\.1/);
+    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.4\.2/);
     assert.equal(ghCalls[0].headers.Accept, 'application/vnd.github+json');
     let r = await api('/api/v1/update/check?force=0');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.ok, true);
     let d = r.body.data;
-    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.4.1'); assert.equal(d.latestVersion, '0.5.0'); assert.equal(d.hasUpdate, true);
+    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.4.2'); assert.equal(d.latestVersion, '0.5.0'); assert.equal(d.hasUpdate, true);
     assert.equal(d.releaseName, '知鱼 DeepFin 0.5.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
     assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.5.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
     assert.ok(d.checkedAt);
@@ -1391,7 +1391,7 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     assert.equal(r.status, 200); assert.equal(r.body.ok, true);
     d = r.body.data;
     assert.equal(d.status, 'no_release'); assert.equal(d.hasUpdate, false); assert.equal(d.latestVersion, null);
-    assert.equal(d.currentVersion, '0.4.1'); assert.ok(d.error);
+    assert.equal(d.currentVersion, '0.4.2'); assert.ok(d.error);
     // 离线 → offline
     mode = 'offline';
     r = await api('/api/v1/update/check?force=1');

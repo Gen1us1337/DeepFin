@@ -99,3 +99,14 @@ $ node tests/ui/desktop-smoke.mjs
 - v0.3.1 最终 exe 实测：9/9 步通过（48.7s，启动 29.7s），书卡/侧栏删除入口断言通过，5 张 desktop-exe 截图更新为 v0.3.1；docs/screenshots 共 61 张；见 docs/DESKTOP.md §15。
 
 - v0.3.2 最终 exe 实测：9/9 步通过（50.0s，启动 33.1s），5 张 desktop-exe 截图更新为 v0.3.2；原 dist/data 未写入；见 docs/DESKTOP.md §16。
+
+
+## v0.4.2 增补（10 步）
+- `connectToApp` 不再设置 `Emulation.setDeviceMetricsOverride 1440×900`，保留真实默认窗口 1100×720（5 张 desktop-exe 截图随之变为 1100×720）。
+- 第 2 步新增：读取 `window.outerWidth/outerHeight/innerWidth/innerHeight` 与（可用时）CDP `Browser.getWindowForTarget/Browser.getWindowBounds`，断言默认窗口 1100×720；断言文档与 #main 无横向溢出（书库页）。
+- 原「关闭窗口」步骤替换为第 10 步「关闭提示框（v0.4.2）」：点标题栏 `[data-win="close"]` → 等 `#closeDialogRoot .cd-box`（3 按钮、默认聚焦最小化、alertdialog/aria-modal、文案含无任务提示）→ 截图 `docs/screenshots/desktop-exe-close-dialog.png` → 点取消（弹窗消失、页面/后端仍可用）→ 再开 → 点「最小化到任务栏」（弹窗消失、进程未退出、/health 200；尽量读 CDP windowState）→ 再开 → 点「关闭应用」→ 等进程退出且 exit code 0、后端端口释放。兜底 `killTree(child.pid)` 仅作用于本测试启动的子进程（不触碰用户进程）。
+
+
+## v0.4.2 合并收尾增补（原生保存导出步骤，共 10 步）
+- 启动环境新增 DEEPFIN_SAVE_DIR=<exe 目录>/save-out（测试钩子：跳过原生保存对话框直接落盘，走同一写入/回退逻辑），启动前创建该目录；cleanupCandidates/清理白名单加入 save-out（仅 exe 目录下）。
+- 新增「桌面原生保存（v0.4.2）」步骤（位于画图工坊之后、关闭提示框之前）：API POST /taste/questionnaire 生成临时画像 → #/taste 等导出按钮可用 → 点「导出 Markdown」→ 断言 toast「已保存：我的口味卡片.md」且 save-out/我的口味卡片.md 存在、开头「# 我的口味卡片」→ 把 save-out/我的口味卡片.html 设为只读（chmod 0444）→ 点「导出 HTML 卡片」→ 写入 EPERM → 自动回退 data/exports/我的口味卡片.html → 断言 .modal-save-fallback 显示「所选位置没有写入权限」、完整路径等于 <dataDir>/exports/我的口味卡片.html、含「复制路径」「知道了」按钮、路径字体 13px；HTML 文件存在且含 <html 与「我的口味卡片」→ 截图 docs/screenshots/desktop-exe-save-fallback.png → 点复制路径（等待含「复制」toast，失败容错）→ 点知道了关闭弹窗；JS/CSP 0。

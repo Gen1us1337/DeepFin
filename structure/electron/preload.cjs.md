@@ -38,3 +38,15 @@ if (window.deepfinDesktop?.isDesktop) console.log('运行在知鱼 DeepFin 桌�
 ### 限制
 - 仅接受受控频道；payload 只保留 preference/theme 字段；主题/窗口控制仅作用于发起请求的窗口。
 
+
+
+## v0.4.2 增补（关闭提示框受控频道）
+- `deepfinDesktop` 新增两个受控方法（仍 contextIsolation+sandbox，不暴露 ipcRenderer）：
+  - `onCloseRequest(cb) -> unsubscribe`：订阅主进程 `close:request`，回调收到关闭提示 payload；非函数返回空函数。
+  - `respondClose(payload)`：仅接受 `choice ∈ ['minimize','close','cancel']`（其他忽略），以 `ipcRenderer.send('close:respond', { choice, confirm: payload?.confirm === true })` 回传。
+  - `onCloseDismiss(cb) -> unsubscribe`：订阅主进程 `close:dismiss`（原生回退对话框完成最小化/取消后，通知渲染层收起残留的关闭提示框）。
+- 调用方：`public/js/closeDialog.js`（由 `app.js` 的 `initDesktopShell()` 初始化）。
+
+
+## v0.4.2 合并收尾增补（保存桥 saveFile）
+- deepfinDesktop.saveFile(payload) -> Promise：仅接受 data 为 ArrayBuffer 或 TypedArray（否则返回 {saved:false,error:'文件内容无效'}）；filters 仅保留 {name, extensions[]}；以 ipcRenderer.invoke('file:save', {suggestedName, filters, data}) 交给主进程。仍不暴露 ipcRenderer/fs；渲染层无法指定任意保存路径（DEEPFIN_SAVE_DIR 仅来自主进程环境变量）。

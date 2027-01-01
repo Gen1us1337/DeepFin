@@ -12,6 +12,7 @@ import {
   analysisStepIndex, emit, copyWithToast, fmtWords,
 } from '../ui.js';
 import { openQuestionnaireModal } from '../questionnaire.js';
+import { saveBlob } from '../download.js';
 
 const REBUILD_STEPS = ['读取单书报告', '聚合口味偏好', '生成全局画像', '保存'];
 
@@ -95,14 +96,9 @@ export async function renderTaste(container, ctx) {
     if (res?.submitted && ctx.isActive()) await loadView(false);
   };
 
-  const downloadText = (filename, content, mime) => {
+  const downloadText = async (filename, content, mime) => {
     const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = filename; a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { try { a.remove(); } catch { /* ignore */ } URL.revokeObjectURL(url); }, 1500);
+    return saveBlob(blob, filename);
   };
 
   const buildCardData = () => {
@@ -212,16 +208,18 @@ ul li{margin:3px 0}
 </main></body></html>`;
   };
 
-  const exportCard = (kind) => {
+  const exportCard = async (kind) => {
     const d = buildCardData();
     if (!d) { toast('还没有可导出的口味画像：先做口味问卷，或分析至少一本书', 'warn'); return; }
-    if (kind === 'html') {
-      downloadText('我的口味卡片.html', cardHtml(d, state.exportTheme === 'dark' ? 'dark' : 'light'), 'text/html;charset=utf-8');
-      toast('已导出口味卡片（HTML，可打印/另存为 PDF 或图片）', 'success');
-    } else {
-      downloadText('我的口味卡片.md', cardMarkdown(d), 'text/markdown;charset=utf-8');
-      toast('已导出口味卡片（Markdown）', 'success');
-    }
+    try {
+      if (kind === 'html') {
+        const r = await downloadText('我的口味卡片.html', cardHtml(d, state.exportTheme === 'dark' ? 'dark' : 'light'), 'text/html;charset=utf-8');
+        if (!r?.desktop) toast('已导出口味卡片（HTML，可打印/另存为 PDF 或图片）', 'success');
+      } else {
+        const r = await downloadText('我的口味卡片.md', cardMarkdown(d), 'text/markdown;charset=utf-8');
+        if (!r?.desktop) toast('已导出口味卡片（Markdown）', 'success');
+      }
+    } catch (e) { toast(errorText(e), 'error'); }
   };
 
   const timelineHtml = (items) => {

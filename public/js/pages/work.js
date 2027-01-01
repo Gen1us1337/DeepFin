@@ -685,6 +685,11 @@ export async function renderWork(container, ctx) {
     if (!st.outline) return;
     const draft = { storyCore: clone(st.outline.storyCore || {}), mainPlot: clone(st.outline.mainPlot || {}), volumes: clone(asArray(st.outline.volumes)), foreshadowing: clone(asArray(st.outline.foreshadowing)) };
     if (draft.volumes.length === 0) draft.volumes.push({ title: '正文', chapters: [] });
+    // v0.4.2：卷/章上限随作品计划章数放宽（至少 100 章/20 卷，不设固定 100 章上限；同时容纳既有大纲）
+    const plannedForOutline = Number(st.project?.plannedChapters) || 0;
+    const existingOutlineChapters = draft.volumes.reduce((n, v) => n + asArray(v.chapters).length, 0);
+    const maxOutlineChapters = Math.max(100, plannedForOutline, existingOutlineChapters);
+    const maxOutlineVolumes = Math.max(20, maxOutlineChapters, draft.volumes.length);
     let el = null; let err = ''; let saving = false;
     const html = () => {
       const coreFields = [['logline', '核心卖点 / 一句话'], ['theme', '主题'], ['hook', '钩子 / 卖点']];
@@ -695,7 +700,7 @@ export async function renderWork(container, ctx) {
           <h3 class="ol-h">故事设定</h3>
           <div class="grid-2">${coreFields.map(([k, l]) => `<div class="field"><label class="f-label">${l} <span class="opt">≤300 字</span></label><textarea class="input" rows="2" data-ol-core="${k}" maxlength="300">${esc(draft.storyCore[k] || '')}</textarea></div>`).join('')}</div>
           <details class="wm-adv"><summary>主线节拍（六段）</summary><div class="grid-2 u-mt8">${beatFields.map(([k, l]) => `<div class="field"><label class="f-label">${l}</label><textarea class="input" rows="2" data-ol-beat="${k}" maxlength="500">${esc(draft.mainPlot[k] || '')}</textarea></div>`).join('')}</div></details>
-          <h3 class="ol-h">分卷分章 <span class="tiny muted">每卷至少 1 章，最多 20 卷 / 100 章</span></h3>
+          <h3 class="ol-h">分卷分章 <span class="tiny muted">每卷至少 1 章；上限随计划章数放宽（最多 ${maxOutlineVolumes} 卷 / ${maxOutlineChapters} 章）</span></h3>
           ${draft.volumes.map((v, vi) => `<div class="ol-vol" data-ol-vol-block="${vi}">
             <div class="row between gap-6"><input class="input" data-ol-vol="title" data-vi="${vi}" value="${esc(v.title || '')}" placeholder="卷标题" maxlength="80" aria-label="第 ${vi + 1} 卷标题"><button type="button" class="icon-btn sm" data-ol-action="del-volume" data-vi="${vi}" title="删除本卷" ${draft.volumes.length <= 1 ? 'disabled' : ''}>${icon('trash')}</button></div>
             ${asArray(v.chapters).map((c, ci) => `<div class="ol-chapter">
@@ -705,7 +710,7 @@ export async function renderWork(container, ctx) {
             </div>`).join('') || '<div class="tiny muted">这一卷还没有章节，点击下方添加。</div>'}
             <button type="button" class="btn ghost sm" data-ol-action="add-chapter" data-vi="${vi}">${icon('plus')} 在本卷添加章节</button>
           </div>`).join('')}
-          <button type="button" class="btn secondary sm" data-ol-action="add-volume" ${draft.volumes.length >= 20 ? 'disabled' : ''}>${icon('plus')} 添加一卷</button>
+          <button type="button" class="btn secondary sm" data-ol-action="add-volume" ${draft.volumes.length >= maxOutlineVolumes ? 'disabled' : ''}>${icon('plus')} 添加一卷</button>
         </div>
         <div class="modal-foot"><button type="button" class="btn ghost" data-ol-action="cancel" ${saving ? 'disabled' : ''}>取消</button><button type="button" class="btn primary" data-ol-action="save" ${saving ? 'disabled' : ''}>${saving ? '<span class="spinner sm"></span> 保存中…' : `${icon('check')} 保存大纲`}</button></div>`;
     };
@@ -725,15 +730,15 @@ export async function renderWork(container, ctx) {
           const btn = ev.target.closest('[data-ol-action]'); if (!btn || btn.disabled) return;
           const action = btn.dataset.olAction; const vi = Number(btn.dataset.vi); const ci = Number(btn.dataset.ci);
           if (action === 'cancel') { if (!saving) closeModal(); return; }
-          if (action === 'add-chapter') { if (draft.volumes[vi]) draft.volumes[vi].chapters.push({ title: '', goal: '', keyEvent: '', endHook: '', targetWords: Number(st.project.chapterLength) || 2500 }); paint(); return; }
+          if (action === 'add-chapter') { const curTotal = draft.volumes.reduce((n, v) => n + asArray(v.chapters).length, 0); if (curTotal >= maxOutlineChapters) { toast(`章节总数不能超过 ${maxOutlineChapters} 章`, 'warn'); return; } if (draft.volumes[vi]) draft.volumes[vi].chapters.push({ title: '', goal: '', keyEvent: '', endHook: '', targetWords: Number(st.project.chapterLength) || 2500 }); paint(); return; }
           if (action === 'del-chapter') { const v = draft.volumes[vi]; if (v && v.chapters.length > 1) v.chapters.splice(ci, 1); else { toast('每一卷至少保留 1 章', 'warn'); } paint(); return; }
-          if (action === 'add-volume') { if (draft.volumes.length < 20) { draft.volumes.push({ title: `第 ${draft.volumes.length + 1} 卷`, chapters: [{ title: '', goal: '', keyEvent: '', endHook: '', targetWords: Number(st.project.chapterLength) || 2500 }] }); paint(); } return; }
+          if (action === 'add-volume') { if (draft.volumes.length < maxOutlineVolumes) { draft.volumes.push({ title: `第 ${draft.volumes.length + 1} 卷`, chapters: [{ title: '', goal: '', keyEvent: '', endHook: '', targetWords: Number(st.project.chapterLength) || 2500 }] }); paint(); } return; }
           if (action === 'del-volume') { if (draft.volumes.length <= 1) return; draft.volumes.splice(vi, 1); paint(); return; }
           if (action === 'save') {
             if (saving) return; err = '';
             const total = draft.volumes.reduce((n, v) => n + v.chapters.length, 0);
-            if (draft.volumes.length === 0 || draft.volumes.length > 20) { err = '卷数需在 1~20 之间。'; paint(); return; }
-            if (total === 0 || total > 100) { err = '章节总数需在 1~100 之间。'; paint(); return; }
+            if (draft.volumes.length === 0 || draft.volumes.length > maxOutlineVolumes) { err = `卷数需在 1~${maxOutlineVolumes} 之间。`; paint(); return; }
+            if (total === 0 || total > maxOutlineChapters) { err = `章节总数不能超过 ${maxOutlineChapters} 章。`; paint(); return; }
             for (let i = 0; i < draft.volumes.length; i++) { const v = draft.volumes[i]; if (!String(v.title || '').trim()) { err = `第 ${i + 1} 卷缺少卷标题。`; paint(); return; } if (v.chapters.length === 0) { err = `第 ${i + 1} 卷至少需要 1 章。`; paint(); return; } for (const c of v.chapters) { if (!String(c.title || '').trim()) { err = '章节标题不能为空。'; paint(); return; } const tw = Number(c.targetWords); if (!Number.isFinite(tw) || tw < 100 || tw > 10000) { err = '目标字数需在 100~10000 之间。'; paint(); return; } } }
             saving = true; paint();
             try {
@@ -1238,7 +1243,7 @@ export async function renderWork(container, ctx) {
       const url = `${base}/export?format=${encodeURIComponent(format)}`;
       toast(`正在生成导出文件…`, 'info');
       const r = await downloadWithAuth(url, { fallbackName: fallback });
-      toast(`已开始下载：${r.filename}`, 'success');
+      if (!r?.desktop) toast(`已开始下载：${r.filename}`, 'success');
     } catch (e) { toast(errorText(e), 'error'); }
   }
 
@@ -1247,7 +1252,7 @@ export async function renderWork(container, ctx) {
     try {
       toast('正在生成单章 TXT…', 'info');
       const r = await downloadWithAuth(`${base}/chapters/${encodeURIComponent(cv.chapterId)}/export?format=txt`, { fallbackName: 'chapter.txt' });
-      toast(`已开始下载：${r.filename}`, 'success');
+      if (!r?.desktop) toast(`已开始下载：${r.filename}`, 'success');
     } catch (e) { toast(errorText(e), 'error'); }
   }
 
