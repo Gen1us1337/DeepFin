@@ -541,3 +541,24 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 
 
 - 最终产物与桌面自测：DeepFin-0.3.2-portable.exe 80,525,359 B / 4940ac9208ee340ea6ed0452e7e6c97732f94a30fd221f8abd3c69bfda202023；DeepFin-Setup-0.3.2.exe 87,892,431 B / eb4bdca70207392257775e213f4f9fee864d858aa9fbc54066abed2144640e37；知鱼 DeepFin.exe 14,336 B / e2eb0dba7c29f179ff14de24495ce3c7e9437e5e8a6405bcbe8ff00825ea4fb3（0.3.2.0）；desktop-smoke 9/9（50.0s），原 dist/data 未写入；详见 docs/DESKTOP.md §16。
+
+---
+
+## 24. v0.4.0：口味分析增强的验证与发布核查
+
+### 24.1 统一验证（阶段最后一步一次性执行）
+- `npm test`（`node --test --test-concurrency=1`）：**147/147 通过**（94.8s；旧 140 + 新增 `tests/v040-taste-enhance.test.mjs` 7 用例；首次全量发现 update-check 夹具 URL 仍 v0.4.0 → 修正为 v0.5.0 后通过）。测试覆盖：评分/说明同步与校验、章节编辑/404/400/manualEdited/analyzedAt 保留/stale、反馈仅保存不改 manualEdited + 重新总评校准提示与保留、忽略章节全环节（进度/列表/拒绝分析/关键词 ignored/总评排除/stats/例句过滤/恢复 stale）、版本自动备份/上限 10/恢复/恢复前备份/404、对比交集差异/时间线/参数校验、全局提示词评分加权与 rebuild、问卷（校验/本地模板兜底/重做历史/清空/模型生成/注入）、提示词校准位置与工具函数。
+- 浏览器 E2E（`tests/ui/real-ui.mjs`）：**44/44 步通过**（233.4s；本轮保存 67 张截图；`docs/screenshots/` 共 **78 张** PNG）：新增 3 步——书页（导入评分弹窗/头部评分说明/报告原地编辑保留引文/反馈/雷点 ×/删除条目/历史版本预览与内联确认恢复+恢复前备份）、章节分析（编辑弹窗/忽略与恢复/总评过期）、我的口味（第二本书 API 分析→自动对比/时间线→Blob 校验 Markdown 与暗色自包含 HTML→问卷 10 题选择提交→临时画像显示）。JS 异常 0 / CSP 违规 0 / 非预期 console.error 0（2 条预期内 401/409 网络日志）。第一次运行因 `.dim-card` 现在固定 5 张（新增偏好情节类型卡）导致旧断言 `length===4` 超时，更新为 5 后通过；失败截图 `_fail.png` 已清理。
+- 桌面 exe：见 `docs/DESKTOP.md §17`（v0.4.0 构建与 desktop-smoke）。
+- 真实 API 调用：**0**（全部用 mock 上游或直接写入 bookStore/profile 夹具；未使用 `.env.local` 密钥，未动用户 `dist\data`）。
+- 安全/数据：密钥扫描与暂存区检查见复查记录；不提交 dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*；`research/notes/07-冷启动口味问卷设计.md` 与 `research/README.md`/`sources.md`（文心/算盘）一并提交。
+
+### 24.2 问卷题目
+- 占位题已被 `research/notes/07-冷启动口味问卷设计.md` §5 的文心核心 10 题替换（版本 `wenxin-2027-01-01`）；替换仅改 `src/taste/questionnaireQuestions.js` 数据 + 版本号，渲染/校验/摘要/服务/API/测试未改逻辑；通用渲染器补充了选项 `hint` 小字显示。后续再换题目步骤见 `structure/taste/questionnaireQuestions.js.md`。
+
+### 24.3 未做/限制
+- 未推 GitHub、未建 Release（按边界由 Chief 负责）；未运行真实模型冒烟（评分加权/问卷/校准只在 mock 与提示词层面验证，不验证模型输出质量）。
+- 未做 NSIS 自动化安装/卸载；exe 未签名；问卷未收集「其他」自由文本（按普通选项记录）；未实现分步/条件跳题；未做历史版本逐字 diff（仅总体画像 + 各层条目数对比）。
+- 多书对比的标签匹配为精确字符串（不做同义词合并）；归档仅保留最近 10 版；章节记录不支持删除整条（只能清空字段）。
+
+

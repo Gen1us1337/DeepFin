@@ -1849,3 +1849,64 @@ v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的
 - `tests/chapter-read-perf.test.mjs`：320 章 `_plainChapters` getChapters=1、readChapterTextFile=0、readChapterTextFiles=1、预检 getChapters=0；损坏 chapters.json 时 manifest 快路径方法仍成功；缺失 txt/回退/改名同步。
 - 真实 536 章副本（`tests/smoke/real-bigbook.mjs`）：`GET /books/:id` 218ms；`POST /books/:id/analyze` 38ms（任务 1170ms 到 3% preparing；首批 3 章 5746ms 到 5%）；`POST /books/:id/summarize` 20ms（469ms 到 68% summarizing，最终 completed 100%）。详见 docs/DEVELOPMENT.md §23 与 docs/RELEASE_NOTES_v0.3.2.md。
 
+
+---
+
+## 23. v0.4.0：口味分析增强（报告/章节编辑、忽略、版本、对比、问卷、评分说明）
+
+> 所有接口仍为同源 `/api/v1`、仅本机 127.0.0.1；请求/响应沿用 `{ok:true,data}` / `{ok:false,error:{code,message,details?}}`；本版本真实模型调用 0（测试/mock）。
+
+### 23.1 书籍 meta 与 `PATCH /api/v1/books/:id`
+- 新增字段（`GET /books`、`GET /books/:id`、`PATCH` 返回的 `book`）：`userRating`（1–5 整数或 `null` 未评分）、`userNote`（≤1000 字，trim）、`userMetaUpdatedAt`（ISO，评分/说明最近更新时间）。`analysis` 新增 `autoSupplementText`（上次生成的系统块文本）与 `ignoredChapters`（升序去重整数数组）。
+- `PATCH` 允许字段新增 `userRating`、`userNote`；`userRating` 非 1–5 整数/null → 400（`details.field='userRating'`）；`userNote` 非字符串/超 1000 字 → 400。
+- 写入行为：调用 `computeMetaSupplementUpdate`：
+  - 未评分且说明为空 → 无系统块；否则在 `analysis.supplement` 末尾维护系统块 `【我的评分与说明（系统生成，随评分/说明自动更新）】\n我的评分：★★★★☆（4/5）\n我的说明：…`；
+  - 上次块（`autoSupplementText`）仍在 supplement 中 → 原地替换（新块为空则移除）；找不到（用户改过）→ 追加新块，不覆盖手写；手写补充始终保留；
+  - 同步写 `analysis.autoSupplementText`、`analysis.supplementUpdatedAt`、`analysis.userMetaUpdatedAt`；含系统块超过 4000 字 → 400；
+  - 仅传 `analysis.supplement` 时按旧语义保存，并重新同步既有系统块。
+- 响应示例：`{book:{..., userRating:4, userNote:"…", analysis:{supplement:"手写…\n\n【我的评分与说明…】…", autoSupplementText:"【…】…"}}}`。
+
+### 23.2 报告原地编辑/删除 + 结论反馈 + 历史版本
+- 原地编辑/删除复用 `PUT /api/v1/books/:id/profile`（body 只含发生变化的那一层完整数组或 `overall`/`feedback`；未改字段不传；引文按现有 `applyManualProfileEdit` 规则继承/显式回传）。
+- `PUT /profile` 新增允许字段 `feedback`：数组 ≤100，条目 `{target:'overall'|'style'|'structure'|'content'|'avoids'|'plot_type', label:1..80, verdict:'up'|'down', at?:ISO}`；按 `target+label` 去重；非法 400。**仅提交 feedback** 不算手动编辑：不改 `manualEdited/manualEditedAt/manualEditCount`、不创建版本；仍重建 `report.md` 并返回 `{profile, changes, summary}`。
+- 语义：`verdict:'down'`（不准）会在下一次整本/逐章/总评时作为「用户校准反馈」注入提示词（user 末尾）；新档案保留旧 `feedback`；`up`（准）只记录不注入。
+- 新增历史版本接口：
+  - `GET /books/:id/profile/versions` → `{bookId, items:[{id, createdAt, reason, title, analyzedAt, manualEdited, manualEditedAt, basedOn, totalChapters, summary:{overall, counts:{style,structure,content,avoids,plotTypes,styleScores,povStyles,feedback}, …}}]}`（从新到旧，不含完整 profile；保留最近 10 版）。
+  - `GET /books/:id/profile/versions/:vid` → `{version:{id, createdAt, reason, profile, summary, …}}`；vid 格式非法/不存在/已清理 → 404 `PROFILE_VERSION_NOT_FOUND`。
+  - `POST /books/:id/profile/versions/:vid/restore` → `{profile, restoredFrom, backupId, summary}`；恢复前先把当前档案快照（reason `恢复前自动备份`），再写回旧档案并重建 report/meta；分析任务进行中 → 409 `ANALYSIS_IN_PROGRESS`。
+- 自动快照点：`_finalizeProfile` 覆盖前（`整本重新分析前` / `自动总评前` / `总评前`）、手动编辑保存前（`手动修改前`，仅 feedback 例外）、恢复前（`恢复前自动备份`）。快照目录 `data/books/<id>/profile-versions/`。
+
+### 23.3 章节级分析结果手动编辑
+- `PUT /api/v1/books/:id/chapters/:index/analysis`（body 为 result 字段 patch，≤128KB）：
+  - 白名单：`summary`(≤200)、`sceneType`（归一化场景枚举）、`plotPoints/characters/plotTypes/cautions`（字符串数组；清空/删条允许；上限 20×100/40/30/120）、`style/structure`（≤12 条 `{aspect, observation≤200}`）、`quotes`（≤20 条 `{text≤400, tag?, source?}`，手动文本不校验原文；source 缺省 `第 N 章`）、`anchor`（字符串/`{text}`/null）。
+  - 不允许改 `index/status/analyzedAt/model/degraded/stats/cliche` 等；未知字段 → 400；记录不存在或未完成 → 404 `CHAPTER_ANALYSIS_NOT_FOUND`；分析任务进行中 → 409。
+  - 保存后 `record.manualEdited=true`、`record.manualEditedAt`，保留原 `analyzedAt`；若有改动且已有 profile → `meta.analysis.profileStale=true` + `profileStaleAt`（不改 profile）；响应 `{record, changes, profileStale, meta}`。
+- 读取：`GET /chapters/:index/analysis` 与 `GET /chapter-analyses` 的 items 新增 `ignored`、`manualEdited`、`manualEditedAt`；忽略章节 status 为 `ignored`（`GET /chapter-analyses?status=ignored` 可筛选；counts 含 `ignored`）。
+
+### 23.4 章节忽略 / 恢复（S2）
+- `PUT /api/v1/books/:id/chapters/:index/ignored`，body `{ignored:boolean}`（其他字段 400；任务进行中 409；index 越界 404）。响应 `{bookId, index, ignoredChapters, ignored, changed, profileStale}`。
+- 行为：存 `meta.analysis.ignoredChapters`；被忽略章节在 `chapterProgress` 视作 skipped（`skipped/ignored` 计数，不计 need/pending/done）；`startAnalysis` 预检跳过；`startChapterAnalysis` 拒绝（400）；整本分析排除文本；总评 reduce 只取未忽略的 done 章节（`stats.totalChapters` = 未忽略数、新增 `stats.ignoredChapters`）；例句抽取不取忽略章节；关键词检索结果标 `ignored:true`（响应新增 `ignoredChapters`），前端默认不勾选；忽略/恢复后已有 profile → `profileStale=true`。
+
+### 23.5 多书对比与时间线（S4，纯本地）
+- `GET /api/v1/taste/compare?ids=a,b`（2–4 本不同书）→ `{books, comparison:{ids, plotTypes, avoids, stylePrefs, styleDimensions}, timeline}`：
+  - `books[i]`：`{bookId,title,author,rating,note,wordCount,chapterCount,analyzedAt,importedAt,overall,plotTypes,avoids,styleScores,stylePrefs}`；
+  - `plotTypes/avoids/stylePrefs`：`{shared, partial:[{value,count,books}], unique:{bookId:[…]}}`；
+  - `styleDimensions`：`{dimension, rows:[{bookId,score,weight}], avg, min, max, spread, shared}`（按 spread 降序）；
+  - `timeline`：已分析真实书按 analyzedAt 升序 `{bookId,title,author,rating,note,analyzedAt,importedAt,wordCount,chapterCount,overall,topPlotTypes,avoids}`。
+  - 错误：ids 数量/重复非法 400；书不存在 404 `BOOK_NOT_FOUND`；无 profile 400 `PROFILE_NOT_FOUND`；不带 ids 只返回 `{books:[], comparison:null, timeline}`。
+
+### 23.6 冷启动口味问卷（S5）
+- `GET /api/v1/taste/questionnaire` → `{questionnaire:{id,version,title,intro}, questions, answers, summary, profile, updatedAt, model, fallback, historyCount, history}`（当前版本 `wenxin-2027-01-01`，10 题核心版；题目在 `src/taste/questionnaireQuestions.js` 可替换）。
+- `POST /api/v1/taste/questionnaire`，body `{answers:{questionId: 选项id数组|选项id|数字|字符串}, override?}`（其他字段 400；未知题目/无效选项/超 maxSelect → 400）：
+  - 校验 → 中文种子摘要 → `llm.ensureConfigured('taste.global')` → `buildQuestionnaireMessages` → 生成临时全局画像（`source:'questionnaire'`, `provisional:true`, `questionnaireVersion`, `generatedAt`）；
+  - 未配置模型或鉴权失败 → 本地模板兜底（`fallback:true`, `model:'local-template'`, `warnings` 提示）；其他模型错误上抛；
+  - 保存到 `data/taste/questionnaire.json`（`current` 覆盖，`history` 追加时间/模型/fallback/摘要并保留最近 20 条）；响应 `{state, profile, summary, model, fallback, warnings}`。
+- `DELETE /api/v1/taste/questionnaire` → 清空 current（history 记录 cleared）。
+- `GET /api/v1/taste/global` 响应新增 `questionnaire`（同 GET 问卷状态，无则 null）；`analyzedBooks` 新增 `importedAt/rating/note/overall/topPlotTypes/styleScores`；`global.books` 新增 `rating/note`。
+- 注入：无真实全局画像时 `globalTaste.injectionProfile()` 返回问卷临时画像（`provisional:true, source:'questionnaire'`）；有真实画像时附 `questionnaire_summary`（逐章/整本/总评提示词以「问卷补充（仅供参考）」使用，受精简上下文长度限制）；`POST /taste/rebuild` 的 03 提示词附带问卷种子摘要（【问卷参考】；书籍为主、问卷补充、用户补充最高）。
+
+### 23.7 全局提示词评分加权（需 `POST /taste/rebuild` 或下次分析自动归纳生效）
+- `GLOBAL_SYSTEM` 新增规则 9/10；每本书报告附带 `rating`、`note`、`profileSummary`；规则：4–5 星权重更大（≈1.5–2 倍）、1–2 星主要作为雷点/反例来源、未评分中性 1.0、`note` 优先于模型推断。
+- 说明：`rating/note` 变化不会自动触发重新归纳；下一次分析书籍完成或手动「重新归纳」时生效。
+
+

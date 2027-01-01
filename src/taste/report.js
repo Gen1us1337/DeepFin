@@ -35,6 +35,15 @@ export function buildReportMarkdown(profile, meta = {}) {
   if (info.length) lines.push(info.join(' · '));
   if (p.sample) lines.push('', '> ⚠️ 示例数据：由演示接口生成，未调用真实模型，仅用于界面走查。');
   lines.push('');
+  const rating = Number.isInteger(meta.userRating) ? meta.userRating : null;
+  const noteText = String(meta.userNote || '').replace(/\s+/g, ' ').trim();
+  if (rating || noteText) {
+    lines.push('## 我的评分与说明');
+    lines.push('');
+    if (rating) lines.push(`- 我的评分：${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}（${rating}/5）`);
+    if (noteText) lines.push(`- 我的说明：${noteText}`);
+    lines.push('');
+  }
   lines.push('## 总体画像');
   lines.push('');
   lines.push(`> ${p.overall || '（暂无）'}`);

@@ -48,7 +48,7 @@ const AN_THINK_LEVELS = ['auto', 'off', 'low', 'high', 'max'];
 const AN_THINK_LABELS = { auto: 'Auto', off: 'Off', low: 'Low', high: 'High', max: 'Max' };
 const AN_THINK_INDEX = { auto: 0, off: 1, low: 2, high: 3, max: 4 };
 const SCENE_TAG_CLASS = { 对话: 'accent', 打斗: 'danger', 心理: 'accent', 章末钩子: 'warn', 转折: 'warn', 冲突: 'danger', 爽点: 'ok' };
-const STATUS_META = { done: ['已分析', 'ok'], failed: ['失败', 'danger'], pending: ['未分析', ''], analyzing: ['分析中', 'warning'], skipped: ['空章', ''] };
+const STATUS_META = { done: ['已分析', 'ok'], failed: ['失败', 'danger'], pending: ['未分析', ''], analyzing: ['分析中', 'warning'], skipped: ['空章', ''], ignored: ['已忽略', ''] };
 
 function isDegraded(profile) {
   return Boolean(profile?.degraded && (profile.degraded.map || profile.degraded.reduce || profile.degraded.blocksFailed > 0 || profile.degraded.embeddingFailed || profile.degraded.chaptersFailed > 0));
@@ -83,20 +83,58 @@ function evidenceHtml(quotes, extraEvidence, tag) {
   </details>`;
 }
 
-function dimCard(layer, items) {
+/** v0.4.0：引文编辑文本 ↔ 数组（每行「引文文本 | 出处」；手动引文不校验原文）。 */
+function quotesToLines(quotes) {
+  return (Array.isArray(quotes) ? quotes : []).map((q) => `${q?.text || ''}${q?.source ? ` | ${q.source}` : ''}`).join('\n');
+}
+function parseQuoteLines(text, fallbackSource = '') {
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    let line = raw.trim();
+    if (!line) continue;
+    let source = fallbackSource;
+    const bar = line.indexOf('|');
+    if (bar >= 0) { source = line.slice(bar + 1).trim() || fallbackSource; line = line.slice(0, bar).trim(); }
+    else {
+      const dash = line.lastIndexOf('——');
+      if (dash > 0) { source = line.slice(dash + 2).trim() || fallbackSource; line = line.slice(0, dash).trim(); }
+    }
+    if (!line) continue;
+    out.push(source ? { text: line, source } : { text: line });
+  }
+  return out;
+}
+
+function dimCard(layer, items, opts = {}) {
   const danger = layer.key === 'avoids';
+  const isPlot = layer.key === 'plot_type_profiles';
+  const feedback = Array.isArray(opts.feedback) ? opts.feedback : [];
+  const fbTarget = danger ? 'avoids' : (isPlot ? 'plot_type' : layer.key);
+  const fbFor = (label) => feedback.find((f) => f && f.target === fbTarget && f.label === label);
+  const fbBtns = (label) => {
+    if (!label) return '';
+    const f = fbFor(label);
+    return `<span class="fb-btns"><button type="button" class="fb-btn ${f?.verdict === 'up' ? 'on up' : ''}" data-book-action="feedback" data-target="${fbTarget}" data-label="${esc(label)}" data-verdict="up" aria-pressed="${f?.verdict === 'up'}" title="这条结论准确">${icon('check')} 准</button><button type="button" class="fb-btn ${f?.verdict === 'down' ? 'on down' : ''}" data-book-action="feedback" data-target="${fbTarget}" data-label="${esc(label)}" data-verdict="down" aria-pressed="${f?.verdict === 'down'}" title="这条结论不准确（下次分析/总评会作为校准提示）">${icon('x')} 不准</button></span>`;
+  };
+  const itemActions = (idx, label) => `<span class="item-actions"><button type="button" class="icon-btn sm" data-book-action="profile-edit-item" data-layer="${layer.key}" data-index="${idx}" title="原地编辑这条" aria-label="编辑${layer.title}第 ${idx + 1} 条">${icon('edit')}</button><button type="button" class="icon-btn sm danger-ic" data-book-action="profile-delete-item" data-layer="${layer.key}" data-index="${idx}" title="删除这条" aria-label="删除${layer.title}第 ${idx + 1} 条">${icon('trash')}</button></span>`;
   let tags = [];
   let points = [];
   if (danger) {
     tags = [...new Set(items.map((it) => it.type).filter(Boolean))];
-    points = items.map((it) => `<li><span class="tag danger-soft">${esc(it.strength || '弱')}雷点</span> ${esc(it.conclusion || '')}${evidenceHtml(it.quotes, it.evidence)}</li>`);
+    points = items.map((it, i) => `<li class="dim-point" data-layer="avoids" data-index="${i}"><div class="dim-point-main"><span class="tag danger-soft">${esc(it.strength || '弱')}雷点</span> <b>${esc(it.type || '')}</b> ${esc(it.conclusion || '')}${evidenceHtml(it.quotes, it.evidence)}${fbBtns(it.type || '')}</div>${itemActions(i, it.type || '')}</li>`);
+  } else if (isPlot) {
+    tags = [...new Set(items.map((it) => it.type).filter(Boolean))];
+    points = items.map((it, i) => `<li class="dim-point" data-layer="plot_type_profiles" data-index="${i}"><div class="dim-point-main"><b>${esc(it.type || '')}</b>：${esc(it.how_it_is_written || '')}${evidenceHtml(it.quotes, '')}${fbBtns(it.type || '')}</div>${itemActions(i, it.type || '')}</li>`);
   } else {
     tags = [...new Set(items.map((it) => it[layer.labelKey]).filter(Boolean))];
-    points = items.map((it) => `<li>${esc(it.conclusion || '')}${evidenceHtml(it.quotes, '')}</li>`);
+    points = items.map((it, i) => `<li class="dim-point" data-layer="${layer.key}" data-index="${i}"><div class="dim-point-main"><b>${esc(it[layer.labelKey] || '')}</b>：${esc(it.conclusion || '')}${evidenceHtml(it.quotes, '')}${fbBtns(it[layer.labelKey] || '')}</div>${itemActions(i, it[layer.labelKey] || '')}</li>`);
   }
-  return `<article class="dim-card ${danger ? 'danger' : ''}">
+  const tagHtml = danger
+    ? tags.map((t) => `<span class="tag danger chip-del"><span>${esc(t)}</span><button type="button" class="chip-x" data-book-action="avoid-chip-delete" data-type="${esc(t)}" title="删除雷点：${esc(t)}" aria-label="删除雷点 ${esc(t)}">×</button></span>`).join('')
+    : tags.map((t) => `<span class="tag ${isPlot ? 'accent' : 'accent'}">${esc(t)}</span>`).join('');
+  return `<article class="dim-card ${danger ? 'danger' : ''}" data-dim-layer="${layer.key}">
     <div class="dim-head"><span class="dim-ic">${icon(layer.icon)}</span><div><div class="dim-title">${layer.title}</div><div class="dim-desc">${layer.desc}</div></div></div>
-    <div class="dim-tags">${tags.map((t) => `<span class="tag ${danger ? 'danger' : 'accent'}">${esc(t)}</span>`).join('') || '<span class="muted small">（暂无标签）</span>'}</div>
+    <div class="dim-tags">${tagHtml || '<span class="muted small">（暂无标签）</span>'}</div>
     ${points.length ? `<ul class="dim-points">${points.join('')}</ul>` : '<div class="note-empty">还没有这一层的要点。</div>'}
   </article>`;
 }
@@ -144,7 +182,7 @@ function styleScoresHtml(scores) {
     const sc = Math.max(0, Math.min(10, Number(s.score) || 0));
     const w = Number(s.weight) || 1;
     return `<div class="ss-row">
-        <div class="ss-top"><b class="ss-dim">${esc(s.dimension)}</b><span class="ss-score">${sc}<span class="tiny muted"> /10</span></span>${w !== 1 ? `<span class="tag">权重 ×${w}</span>` : ''}</div>
+        <div class="ss-top"><b class="ss-dim">${esc(s.dimension)}</b><span class="ss-score">${sc}<span class="tiny muted"> /10</span></span>${w !== 1 ? `<span class="tag">权重 ×${w}</span>` : ''}<span class="item-actions"><button type="button" class="icon-btn sm" data-book-action="profile-edit-item" data-layer="styleScores" data-index="${scores.indexOf(s)}" title="编辑这个维度" aria-label="编辑文风维度 ${esc(s.dimension)}">${icon('edit')}</button><button type="button" class="icon-btn sm danger-ic" data-book-action="profile-delete-item" data-layer="styleScores" data-index="${scores.indexOf(s)}" title="删除这个维度" aria-label="删除文风维度 ${esc(s.dimension)}">${icon('trash')}</button></span></div>
         <div class="ss-bar" role="img" aria-label="${esc(s.dimension)} ${sc} 分（满分 10）"><i data-bar-pct="${Math.round((sc / 10) * 100)}" data-bar-op="${(0.55 + 0.45 * (w / maxW)).toFixed(2)}"></i></div>
         ${s.evidence ? `<div class="ss-ev">${esc(s.evidence)}</div>` : ''}
         ${(s.quotes || []).length ? evidenceHtml(s.quotes, '') : ''}
@@ -157,8 +195,8 @@ function styleScoresHtml(scores) {
 function povStylesHtml(pov) {
   if (!Array.isArray(pov) || pov.length === 0) return '';
   return `<details class="pov-card"><summary>${icon('users')} 视角 / 角色口吻 <span class="tag accent">${pov.length}</span><span class="tiny muted">多视角或角色口吻差异（写作时若当前章/大纲提到对应人物会自动注入）</span></summary>
-    <div class="pov-list">${pov.map((v) => `<article class="pov-item">
-      <div class="pov-head"><b>${esc(v.name)}</b><span class="tag ${v.type === 'pov' ? 'accent' : 'ok'}">${v.type === 'pov' ? '叙述视角' : '角色口吻'}</span></div>
+    <div class="pov-list">${pov.map((v, i) => `<article class="pov-item">
+      <div class="pov-head"><b>${esc(v.name)}</b><span class="tag ${v.type === 'pov' ? 'accent' : 'ok'}">${v.type === 'pov' ? '叙述视角' : '角色口吻'}</span><span class="item-actions"><button type="button" class="icon-btn sm" data-book-action="profile-edit-item" data-layer="povStyles" data-index="${i}" title="编辑这项" aria-label="编辑视角口吻 ${esc(v.name)}">${icon('edit')}</button><button type="button" class="icon-btn sm danger-ic" data-book-action="profile-delete-item" data-layer="povStyles" data-index="${i}" title="删除这项" aria-label="删除视角口吻 ${esc(v.name)}">${icon('trash')}</button></span></div>
       <div class="pov-desc">${esc(v.description || '')}</div>
       ${(v.examples || []).map((q) => `<blockquote class="pov-quote">“${esc(q.text)}”${q.source ? `<span class="ev-src">—— ${esc(q.source)}</span>` : ''}</blockquote>`).join('')}
     </article>`).join('')}</div>
@@ -188,6 +226,8 @@ export async function renderBook(container, ctx) {
     optionsBusy: false, lastProgressRefresh: 0,
     // v0.3.2：POST 已发出但任务尚未返回时的「准备中…」状态（防止大书预检期间点击无反馈）
     preparing: null, prepareSlow: false,
+    // v0.4.0：原地编辑防重复 / 反馈 / 评分 / 忽略章节
+    profileSaving: false, ratingBusy: false, ignoreBusy: false,
     // v0.2.0 阶段 3：关键词找情节
     keyword: {
       terms: [], input: '', excludeInput: '', minDistinct: 1, limit: 100, caseSensitive: false,
@@ -322,13 +362,18 @@ export async function renderBook(container, ctx) {
   // ------------------------------------------------------------------ 口味报告 tab
   const profileCardHtml = (p) => {
     const keywords = deriveKeywords(p);
-    const dims = LAYERS.map((l) => dimCard(l, p[l.key] || [])).join('') + dimCard({ key: 'avoids', icon: 'shield', title: '雷点', desc: '明显回避的写法与题材（警示）' }, p.avoids || []);
+    const fbOpts = { feedback: Array.isArray(p.feedback) ? p.feedback : [] };
+    const dims = LAYERS.map((l) => dimCard(l, p[l.key] || [], fbOpts)).join('')
+      + dimCard({ key: 'avoids', icon: 'shield', title: '雷点', desc: '明显回避的写法与题材（警示）· 点标签上的 × 可直接删除' }, p.avoids || [], fbOpts)
+      + dimCard({ key: 'plot_type_profiles', labelKey: 'type', icon: 'sparkles', title: '偏好情节类型', desc: '反复出现、最能代表这本书的情节桥段类型' }, p.plot_type_profiles || [], fbOpts);
     const quotes = collectQuotes(p);
     const persona = p.personaReport;
     const showWrapped = Boolean(persona?.applied) && !p.manualEdited;
     const displayedOverall = state.showOriginal && showWrapped ? (p.overallOriginal || p.overall) : p.overall;
     const personaNote = showWrapped ? `<div class="tone-note">${icon('sparkles')} 当前显示为「${esc(persona.personaName || '自定义人设')}」口吻包装后的文字，分析结构与结论未改动。<button type="button" class="link-btn" data-book-action="toggle-original">${state.showOriginal ? '查看口吻包装版' : '查看原文'}</button></div>` : '';
-    const manualNote = p.manualEdited ? `<div class="tone-note manual">${icon('edit')} 已手动修改${p.manualEditedAt ? ` · ${esc(fmtDateTime(p.manualEditedAt))}` : ''}${Number(p.manualEditCount) > 1 ? `（共 ${p.manualEditCount} 次）` : ''}。重新分析会用新结果覆盖手动编辑。</div>` : '';
+    const manualNote = p.manualEdited ? `<div class="tone-note manual">${icon('edit')} 已手动修改${p.manualEditedAt ? ` · ${esc(fmtDateTime(p.manualEditedAt))}` : ''}${Number(p.manualEditCount) > 1 ? `（共 ${p.manualEditCount} 次）` : ''}。重新分析会用新结果覆盖；覆盖前会自动备份到「历史版本」，可回滚。</div>` : '';
+    const overallFb = (Array.isArray(p.feedback) ? p.feedback : []).find((f) => f && f.target === 'overall' && f.label === (p.overall || ''));
+    const overallFbBtns = `<span class="fb-btns"><button type="button" class="fb-btn ${overallFb?.verdict === 'up' ? 'on up' : ''}" data-book-action="feedback" data-target="overall" data-label="${esc(p.overall || '')}" data-verdict="up" aria-pressed="${overallFb?.verdict === 'up'}" title="总体画像准确">${icon('check')} 准</button><button type="button" class="fb-btn ${overallFb?.verdict === 'down' ? 'on down' : ''}" data-book-action="feedback" data-target="overall" data-label="${esc(p.overall || '')}" data-verdict="down" aria-pressed="${overallFb?.verdict === 'down'}" title="总体画像不准确（下次分析会作为校准提示）">${icon('x')} 不准</button></span>`;
     const st = p.stats || {};
     const basedLine = st.mode === 'chapter' || p.mode === 'chapter'
       ? `逐章总评 · 基于 ${st.basedOnChapters ?? '—'} / ${st.totalChapters ?? '—'} 章${(st.basedOnChapters ?? 0) < (st.totalChapters ?? 0) ? '（仅已完成章节）' : ''}`
@@ -336,8 +381,9 @@ export async function renderBook(container, ctx) {
     return `
       ${personaNote}${manualNote}
       <section class="portrait-card">
-        <div class="row between wrap"><span class="tag accent lg">${icon('sparkles')} 总体画像</span><span class="tiny muted">${p.model ? `模型 ${esc(clip(p.model, 30))}` : '来自口味分析'}${p.analyzedAt ? ` · 分析于 ${esc(timeAgo(p.analyzedAt))}` : ''}</span></div>
+        <div class="row between wrap"><span class="tag accent lg">${icon('sparkles')} 总体画像</span><span class="row gap-6 wrap-end"><span class="tiny muted">${p.model ? `模型 ${esc(clip(p.model, 30))}` : '来自口味分析'}${p.analyzedAt ? ` · 分析于 ${esc(timeAgo(p.analyzedAt))}` : ''}</span><button type="button" class="icon-btn sm" data-book-action="profile-edit-item" data-layer="overall" data-index="0" title="原地编辑总体画像" aria-label="编辑总体画像">${icon('edit')}</button></span></div>
         <blockquote class="portrait-quote">“${esc(displayedOverall)}”</blockquote>
+        <div class="portrait-fb"><span class="tiny muted">这条结论准确吗？</span>${overallFbBtns}${(Array.isArray(p.feedback) ? p.feedback : []).some((f) => f?.verdict === 'down') ? `<span class="tiny muted">已记录 ${(p.feedback || []).filter((f) => f?.verdict === 'down').length} 条「不准」反馈，下次逐章分析/总评会作为校准提示（不会删除旧报告）。</span>` : ''}</div>
         ${state.showOriginal && showWrapped && p.overallOriginal ? `<div class="note-meta">上面是 AI 原文；开启「口味分析报告口吻」后会包装为当前口吻文字。</div>` : ''}
         <div class="kw-row"><span class="kw-label">关键词</span>${keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join('') || '<span class="muted small">暂无关键词</span>'}</div>
         <div class="note-meta">${esc(basedLine)}${st.quotesKept !== undefined ? ` · 引文保留 ${st.quotesKept}/${(st.quotesKept || 0) + (st.quotesDropped || 0)}` : ''}</div>
@@ -370,6 +416,7 @@ export async function renderBook(container, ctx) {
     }
     return `${stale ? `<div class="callout warn stale-callout u-mb12"><span>${icon('info')}</span><div class="grow"><b>总评有更新 / 已过期</b><div class="sub">章节分析记录在上次总评后有变化（当前总评基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章）。点「立即总评」重新汇总，不必重做章节分析。</div></div><button type="button" class="btn primary sm" data-book-action="summarize" ${prepDisabled(running) ? 'disabled' : ''}>${actionIcon('summarize', 'check')} ${actionLabel('summarize', '立即总评')}</button></div>` : ''}
       ${prepareCalloutHtml()}
+      <div class="report-tools"><span class="tiny muted">${icon('info')} 各卡片支持原地编辑/删除与「准 / 不准」反馈；手动修改会立即保存并标记「已手动修改」。</span><button type="button" class="btn ghost sm" data-book-action="profile-versions">${icon('clock')} 历史版本</button></div>
       ${profileCardHtml(p)}`;
   };
 
@@ -379,10 +426,11 @@ export async function renderBook(container, ctx) {
     if (!d || d.loading) return `<div class="ch-detail ch-detail-loading"><span class="spinner sm"></span> 正在读取第 ${index + 1} 章分析…</div>`;
     if (d.error) return `<div class="ch-detail"><div class="import-error" role="alert">${icon('info')}<div><b>读取失败</b><div>${esc(d.error)}</div></div></div><button type="button" class="btn ghost sm" data-book-action="retry-detail" data-index="${index}">${icon('refresh')} 重试</button></div>`;
     const data = d.data; const rec = data.record; const cl = data.cliches || { total: 0, hits: [] };
+    const ignoredCh = Boolean(data.ignored || rec?.ignored);
     if (!rec || rec.status !== 'done' || !rec.result) {
       const err = rec?.error;
       return `<div class="ch-detail">
-        ${rec?.status === 'failed' ? `<div class="import-error" role="alert">${icon('info')}<div><b>该章分析失败</b><div>${esc(err?.message || '模型未返回有效结果')}${err?.code ? `（${esc(err.code)}）` : ''}</div></div></div>` : '<div class="note-empty">这一章还没有分析记录。</div>'}
+        ${ignoredCh ? `<div class="callout u-mb8" data-chapter-ignored><span>${icon('eye-off')}</span><div><b>已忽略</b><div class="sub">这一章不参与逐章分析、整本分析、总评与例句抽取；点行内「恢复」可重新参与。</div></div></div>` : (rec?.status === 'failed' ? `<div class="import-error" role="alert">${icon('info')}<div><b>该章分析失败</b><div>${esc(err?.message || '模型未返回有效结果')}${err?.code ? `（${esc(err.code)}）` : ''}</div></div></div>` : '<div class="note-empty">这一章还没有分析记录。</div>')}
         ${clicheHitsHtml(cl)}
       </div>`;
     }
@@ -391,6 +439,8 @@ export async function renderBook(container, ctx) {
     const tags = (arr) => (Array.isArray(arr) && arr.length ? arr.map((x) => `<span class="tag accent">${esc(x)}</span>`).join('') : '<span class="tiny muted">（无）</span>');
     const obs = (arr) => (Array.isArray(arr) && arr.length ? `<ul class="ch-obs">${arr.map((x) => `<li><b>${esc(x.aspect || x.dimension || '观察')}</b>：${esc(x.observation || '')}</li>`).join('')}</ul>` : '<span class="tiny muted">（无）</span>');
     return `<div class="ch-detail">
+      ${ignoredCh ? `<div class="callout u-mb8" data-chapter-ignored><span>${icon('eye-off')}</span><div><b>已忽略</b><div class="sub">这一章不参与逐章分析、整本分析、总评与例句抽取；关键词检索里会标「已忽略」且默认不勾选。点上方「恢复」可重新参与分析。</div></div></div>` : ''}
+      <div class="ch-dactions"><button type="button" class="btn secondary sm" data-book-action="edit-chapter-analysis" data-index="${index}">${icon('edit')} 编辑本章分析</button><span class="tiny muted">可手动增删改所有字段（引文为手动文本，不校验原文）；保存后标「已手动修改」，已有总评会标为过期。</span></div>
       ${rec.degraded ? `<div class="callout warn u-mb8"><span>${icon('info')}</span><div><b>降级</b><div class="sub">该章有 ${rec.stats?.quotesDropped ?? 0} 条引文未通过逐字校验并被丢弃${r.quotes?.length === 0 ? '，未保留有效引文' : ''}。可点「重新分析」重试。</div></div></div>` : ''}
       <div class="ch-dgrid">
         <div class="ch-dcol">
@@ -409,26 +459,29 @@ export async function renderBook(container, ctx) {
         </div>
       </div>
       ${clicheHitsHtml(cl)}
-      <div class="ch-dmeta tiny muted">分析于 ${esc(fmtDateTime(rec.analyzedAt))}${rec.model ? ` · 模型 ${esc(clip(rec.model, 30))}` : ''}${rec.attempts ? ` · 尝试 ${rec.attempts} 次` : ''}${(rec.batchWith || []).length ? ` · 与第 ${rec.batchWith.map((x) => x + 1).join('、')} 章合并分析` : ''}</div>
+      <div class="ch-dmeta tiny muted">${rec.manualEdited ? `<span class="tag accent">已手动修改${rec.manualEditedAt ? ` · ${esc(fmtDateTime(rec.manualEditedAt))}` : ''}</span> · ` : ''}分析于 ${esc(fmtDateTime(rec.analyzedAt))}${rec.model ? ` · 模型 ${esc(clip(rec.model, 30))}` : ''}${rec.attempts ? ` · 尝试 ${rec.attempts} 次` : ''}${(rec.batchWith || []).length ? ` · 与第 ${rec.batchWith.map((x) => x + 1).join('、')} 章合并分析` : ''}</div>
     </div>`;
   };
 
   const chapterRowHtml = (it, running) => {
     const open = state.expanded.has(it.index);
+    const ignored = Boolean(it.ignored || it.status === 'ignored');
     const meta = STATUS_META[it.status] || [it.status, ''];
     const staleDone = it.status === 'done' && it.degraded;
     const actionLabel = it.status === 'done' ? '重新分析' : it.status === 'failed' ? '重试' : '分析';
-    return `<div class="ch-row ${open ? 'open' : ''} ${it.status === 'failed' ? 'failed' : ''}" data-chapter-index="${it.index}">
+    return `<div class="ch-row ${open ? 'open' : ''} ${it.status === 'failed' ? 'failed' : ''} ${ignored ? 'ignored' : ''}" data-chapter-index="${it.index}">
       <div class="ch-row-main">
         <span class="ch-no">${String(it.index + 1).padStart(2, '0')}</span>
         <span class="ch-title" title="${esc(it.title || '')}">${esc(it.title || `第 ${it.index + 1} 章`)}</span>
         <span class="ch-chars tiny muted">${fmtWords(it.charCount || 0)}</span>
-        <span class="tag ${staleDone ? 'warn' : meta[1]}">${staleDone ? '已分析 · 降级' : meta[0]}</span>
+        <span class="tag ${staleDone ? 'warn' : meta[1]}">${ignored ? '已忽略' : (staleDone ? '已分析 · 降级' : meta[0])}</span>
+        ${it.manualEdited ? `<span class="tag accent" title="章节分析记录已被手动修改">${icon('edit')} 已手动修改</span>` : ''}
         ${it.sceneType ? `<span class="tag ${SCENE_TAG_CLASS[it.sceneType] || ''}">${esc(it.sceneType)}</span>` : ''}
         ${it.clicheTotal ? `<span class="tag warn" title="按当前 AI 腔词表扫描">套路词 ${it.clicheTotal}</span>` : ''}
         <span class="ch-summary">${esc(clip(it.summary || (it.error?.message ? `失败：${it.error.message}` : '—'), 70))}</span>
         <span class="ch-actions">
-          <button type="button" class="btn ${it.status === 'done' ? 'ghost' : 'secondary'} sm" data-book-action="analyze-one" data-index="${it.index}" ${running || it.status === 'skipped' ? 'disabled' : ''} title="${it.status === 'pending' ? '只分析这一章（不自动总评）' : '重新分析这一章（不自动总评）'}">${icon(it.status === 'done' ? 'refresh' : 'zap')} ${actionLabel}</button>
+          <button type="button" class="btn ghost sm" data-book-action="toggle-ignored" data-index="${it.index}" ${running ? 'disabled' : ''} title="${ignored ? '恢复这一章：重新参与分析、总评与例句抽取' : '忽略这一章：不参与逐章分析、整本分析、总评与例句抽取'}" aria-pressed="${ignored}">${icon(ignored ? 'refresh' : 'eye-off')} ${ignored ? '恢复' : '忽略'}</button>
+          <button type="button" class="btn ${it.status === 'done' ? 'ghost' : 'secondary'} sm" data-book-action="analyze-one" data-index="${it.index}" ${running || it.status === 'skipped' || ignored ? 'disabled' : ''} title="${ignored ? '已忽略章节不能分析，请先恢复' : (it.status === 'pending' ? '只分析这一章（不自动总评）' : '重新分析这一章（不自动总评）')}">${icon(it.status === 'done' ? 'refresh' : 'zap')} ${actionLabel}</button>
           <button type="button" class="btn ghost sm" data-book-action="toggle-detail" data-index="${it.index}" aria-expanded="${open}">${icon('chevron-right', open ? 'rot90' : '')} ${open ? '收起' : '展开'}</button>
         </span>
       </div>
@@ -446,7 +499,7 @@ export async function renderBook(container, ctx) {
     // v0.2.1：总评失败但旧档案仍在时，不能继续显示“总评已是最新”——章节标签页需与失败卡一致地提示上次总评失败。
     const lastSummaryFailed = !running && state.analysis?.lastRun?.mode === 'summarize' && state.analysis.lastRun.status === 'failed';
     const pct = prog.need > 0 ? Math.round((prog.done / prog.need) * 100) : 0;
-    const filters = [['all', `全部 ${counts.total ?? prog.total}`], ['done', `已分析 ${counts.done ?? 0}`], ['pending', `未分析 ${(counts.pending ?? 0) + (counts.analyzing ?? 0)}`], ['failed', `失败 ${counts.failed ?? 0}`]];
+    const filters = [['all', `全部 ${counts.total ?? prog.total}`], ['done', `已分析 ${counts.done ?? 0}`], ['pending', `未分析 ${(counts.pending ?? 0) + (counts.analyzing ?? 0)}`], ['failed', `失败 ${counts.failed ?? 0}`], ['ignored', `已忽略 ${counts.ignored ?? prog.ignored ?? 0}`]];
     const listBody = cl.loading && cl.items.length === 0
       ? `<div class="loading-block"><span class="spinner"></span> 正在读取章节分析列表…</div>`
       : (cl.error ? `<div class="import-error" role="alert">${icon('info')}<div><b>章节列表读取失败</b><div>${esc(cl.error)}</div></div></div>`
@@ -456,7 +509,7 @@ export async function renderBook(container, ctx) {
     return `<section class="card ch-summary-card" aria-label="逐章分析进度">
       <div class="row between wrap gap-10">
         <div class="grow">
-          <div class="row gap-8 wrap"><b>逐章分析进度</b><span class="tag ${prog.allDone ? 'ok' : (prog.anyDone ? 'accent' : '')}">已完成 ${prog.done} / ${prog.need} 章</span>${prog.failed ? `<span class="tag danger">失败 ${prog.failed}</span>` : ''}${prog.skipped ? `<span class="tag">空章 ${prog.skipped}</span>` : ''}${prog.pending + prog.analyzing ? `<span class="tag">未完成 ${prog.pending + prog.analyzing}</span>` : ''}</div>
+          <div class="row gap-8 wrap"><b>逐章分析进度</b><span class="tag ${prog.allDone ? 'ok' : (prog.anyDone ? 'accent' : '')}">已完成 ${prog.done} / ${prog.need} 章</span>${prog.failed ? `<span class="tag danger">失败 ${prog.failed}</span>` : ''}${prog.ignored ? `<span class="tag">已忽略 ${prog.ignored}</span>` : ''}${(prog.skipped - (prog.ignored || 0)) > 0 ? `<span class="tag">空章 ${prog.skipped - (prog.ignored || 0)}</span>` : ''}${prog.pending + prog.analyzing ? `<span class="tag">未完成 ${prog.pending + prog.analyzing}</span>` : ''}</div>
           <div class="progress u-mt8"><i data-book-progress="${pct}"></i></div>
           <div class="note-meta">${lastSummaryFailed ? `上次总评失败：${p ? `当前报告仍是基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章的旧版本，` : ''}已完成的 ${prog.done} 章逐章分析检查点完整保留，不需要重新分析章节；点「立即总评」重试总评。` : p ? (stale ? `总评已过期：当前报告基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章，章节分析有更新，点「立即总评」重算。` : `总评已是最新（基于 ${p.stats?.basedOnChapters ?? '—'} / ${p.stats?.totalChapters ?? prog.total} 章）。`) : (prog.anyDone ? `尚未总评：已完成 ${prog.done} 章，可点「立即总评」生成口味报告。` : '尚未开始：逐章分析会把每章结果单独保存为检查点；取消或关闭后可从已完成处继续。')}${prog.allDone ? ' 全部章节已完成：可「重新开始」或对单章重新分析。' : ''}</div>
         </div>
@@ -492,6 +545,7 @@ export async function renderBook(container, ctx) {
     const out = [];
     for (const index of [...k.selected].sort((a, b) => a - b)) {
       const st = kwStatusOf(index).status;
+      if (st === 'ignored' || kw().result?.results?.find((r) => r.chapterIndex === index)?.ignored) continue;
       if (k.skipAnalyzed && (st === 'done' || st === 'skipped')) continue;
       out.push(index);
     }
@@ -686,20 +740,21 @@ export async function renderBook(container, ctx) {
       const meta = STATUS_META[st] || ['未分析', ''];
       const stText = st === 'done' && statusInfo.degraded ? '已分析 · 降级' : meta[0];
       const stClass = st === 'done' && statusInfo.degraded ? 'warn' : meta[1];
-      const checked = k.selected.has(r.chapterIndex);
+      const ignoredKw = Boolean(r.ignored) || st === 'ignored';
+      const checked = k.selected.has(r.chapterIndex) && !ignoredKw;
       const hitTags = Object.entries(r.hitsByKeyword || {}).filter(([, n]) => Number(n) > 0).map(([term, n]) => `<span class="tag">${esc(term)} <b>×${Number(n)}</b></span>`).join('');
       const titleTags = (r.titleHits || []).map((term) => `<span class="tag accent" title="标题命中">标题 · ${esc(term)}</span>`).join('');
       const snippets = Array.isArray(r.snippets) ? r.snippets : [];
       const singleAnalyze = st === 'done' ? '重新分析' : (st === 'failed' ? '重试' : '单独分析');
       return `<article class="kw-row ${checked ? 'checked' : ''}" data-kw-row="${r.chapterIndex}" data-kw-index="${r.chapterIndex}" aria-label="第 ${r.chapterIndex + 1} 章检索结果">
         <div class="kw-row-check">
-          <input type="checkbox" data-kw-select="${r.chapterIndex}" ${checked ? 'checked' : ''} aria-label="选择第 ${r.chapterIndex + 1} 章：${esc(r.chapterTitle || '')}">
+          <input type="checkbox" data-kw-select="${r.chapterIndex}" ${checked ? 'checked' : ''} ${ignoredKw ? 'disabled' : ''} aria-label="选择第 ${r.chapterIndex + 1} 章：${esc(r.chapterTitle || '')}">
         </div>
         <div class="kw-row-main">
           <div class="kw-row-top">
             <span class="kw-row-no">${String(r.chapterIndex + 1).padStart(2, '0')}</span>
             <span class="kw-row-title" title="${esc(r.chapterTitle || '')}">${esc(r.chapterTitle || `第 ${r.chapterIndex + 1} 章`)}</span>
-            <span class="tag ${stClass} kw-row-status" data-kw-status="${esc(st)}">${esc(stText)}</span>
+            <span class="tag ${stClass} kw-row-status" data-kw-status="${esc(st)}">${esc(stText)}</span>${ignoredKw ? '<span class="tag" title="在章节分析里恢复后可参与分析与勾选">已忽略 · 不参与分析</span>' : ''}
             <span class="kw-score-wrap" aria-label="相关度 ${r.score} 分（满分 100，相对最高章）"><span class="kw-score-num"><b>${Number(r.score) || 0}</b><span class="tiny muted"> /100</span></span><span class="kw-score-track" aria-hidden="true"><i data-bar-pct="${kwScorePct(r.score)}"></i></span></span>
           </div>
           <div class="kw-row-metrics">
@@ -711,8 +766,8 @@ export async function renderBook(container, ctx) {
           </div>
           ${snippets.length ? `<ul class="kw-snippets">${snippets.map((s) => `<li class="kw-snippet">${kwSnippetHtml(s)}</li>`).join('')}</ul>` : `<div class="tiny muted kw-no-snippet">${Number(r.hitTotal) === 0 && (r.titleHits || []).length ? '仅标题命中，正文没有出现该关键词。' : '没有可展示的命中片段。'}</div>`}
           <div class="kw-row-foot">
-            <button type="button" class="btn ghost sm" data-book-action="kw-analyze-one" data-index="${r.chapterIndex}" ${running || st === 'skipped' ? 'disabled' : ''}>${icon(st === 'done' ? 'refresh' : 'zap')} ${singleAnalyze}${st === 'done' ? '（不自动总评）' : ''}</button>
-            <span class="tiny muted">${st === 'skipped' ? '空章不能分析' : '单章分析不会自动重算总评'}</span>
+            <button type="button" class="btn ghost sm" data-book-action="kw-analyze-one" data-index="${r.chapterIndex}" ${running || st === 'skipped' || ignoredKw ? 'disabled' : ''}>${icon(st === 'done' ? 'refresh' : 'zap')} ${singleAnalyze}${st === 'done' ? '（不自动总评）' : ''}</button>
+            <span class="tiny muted">${ignoredKw ? '已忽略章节不参与分析；可在「章节分析」里恢复' : (st === 'skipped' ? '空章不能分析' : '单章分析不会自动重算总评')}</span>
           </div>
         </div>
       </article>`;
@@ -880,6 +935,17 @@ export async function renderBook(container, ctx) {
     const canSummarize = prog.anyDone;
     const statusTag = running ? '<span class="tag accent">分析中</span>' : (p ? `<span class="tag ok">${icon('check')} 已分析</span>` : (prog.anyDone ? `<span class="tag warn">${icon('clock')} 已完成 ${prog.done}/${prog.need} 章</span>` : '<span class="tag warn">待分析</span>'));
     const staleBadge = p && stale ? '<span class="tag warn">总评过期</span>' : '';
+    // v0.4.0 C：我的评分（1–5 星可点选，点已选中的星可清除？用「清除」按钮）与我的说明（写入补充说明系统块）
+    const ur = Number.isInteger(b.userRating) ? b.userRating : null;
+    const uNote = String(b.userNote || '').trim();
+    const ratingHtml = `<div class="bh-rating" data-book-rating="${ur || 0}">
+      <span class="tiny muted">我的评分</span>
+      <span class="rating-stars" role="group" aria-label="我的评分（1–5 星）">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${ur && ur >= n ? 'on' : ''}" data-book-action="rate-book" data-star="${n}" aria-label="${n} 星" aria-pressed="${ur === n}" title="${n} 星">${ur && ur >= n ? '★' : '☆'}</button>`).join('')}</span>
+      ${ur ? `<span class="tiny muted rating-num">${ur}/5</span><button type="button" class="link-btn tiny" data-book-action="rate-book" data-star="0">清除评分</button>` : '<span class="tiny muted">未评分</span>'}
+      <button type="button" class="btn ghost sm" data-book-action="edit-user-note">${icon('edit')} ${uNote ? '编辑我的说明' : '添加我的说明'}</button>
+      ${uNote ? `<span class="bh-note tiny muted" title="${esc(uNote)}">${icon('quote')} ${esc(clip(uNote, 70))}</span>` : ''}
+      <span class="tiny muted">评分/说明会写入补充说明并让全局口味按评分加权</span>
+    </div>`;
     // v0.2.1：上次运行摘要使用中文状态并带上失败原因，避免残留/英文状态造成误读（后端 lastRun 已如实记录 summarize）。
     const lr = state.analysis?.lastRun || null;
     const lrModeLabel = lr ? ({ chapter: '逐章分析', whole: '整本分析', summarize: '立即总评' }[lr.mode] || lr.mode || '分析') : '';
@@ -895,6 +961,7 @@ export async function renderBook(container, ctx) {
           <h1 class="bh-title">${esc(b.title || '未命名')}</h1>
           <div class="bh-meta"><span>${esc(b.author || '佚名')}</span><span class="sep">·</span><span>${fmtWords(b.charCount || 0)}</span><span class="sep">·</span><span>${b.chapterCount || 0} 章</span>${Number(b.imageCount) > 0 ? `<span class="sep">·</span><span>${Number(b.imageCount)} 张原书插图（仅预览/阅读显示，口味分析只用文字）</span>` : ''}${b.formatName ? `<span class="sep">·</span><span>${esc(b.formatName)}</span>` : ''}</div>
           <div class="bh-time">${icon('clock')} ${b.analysis?.lastAnalyzedAt ? `上次总评：${esc(fmtDateTime(b.analysis.lastAnalyzedAt))}（${esc(timeAgo(b.analysis.lastAnalyzedAt))}）` : '还没有总评 · 逐章分析全部完成后会自动总评，也可分析任意几章后点「立即总评」'}</div>
+          ${ratingHtml}
           ${lastRunHtml}
         </div>
         <div class="bh-actions">
@@ -1605,6 +1672,425 @@ export async function renderBook(container, ctx) {
     await loadDetail(index);
   };
 
+  // ------------------------------------------------------------------ v0.4.0：报告原地编辑/删除、反馈、评分/说明、版本历史、章节编辑/忽略
+  const PROFILE_LAYERS = {
+    style: { labelKey: 'dimension', title: '文风', unit: '条' },
+    structure: { labelKey: 'aspect', title: '结构', unit: '条' },
+    content: { labelKey: 'aspect', title: '内容', unit: '条' },
+    avoids: { labelKey: 'type', title: '雷点', unit: '条' },
+    plot_type_profiles: { labelKey: 'type', title: '偏好情节类型', unit: '条' },
+    styleScores: { labelKey: 'dimension', title: '文风维度', unit: '项' },
+    povStyles: { labelKey: 'name', title: '视角/角色口吻', unit: '项' },
+  };
+
+  const saveProfilePatch = async (patch, successMsg = '口味档案已保存（已手动修改）') => {
+    if (state.profileSaving) return null;
+    state.profileSaving = true;
+    try {
+      const data = await api.put(`/books/${encodeURIComponent(id)}/profile`, patch);
+      if (data?.profile) state.profile = data.profile;
+      await reloadData(false);
+      toast(successMsg, 'success');
+      return data;
+    } catch (err) {
+      toast(errorText(err), 'error');
+      return null;
+    } finally {
+      state.profileSaving = false;
+      if (ctx.isActive()) paint();
+    }
+  };
+
+  const openProfileItemEditor = (layer, index) => {
+    const p = state.profile;
+    if (!p) { toast('还没有口味档案', 'warn'); return; }
+    if (layer === 'overall') {
+      openModal({
+        className: 'modal-md', ariaLabel: '编辑总体画像',
+        html: `<div class="modal-head"><div><h2 class="modal-title">编辑总体画像</h2><p class="modal-sub">《${esc(state.book?.title || '')}》· 原地修改会立即保存并标记「已手动修改」；覆盖前自动备份到历史版本。</p></div><button type="button" class="icon-btn" data-modal-close aria-label="关闭">${icon('x')}</button></div>
+          <div class="modal-body"><div class="field"><label class="f-label" for="pfItemOverall">总体画像 <span class="opt">必填 · 最多 ${MAX_CHARS.overall} 字</span></label><textarea id="pfItemOverall" class="input" rows="4" maxlength="${MAX_CHARS.overall}">${esc(p.overall || '')}</textarea></div></div>
+          <div class="modal-foot"><button type="button" class="btn ghost" data-modal-close>取消</button><button type="button" class="btn primary" data-item-save>${icon('check')} 保存</button></div>`,
+        onMount(el) {
+          const btn = el.querySelector('[data-item-save]');
+          btn.addEventListener('click', async () => {
+            if (btn.disabled) return;
+            const value = String(el.querySelector('#pfItemOverall')?.value || '').trim();
+            if (!value) { toast('总体画像不能为空', 'warn'); return; }
+            if (value.length > MAX_CHARS.overall) { toast(`总体画像不能超过 ${MAX_CHARS.overall} 字`, 'warn'); return; }
+            btn.disabled = true;
+            const data = await saveProfilePatch({ overall: value });
+            if (data) closeModal(); else btn.disabled = false;
+          });
+          el.addEventListener('click', (ev) => { if (ev.target.closest('[data-modal-close]')) closeModal(); });
+        },
+      });
+      return;
+    }
+    const spec = PROFILE_LAYERS[layer];
+    const items = Array.isArray(p[layer]) ? p[layer] : [];
+    const item = items[index];
+    if (!spec || !item) { toast('没有找到要编辑的条目', 'warn'); return; }
+    const field = (fid, label, value, attrs = '') => `<div class="field"><label class="f-label" for="${fid}">${label}</label><input id="${fid}" class="input" value="${esc(value)}" ${attrs}></div>`;
+    const area = (fid, label, value, attrs = '') => `<div class="field"><label class="f-label" for="${fid}">${label}</label><textarea id="${fid}" class="input" rows="3" ${attrs}>${esc(value)}</textarea></div>`;
+    const quotesHint = '每行一条：引文文本 | 出处；可清空';
+    let fields = '';
+    let saveFn = null;
+    if (layer === 'style' || layer === 'structure' || layer === 'content') {
+      const lk = spec.labelKey;
+      fields = field('pfItemLabel', `${spec.title}标签`, item[lk] || '', `maxlength="${MAX_CHARS.label}"`)
+        + area('pfItemMain', `${spec.title}要点`, item.conclusion || '', `maxlength="${MAX_CHARS.conclusion}"`)
+        + area('pfItemQuotes', `原文证据（${quotesHint}）`, quotesToLines(item.quotes), 'rows="4" placeholder="雾从港口漫上来的时候…… | 第 1 章"');
+      saveFn = (el) => {
+        const label = String(el.querySelector('#pfItemLabel').value || '').trim();
+        const conclusion = String(el.querySelector('#pfItemMain').value || '').trim();
+        if (!label || !conclusion) return { err: `${spec.title}标签与要点不能为空` };
+        const quotes = parseQuoteLines(el.querySelector('#pfItemQuotes').value, item.quotes?.[0]?.source || '');
+        const next = items.map((x, i) => (i === index ? { ...x, [lk]: label, conclusion, quotes } : x));
+        return { patch: { [layer]: next } };
+      };
+    } else if (layer === 'avoids') {
+      fields = field('pfItemLabel', '雷点类型（标签）', item.type || '', `maxlength="${MAX_CHARS.label}"`)
+        + `<div class="field"><label class="f-label" for="pfItemStrength">强度</label><select id="pfItemStrength" class="input"><option value="强" ${item.strength === '强' ? 'selected' : ''}>强</option><option value="弱" ${item.strength !== '强' ? 'selected' : ''}>弱</option></select></div>`
+        + area('pfItemMain', '雷点说明', item.conclusion || '', `maxlength="${MAX_CHARS.conclusion}"`)
+        + field('pfItemEvidence', '依据（选填）', item.evidence || '', 'maxlength="300"')
+        + area('pfItemQuotes', `原文证据（${quotesHint}）`, quotesToLines(item.quotes), 'rows="4"');
+      saveFn = (el) => {
+        const type = String(el.querySelector('#pfItemLabel').value || '').trim();
+        const conclusion = String(el.querySelector('#pfItemMain').value || '').trim();
+        if (!type || !conclusion) return { err: '雷点类型与说明不能为空' };
+        const strength = el.querySelector('#pfItemStrength').value === '强' ? '强' : '弱';
+        const evidence = String(el.querySelector('#pfItemEvidence').value || '').trim();
+        const quotes = parseQuoteLines(el.querySelector('#pfItemQuotes').value, item.quotes?.[0]?.source || '');
+        const next = items.map((x, i) => (i === index ? { ...x, type, conclusion, strength, ...(evidence ? { evidence } : {}), quotes } : x));
+        if (!evidence) delete next[index].evidence;
+        return { patch: { avoids: next } };
+      };
+    } else if (layer === 'plot_type_profiles') {
+      fields = field('pfItemLabel', '情节类型名称', item.type || '', `maxlength="${MAX_CHARS.label}"`)
+        + area('pfItemMain', '这类情节在本书里怎么写', item.how_it_is_written || '', `maxlength="${MAX_CHARS.how}"`)
+        + area('pfItemQuotes', `原文证据（${quotesHint}）`, quotesToLines(item.quotes), 'rows="4"');
+      saveFn = (el) => {
+        const type = String(el.querySelector('#pfItemLabel').value || '').trim();
+        const how = String(el.querySelector('#pfItemMain').value || '').trim();
+        if (!type || !how) return { err: '情节类型名称与描写特征不能为空' };
+        const quotes = parseQuoteLines(el.querySelector('#pfItemQuotes').value, item.quotes?.[0]?.source || '');
+        const next = items.map((x, i) => (i === index ? { ...x, type, how_it_is_written: how, quotes } : x));
+        return { patch: { plot_type_profiles: next } };
+      };
+    } else if (layer === 'styleScores') {
+      fields = field('pfItemLabel', '维度名', item.dimension || '', 'maxlength="60"')
+        + `<div class="field-row"><div class="field"><label class="f-label" for="pfItemScore">分数（0–10）</label><input id="pfItemScore" class="input" type="number" min="0" max="10" step="0.5" value="${esc(item.score ?? 5)}"></div><div class="field"><label class="f-label" for="pfItemWeight">权重（0.2–3）</label><input id="pfItemWeight" class="input" type="number" min="0.2" max="3" step="0.1" value="${esc(item.weight ?? 1)}"></div></div>`
+        + field('pfItemEvidence', '打分依据（选填）', item.evidence || '', 'maxlength="160"')
+        + area('pfItemQuotes', `原文证据（${quotesHint}）`, quotesToLines(item.quotes), 'rows="4"');
+      saveFn = (el) => {
+        const dimension = String(el.querySelector('#pfItemLabel').value || '').trim();
+        const score = Number(el.querySelector('#pfItemScore').value);
+        const weight = Number(el.querySelector('#pfItemWeight').value);
+        if (!dimension) return { err: '维度名不能为空' };
+        if (!Number.isFinite(score) || score < 0 || score > 10) return { err: '分数必须在 0–10 之间' };
+        if (!Number.isFinite(weight) || weight < 0.2 || weight > 3) return { err: '权重必须在 0.2–3 之间' };
+        if (items.some((x, i) => i !== index && x.dimension === dimension)) return { err: `维度重复：${dimension}` };
+        const evidence = String(el.querySelector('#pfItemEvidence').value || '').trim();
+        const quotes = parseQuoteLines(el.querySelector('#pfItemQuotes').value, item.quotes?.[0]?.source || '');
+        const next = items.map((x, i) => (i === index ? { ...x, dimension, score, weight, evidence, quotes } : x));
+        return { patch: { styleScores: next } };
+      };
+    } else if (layer === 'povStyles') {
+      fields = field('pfItemLabel', '名称（视角 / 角色名）', item.name || '', 'maxlength="40"')
+        + `<div class="field"><label class="f-label" for="pfItemType">类型</label><select id="pfItemType" class="input"><option value="character" ${item.type !== 'pov' ? 'selected' : ''}>角色口吻</option><option value="pov" ${item.type === 'pov' ? 'selected' : ''}>叙述视角</option></select></div>`
+        + area('pfItemMain', '口吻特征说明', item.description || '', `maxlength="${MAX_CHARS.povDesc}"`)
+        + area('pfItemQuotes', `例句（${quotesHint}）`, quotesToLines(item.examples), 'rows="4"');
+      saveFn = (el) => {
+        const name = String(el.querySelector('#pfItemLabel').value || '').trim();
+        const description = String(el.querySelector('#pfItemMain').value || '').trim();
+        if (!name || !description) return { err: '名称与口吻特征说明不能为空' };
+        const type = el.querySelector('#pfItemType').value === 'pov' ? 'pov' : 'character';
+        if (items.some((x, i) => i !== index && x.name === name && (x.type === 'pov' ? 'pov' : 'character') === type)) return { err: `名称重复：${name}` };
+        const examples = parseQuoteLines(el.querySelector('#pfItemQuotes').value, item.examples?.[0]?.source || '');
+        const next = items.map((x, i) => (i === index ? { ...x, name, type, description, examples } : x));
+        return { patch: { povStyles: next } };
+      };
+    }
+    if (!saveFn) return;
+    openModal({
+      className: 'modal-md', ariaLabel: `编辑${spec.title}`,
+      html: `<div class="modal-head"><div><h2 class="modal-title">编辑${spec.title}</h2><p class="modal-sub">《${esc(state.book?.title || '')}》· 修改会立即保存并标记「已手动修改」；覆盖前自动备份到历史版本。</p></div><button type="button" class="icon-btn" data-modal-close aria-label="关闭">${icon('x')}</button></div>
+        <div class="modal-body"><div class="import-error u-hidden" data-item-error role="alert"></div>${fields}<div class="modal-note">引文为手动文本，不校验是否为原文；删掉某行即可删除该条引文。未改动的字段不会被单独提交。</div></div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-modal-close>取消</button><button type="button" class="btn primary" data-item-save>${icon('check')} 保存修改</button></div>`,
+      onMount(el) {
+        const btn = el.querySelector('[data-item-save]');
+        const showErr = (msg) => {
+          const e = el.querySelector('[data-item-error]');
+          if (e) { e.classList.remove('u-hidden'); e.innerHTML = `${icon('info')}<div>${esc(msg)}</div>`; }
+          toast(msg, 'warn');
+        };
+        btn.addEventListener('click', async () => {
+          if (btn.disabled) return;
+          const r = saveFn(el);
+          if (r.err) { showErr(r.err); return; }
+          btn.disabled = true;
+          const data = await saveProfilePatch(r.patch);
+          if (data) closeModal(); else btn.disabled = false;
+        });
+        el.addEventListener('click', (ev) => { if (ev.target.closest('[data-modal-close]')) closeModal(); });
+      },
+    });
+  };
+
+  const deleteProfileItem = async (layer, index) => {
+    const p = state.profile;
+    const spec = PROFILE_LAYERS[layer];
+    const items = Array.isArray(p?.[layer]) ? p[layer] : [];
+    const item = items[index];
+    if (!spec || !item) { toast('没有找到要删除的条目', 'warn'); return; }
+    const name = item[spec.labelKey] || item.type || `第 ${index + 1} 项`;
+    const ok = await confirmDialog({ title: `删除这条${spec.title}？`, text: `将从口味报告中删除「${name}」。删除会立即保存；旧版本已自动备份到「历史版本」，可回滚。`, confirmText: '删除', danger: true });
+    if (!ok) return;
+    const next = items.filter((_, i) => i !== index);
+    await saveProfilePatch({ [layer]: next }, `已删除${spec.title}「${name}」`);
+  };
+
+  const deleteAvoidByType = async (type) => {
+    const items = Array.isArray(state.profile?.avoids) ? state.profile.avoids : [];
+    if (!items.some((x) => x.type === type)) return;
+    const ok = await confirmDialog({ title: `删除雷点「${type}」？`, text: '会从口味报告的雷点里删除这个标签对应的条目；删除会立即保存（旧版本可在「历史版本」回滚）。', confirmText: '删除', danger: true });
+    if (!ok) return;
+    await saveProfilePatch({ avoids: items.filter((x) => x.type !== type) }, `已删除雷点「${type}」`);
+  };
+
+  const setFeedback = async (target, label, verdict) => {
+    const cur = Array.isArray(state.profile?.feedback) ? state.profile.feedback : [];
+    const idx = cur.findIndex((f) => f && f.target === target && f.label === label);
+    const next = cur.filter((f) => !(f && f.target === target && f.label === label));
+    const toggledOff = idx >= 0 && cur[idx].verdict === verdict;
+    if (!toggledOff) next.push({ target, label, verdict, at: new Date().toISOString() });
+    const msg = toggledOff ? '已取消该反馈' : (verdict === 'up' ? '已记录：这条结论准确' : '已记录：这条结论不准确（下次分析/总评会作为校准提示）');
+    await saveProfilePatch({ feedback: next }, msg);
+  };
+
+  const rateBook = async (star) => {
+    if (state.ratingBusy) return;
+    const next = Number.isInteger(star) && star >= 1 && star <= 5 ? star : null;
+    state.ratingBusy = true;
+    try {
+      const data = await api.patch(`/books/${encodeURIComponent(id)}`, { userRating: next });
+      if (data?.book) state.book = data.book;
+      toast(next ? `已为这本书评分 ${next}/5 星` : '已清除评分', 'success');
+      await reloadData(false);
+    } catch (err) { toast(errorText(err), 'error'); }
+    finally { state.ratingBusy = false; }
+  };
+
+  const openUserNoteModal = () => {
+    const current = String(state.book?.userNote || '');
+    openModal({
+      className: 'modal-md', ariaLabel: '我的说明',
+      html: `<div class="modal-head"><div><h2 class="modal-title">我的评分与说明</h2><p class="modal-sub">《${esc(state.book?.title || '')}》· 为什么喜欢 / 不喜欢这本书（最多 1000 字）。</p></div><button type="button" class="icon-btn" data-modal-close aria-label="关闭">${icon('x')}</button></div>
+        <div class="modal-body">
+          <div class="field"><div class="f-label">我的评分</div><div class="rating-stars" role="group" aria-label="我的评分">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${(state.book?.userRating || 0) >= n ? 'on' : ''}" data-note-star="${n}" aria-label="${n} 星" aria-pressed="${state.book?.userRating === n}">${(state.book?.userRating || 0) >= n ? '★' : '☆'}</button>`).join('')}<button type="button" class="link-btn tiny" data-note-star="0">清除</button></div></div>
+          <div class="field"><label class="f-label" for="userNoteInput">我的说明 <span class="opt">选填 · 最多 1000 字</span></label><textarea id="userNoteInput" class="input" rows="5" maxlength="1000" placeholder="例如：喜欢它的克制留白，但不太喜欢结局的仓促。">${esc(current)}</textarea></div>
+          <div class="modal-note">保存后会写入这本书的「补充说明」（系统生成块，之后改评分/说明时只同步这一段，不覆盖你手写的其他补充文字），并让「我的口味」全局归纳按评分加权：4–5 星代表你喜欢的口味；1–2 星主要作为雷点/反例来源；未评分中性。</div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-modal-close>取消</button><button type="button" class="btn primary" data-note-save>${icon('check')} 保存</button></div>`,
+      onMount(el) {
+        let rating = Number.isInteger(state.book?.userRating) ? state.book.userRating : null;
+        const paintStars = () => el.querySelectorAll('[data-note-star]').forEach((b) => {
+          const n = Number(b.dataset.noteStar);
+          if (n >= 1 && n <= 5) {
+            const on = rating && rating >= n;
+            b.textContent = on ? '★' : '☆';
+            b.classList.toggle('on', Boolean(on));
+            b.setAttribute('aria-pressed', String(rating === n));
+          }
+        });
+        el.addEventListener('click', async (ev) => {
+          const starBtn = ev.target.closest('[data-note-star]');
+          if (starBtn) { const n = Number(starBtn.dataset.noteStar); rating = n >= 1 && n <= 5 ? n : null; paintStars(); return; }
+          if (ev.target.closest('[data-modal-close]')) { closeModal(); return; }
+          const saveBtn = ev.target.closest('[data-note-save]');
+          if (!saveBtn || saveBtn.disabled) return;
+          const note = String(el.querySelector('#userNoteInput')?.value || '');
+          if (note.length > 1000) { toast('我的说明不能超过 1000 字', 'warn'); return; }
+          saveBtn.disabled = true;
+          try {
+            const data = await api.patch(`/books/${encodeURIComponent(id)}`, { userRating: rating, userNote: note });
+            if (data?.book) state.book = data.book;
+            closeModal(); toast('我的评分与说明已保存', 'success'); await reloadData(false);
+          } catch (err) { saveBtn.disabled = false; toast(errorText(err), 'error'); }
+        });
+      },
+    });
+  };
+
+  const openVersionsModal = () => {
+    let modalEl = null;
+    let items = []; let loading = true; let error = ''; let preview = null; let previewLoading = false; let busy = ''; let confirmVid = '';
+    const countRows = (prof) => {
+      const c = (k) => (Array.isArray(prof?.[k]) ? prof[k].length : 0);
+      const cur = state.profile || {};
+      return [
+        ['总体画像', prof?.overall ? 1 : 0, cur.overall ? 1 : 0, true],
+        ['文风', c('style'), Array.isArray(cur.style) ? cur.style.length : 0],
+        ['结构', c('structure'), Array.isArray(cur.structure) ? cur.structure.length : 0],
+        ['内容', c('content'), Array.isArray(cur.content) ? cur.content.length : 0],
+        ['雷点', c('avoids'), Array.isArray(cur.avoids) ? cur.avoids.length : 0],
+        ['偏好情节类型', c('plot_type_profiles'), Array.isArray(cur.plot_type_profiles) ? cur.plot_type_profiles.length : 0],
+        ['文风打分', c('styleScores'), Array.isArray(cur.styleScores) ? cur.styleScores.length : 0],
+        ['视角/角色口吻', c('povStyles'), Array.isArray(cur.povStyles) ? cur.povStyles.length : 0],
+      ];
+    };
+    const render = () => {
+      if (!modalEl) return;
+      let body = '';
+      if (loading) body = `<div class="loading-block"><span class="spinner"></span> 正在读取历史版本…</div>`;
+      else if (error) body = `<div class="import-error" role="alert">${icon('info')}<div><b>读取失败</b><div>${esc(error)}</div></div></div>`;
+      else if (items.length === 0) body = `<div class="note-empty">还没有历史版本。手动编辑保存前、重新分析/总评覆盖前会自动备份旧档案（保留最近 10 版）。</div>`;
+      else {
+        const list = items.map((v) => `<div class="ver-row ${preview?.id === v.id ? 'active' : ''}" data-ver-id="${esc(v.id)}">
+          <div class="grow"><div class="row wrap gap-6"><b>${esc(fmtDateTime(v.createdAt))}</b><span class="tag accent">${esc(v.reason || '自动备份')}</span>${v.manualEdited ? '<span class="tag">手动修改过</span>' : ''}${v.basedOn != null ? `<span class="tag">基于 ${esc(v.basedOn)} 章</span>` : ''}</div>
+          <div class="tiny muted ver-overall">${esc(clip(v.summary?.overall || v.overall || '', 100))}</div></div>
+          <button type="button" class="btn ghost sm" data-ver-action="preview" data-vid="${esc(v.id)}">${icon('eye')} 预览</button>
+          <button type="button" class="btn secondary sm" data-ver-action="restore" data-vid="${esc(v.id)}" ${busy ? 'disabled' : ''}>${icon('refresh')} 恢复</button>
+        </div>`).join('');
+        let previewHtml = '';
+        if (previewLoading) previewHtml = `<div class="loading-inline"><span class="spinner sm"></span> 正在读取版本…</div>`;
+        else if (preview) {
+          const v = preview; const pv = v.profile || {};
+          const rows = countRows(pv).map(([name, a, b, isText]) => `<tr><td>${name}</td><td>${isText ? (a ? `有（${esc(clip(pv.overall || '', 40))}）` : '无') : `${a} 项`}</td><td>${isText ? (b ? '有' : '无') : `${b} 项`}</td><td>${isText ? '' : (a === b ? '相同' : (a > b ? '当前更多' : '当前更少'))}</td></tr>`).join('');
+          previewHtml = `<div class="ver-preview" data-ver-preview>
+            <div class="section-head"><h3 class="section-title">版本预览 · ${esc(fmtDateTime(v.createdAt))}</h3><span class="section-sub">${esc(v.reason || '')}${v.manualEdited ? ' · 手动修改过' : ''} · 基于 ${esc(v.basedOn ?? '—')} 章</span></div>
+            <div class="ver-overall-box"><span class="tiny muted">总体画像</span><div>“${esc(pv.overall || '')}”</div>${pv.manualEditedAt ? `<div class="tiny muted">手动修改于 ${esc(fmtDateTime(pv.manualEditedAt))}</div>` : ''}</div>
+            <table class="ver-table"><thead><tr><th>层</th><th>该版本</th><th>当前版本</th><th>差异</th></tr></thead><tbody>${rows}</tbody></table>
+            <div class="modal-note">恢复会把当前档案也自动备份一份（原因「恢复前自动备份」），然后写回这个版本并重建报告。</div>
+            <button type="button" class="btn primary sm" data-ver-action="restore" data-vid="${esc(v.id)}" ${busy ? 'disabled' : ''}>${icon('refresh')} 恢复这个版本</button>
+          </div>`;
+        }
+        const confirmHtml = confirmVid ? `<div class="callout warn ver-confirm" data-ver-confirm><span>${icon('info')}</span><div class="grow"><b>确认恢复这个版本？</b><div class="sub">将写回该版本并重建报告；恢复前会自动备份当前版本，可再次回滚。</div></div><button type="button" class="btn ghost sm" data-ver-action="cancel-restore" ${busy ? 'disabled' : ''}>取消</button><button type="button" class="btn primary sm" data-ver-action="confirm-restore" data-vid="${esc(confirmVid)}" ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner sm"></span> 恢复中…' : '确认恢复'}</button></div>` : '';
+        body = `${confirmHtml}<div class="ver-list">${list}</div>${previewHtml}`;
+      }
+      modalEl.innerHTML = `<div class="modal-head"><div><h2 class="modal-title">${icon('clock')} 历史版本</h2><p class="modal-sub">《${esc(state.book?.title || '')}》· 覆盖档案前自动快照（手动修改前 / 总评前 / 重新分析前 / 恢复前），保留最近 10 版。</p></div><button type="button" class="icon-btn" data-ver-action="close" aria-label="关闭">${icon('x')}</button></div>
+        <div class="modal-body">${body}</div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-ver-action="close">关闭</button></div>`;
+    };
+    const load = async () => {
+      loading = true; error = ''; render();
+      try { const data = await api.get(`/books/${encodeURIComponent(id)}/profile/versions`); items = Array.isArray(data.items) ? data.items : []; }
+      catch (err) { error = errorText(err); }
+      loading = false; render();
+    };
+    const restore = async (vid) => {
+      busy = vid; render();
+      try {
+        const data = await api.post(`/books/${encodeURIComponent(id)}/profile/versions/${encodeURIComponent(vid)}/restore`, {});
+        if (data?.profile) state.profile = data.profile;
+        toast('已恢复历史版本（恢复前已自动备份当前版本）', 'success');
+        preview = null; busy = ''; confirmVid = '';
+        await reloadData(false);
+        await load();
+      } catch (err) { busy = ''; confirmVid = ''; toast(errorText(err), 'error'); render(); }
+    };
+    openModal({
+      className: 'modal-wide modal-versions', ariaLabel: '历史版本',
+      html: '<div class="modal-loading"><span class="spinner"></span> 正在读取历史版本…</div>',
+      onMount(el) {
+        modalEl = el;
+        el.addEventListener('click', async (ev) => {
+          const btn = ev.target.closest('[data-ver-action]');
+          if (!btn || btn.disabled) return;
+          const act = btn.dataset.verAction;
+          if (act === 'close') { closeModal(); return; }
+          if (act === 'cancel-restore') { confirmVid = ''; render(); return; }
+          if (act === 'confirm-restore') { if (confirmVid) await restore(btn.dataset.vid || confirmVid); return; }
+          if (act === 'restore') { confirmVid = btn.dataset.vid || ''; preview = null; render(); return; }
+          if (act === 'preview') {
+            previewLoading = true; preview = null; render();
+            try { const data = await api.get(`/books/${encodeURIComponent(id)}/profile/versions/${encodeURIComponent(btn.dataset.vid)}`); preview = data.version; }
+            catch (err) { toast(errorText(err), 'error'); }
+            previewLoading = false; render();
+          }
+        });
+        load();
+      },
+      onClose() { modalEl = null; },
+    });
+  };
+
+  const openChapterAnalysisEditor = async (index) => {
+    const key = detailKey(index);
+    await loadDetail(index);
+    const rec = state.details[key]?.data?.record;
+    if (!rec || rec.status !== 'done' || !rec.result) { toast('这一章还没有已完成的章节分析记录，无法编辑；请先分析这一章。', 'warn'); return; }
+    const r = rec.result || {};
+    const lines = (arr) => (Array.isArray(arr) ? arr.filter((x) => typeof x === 'string').join('\n') : '');
+    const obsLines = (arr) => (Array.isArray(arr) ? arr.map((x) => `${x.aspect || ''} | ${x.observation || ''}`).join('\n') : '');
+    const ceQuoteLines = (arr) => (Array.isArray(arr) ? arr.map((q) => `${q.tag || ''} | ${q.text || ''}`).join('\n') : '');
+    const sceneTypes = ['开篇', '对话', '心理', '打斗', '环境', '氛围', '转折', '冲突', '章末钩子', '爽点', '其他'];
+    openModal({
+      className: 'modal-wide modal-chapter-edit', ariaLabel: '编辑本章分析',
+      html: `<div class="modal-head"><div><h2 class="modal-title">编辑本章分析 · 第 ${index + 1} 章</h2><p class="modal-sub">《${esc(state.book?.title || '')}》· ${esc(rec.title || '')} · 可手动增删改所有字段；清空数组/删单条均可。</p></div><button type="button" class="icon-btn" data-ce-close aria-label="关闭">${icon('x')}</button></div>
+        <div class="modal-body">
+          <div class="import-error u-hidden" data-ce-error role="alert"></div>
+          <div class="field"><label class="f-label" for="ceSummary">本章摘要（summary）</label><input id="ceSummary" class="input" maxlength="200" value="${esc(r.summary || '')}"></div>
+          <div class="field"><label class="f-label" for="ceScene">场景类型（sceneType）</label><select id="ceScene" class="input">${sceneTypes.map((s) => `<option value="${s}" ${s === (r.sceneType || '其他') ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+          <div class="ce-grid">
+            <div class="field"><label class="f-label" for="cePlotPoints">情节要点 / 事件（每行一条）</label><textarea id="cePlotPoints" class="input" rows="4">${esc(lines(r.plotPoints))}</textarea></div>
+            <div class="field"><label class="f-label" for="ceCharacters">出场人物（每行一个）</label><textarea id="ceCharacters" class="input" rows="4">${esc(lines(r.characters))}</textarea></div>
+            <div class="field"><label class="f-label" for="cePlotTypes">情节类型（每行一个）</label><textarea id="cePlotTypes" class="input" rows="3">${esc(lines(r.plotTypes))}</textarea></div>
+            <div class="field"><label class="f-label" for="ceCautions">注意 / 雷点（每行一条）</label><textarea id="ceCautions" class="input" rows="3">${esc(lines(r.cautions))}</textarea></div>
+            <div class="field"><label class="f-label" for="ceStyle">文笔观察（每行：方面 | 观察）</label><textarea id="ceStyle" class="input" rows="4">${esc(obsLines(r.style))}</textarea></div>
+            <div class="field"><label class="f-label" for="ceStructure">结构 / 节奏观察（每行：方面 | 观察）</label><textarea id="ceStructure" class="input" rows="4">${esc(obsLines(r.structure))}</textarea></div>
+          </div>
+          <div class="field"><label class="f-label" for="ceQuotes">原文例句（每行：标签 | 引文文本；可清空）</label><textarea id="ceQuotes" class="input" rows="4">${esc(ceQuoteLines(r.quotes))}</textarea><div class="modal-note">引文为手动文本，保存时不校验是否与原文逐字一致（自动分析仍会校验）；标签可省略（默认「情节」）。</div></div>
+          <div class="field"><label class="f-label" for="ceAnchor">风格锚点句（anchor，可留空）</label><input id="ceAnchor" class="input" maxlength="400" value="${esc(r.anchor?.text || '')}"></div>
+          <div class="modal-note">保存后保留原分析时间 analyzedAt，记录标记 manualEdited=true / manualEditedAt；不会修改 index/status/model。若已有总评，档案会标为「总评过期」，重新总评后才会写入报告。</div>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn ghost" data-ce-close>取消</button><button type="button" class="btn primary" data-ce-save>${icon('check')} 保存本章分析</button></div>`,
+      onMount(el) {
+        const get = (sel) => String(el.querySelector(sel)?.value || '');
+        const split = (t) => String(t || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        const parsePairs = (t) => split(t).map((line) => { const i = line.search(/[|｜]/); if (i < 0) return { aspect: '观察', observation: line }; return { aspect: line.slice(0, i).trim() || '观察', observation: line.slice(i + 1).trim() }; }).filter((x) => x.observation);
+        const parseQ = (t) => split(t).map((line) => { const i = line.search(/[|｜]/); if (i < 0) return { tag: '情节', text: line }; return { tag: line.slice(0, i).trim() || '情节', text: line.slice(i + 1).trim() }; }).filter((x) => x.text);
+        const showErr = (msg) => {
+          const e = el.querySelector('[data-ce-error]');
+          if (e) { e.classList.remove('u-hidden'); e.innerHTML = `${icon('info')}<div>${esc(msg)}</div>`; }
+          toast(msg, 'warn');
+        };
+        el.addEventListener('click', async (ev) => {
+          if (ev.target.closest('[data-ce-close]')) { closeModal(); return; }
+          const btn = ev.target.closest('[data-ce-save]');
+          if (!btn || btn.disabled) return;
+          btn.disabled = true;
+          const payload = {
+            summary: get('#ceSummary'), sceneType: get('#ceScene'),
+            plotPoints: split(get('#cePlotPoints')), characters: split(get('#ceCharacters')), plotTypes: split(get('#cePlotTypes')), cautions: split(get('#ceCautions')),
+            style: parsePairs(get('#ceStyle')), structure: parsePairs(get('#ceStructure')),
+            quotes: parseQ(get('#ceQuotes')), anchor: get('#ceAnchor').trim() || null,
+          };
+          try {
+            const data = await api.put(`/books/${encodeURIComponent(id)}/chapters/${index}/analysis`, payload);
+            if (state.details[key]?.data) state.details[key].data.record = data.record;
+            closeModal();
+            toast('已保存本章分析（已手动修改）；已有总评已标为过期', 'success');
+            await reloadData(false);
+          } catch (err) { btn.disabled = false; showErr(errorText(err)); }
+        });
+      },
+    });
+  };
+
+  const toggleIgnored = async (index) => {
+    if (state.ignoreBusy) return;
+    const it = (state.chapterList.items || []).find((x) => x.index === index) || {};
+    const cur = Boolean(it.ignored || it.status === 'ignored');
+    state.ignoreBusy = true;
+    try {
+      await api.put(`/books/${encodeURIComponent(id)}/chapters/${index}/ignored`, { ignored: !cur });
+      toast(!cur ? `已忽略第 ${index + 1} 章（不参与分析/总评/例句）` : `已恢复第 ${index + 1} 章`, 'success');
+      await reloadData(false);
+    } catch (err) { toast(errorText(err), 'error'); }
+    finally { state.ignoreBusy = false; }
+  };
+
   // ------------------------------------------------------------------ 事件
   const kwInvalidateResult = () => {
     const k = kw();
@@ -1625,7 +2111,7 @@ export async function renderBook(container, ctx) {
     if (action === 'kw-ai-add') { kwAddAiCandidates(); return; }
     if (action === 'kw-toggle-adv') { state.keyword.advancedOpen = !state.keyword.advancedOpen; paint(); return; }
     if (action === 'kw-search') { await kwRunSearch(); return; }
-    if (action === 'kw-select-all') { const k = kw(); if (!k.result) return; k.selected = new Set((k.result.results || []).map((r) => r.chapterIndex)); k.notice = ''; paint(); return; }
+    if (action === 'kw-select-all') { const k = kw(); if (!k.result) return; k.selected = new Set((k.result.results || []).filter((r) => !r.ignored && kwStatusOf(r.chapterIndex).status !== 'ignored').map((r) => r.chapterIndex)); k.notice = ''; paint(); return; }
     if (action === 'kw-clear-selection') { state.keyword.selected = new Set(); state.keyword.notice = ''; paint(); return; }
     if (action === 'kw-expand-results') { const k = kw(); const n = (k.result?.results || []).length; k.visibleCount = (Number(k.visibleCount) || 50) < n ? n : 50; paint(); return; }
     if (action === 'kw-analyze-selected') { await kwAnalyzeSelected(); return; }
@@ -1636,6 +2122,15 @@ export async function renderBook(container, ctx) {
     else if (action === 'cancel-analysis') await cancelAnalysis();
     else if (action === 'edit-supplement') openSupplementModal();
     else if (action === 'edit-profile') openProfileEditor();
+    else if (action === 'profile-edit-item') await openProfileItemEditor(btn.dataset.layer, Number(btn.dataset.index));
+    else if (action === 'profile-delete-item') await deleteProfileItem(btn.dataset.layer, Number(btn.dataset.index));
+    else if (action === 'avoid-chip-delete') await deleteAvoidByType(btn.dataset.type || '');
+    else if (action === 'feedback') await setFeedback(btn.dataset.target || '', btn.dataset.label || '', btn.dataset.verdict === 'down' ? 'down' : 'up');
+    else if (action === 'profile-versions') openVersionsModal();
+    else if (action === 'rate-book') await rateBook(Number(btn.dataset.star));
+    else if (action === 'edit-user-note') openUserNoteModal();
+    else if (action === 'edit-chapter-analysis') await openChapterAnalysisEditor(Number(btn.dataset.index));
+    else if (action === 'toggle-ignored') await toggleIgnored(Number(btn.dataset.index));
     else if (action === 'toggle-original') { state.showOriginal = !state.showOriginal; paint(); }
     else if (action === 'toggle-analysis-options') { state.analysisOptionsOpen = !state.analysisOptionsOpen; paint(); }
     else if (action === 'reset-analysis-override') {

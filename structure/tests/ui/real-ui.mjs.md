@@ -1,4 +1,4 @@
-﻿# tests/ui/real-ui.mjs
+# tests/ui/real-ui.mjs
 
 ## 职责
 正式前端的真实浏览器端到端自测（`npm run smoke:ui`；不进默认 `npm test`）：启动**真实后端**（临时数据目录 + 本机 mock LLM/Embedding/Image 上游；更新检查用 `fetchImpl` 拦截 `https://updates.example.test/*` 返回可控的 Release/404）→ 无头 Edge（CDP）走通全部页面交互 → 亮/暗两主题 1440×900 截图写入 `docs/screenshots/` → 结果 JSON 写入 `tests/smoke/last-ui-result.json`（gitignored）。不花真实 API 费用。
@@ -159,4 +159,13 @@ $ node tests/ui/real-ui.mjs
 - 开始分析：slowAnalyze=true/mapDelayMs=900；点击后 2.2s 内断言捕获「准备中…」+禁用+callout；3 秒内断言出现 `.analysis-card` + 取消按钮并记录耗时（≤3000ms）；随后取消任务并轮询 API 确认收敛；再经 API 对第 1 章单章分析（mock 完成），离开再回单书页刷新（同 hash 不重渲染）。
 - 立即总评：安装一次性 fetch 延迟包装（/summarize POST 延迟 2.2s）+ slowAnalyze reduce 延迟 0.7s；点击前重置观察者；点击后断言「准备中…」+禁用+callout；随后断言 callout 出现「大书首次读取需要一点时间」（>2s 慢提示）；延迟到点后 3 秒内出现 `.analysis-card`（记录耗时含 2.2s 人为延迟，≤3300ms）；等待任务完成收起进度卡（lastRun=summarize/completed）、恢复 fetch/观察者。
 - 最终实测：- v0.3.2 最终实测：41/41 步通过（181.6s，50 张浏览器截图；docs/screenshots 共 61 张）；大书步骤：开始分析准备中→进度卡 527ms；立即总评准备中+2s 慢提示→进度卡 2733ms（含 2.2s 人为 POST 延迟）；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 日志）。
+
+
+---
+
+## v0.4.0 增补（3 个新步骤，共 44 步）
+- 步骤「v0.4.0 书页」：导入 TXT 走真实 UI 上传 → 导入评分弹窗（4 星 + 说明 → 完成并保存，断言 userRating/userNote/supplement 系统块）→ 主书头部点星与我的说明弹窗 → 报告第一条文风原地编辑弹窗（保留引文）→ 反馈不准高亮保存 → 雷点 chips × 删除（确认）→ 删除一条结构条目 → 历史版本预览、内联确认恢复（断言恢复前自动备份与恢复后 overall 不变）。
+- 步骤「v0.4.0 章节分析」：编辑本章分析弹窗（改 summary → 已手动修改徽标，断言 analyzedAt/status 保留）→ 忽略章节（已忽略徽标、ignoredChapters、profileStale）→ 恢复。
+- 步骤「v0.4.0 我的口味」：API 启动第二本书分析（mock）→ 我的口味自动多书对比/时间线 → 拦截 Blob 校验「我的口味卡片.md」与暗色自包含 HTML（@media print、F 配色）→ 问卷弹窗选择并提交 → 临时画像显示（source/provisional/historyCount）。
+- 新增亮/暗截图：`{light,dark}-import-rating.png`、`{light,dark}-report-inline-edit.png`、`{light,dark}-avoid-chip-delete.png`、`{light,dark}-profile-versions.png`、`{light,dark}-chapter-edit-modal.png`、`-chapter-ignored.png`（仅亮）、`{light,dark}-taste-compare.png`、`{light,dark}-questionnaire-modal.png`、`{light,dark}-taste-questionnaire.png`。原有亮/暗基础截图在后续截图步骤重拍（包含新 UI）。本轮 E2E 缓存 67 张、docs/screenshots 共 78 张 PNG（含 5 张最终 exe 与 6 张开发 Electron）；44/44 步通过（233.4s）。
 

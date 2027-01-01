@@ -27,3 +27,12 @@ const off = api.subscribeTask(task.taskId || task.id, { onDone: () => load(true)
 - 全局补充最多 4000 字（后端校验）；清除需确认（保存空串）。
 - 页面说明优先级：单书补充 > 全局「我的口味」> 新书原文；示例样本不参与真实全局画像归纳（由后端保证）。
 - 口吻包装（`personaReport`）只影响全局一句话/说明文字，结构化偏好与来源书数据保持稳定；原文一键切换可见。
+
+---
+
+## v0.4.0 增补（问卷 / 对比 / 时间线 / 导出卡片）
+- **问卷**：`view.questionnaire` 有临时画像时显示 `.q-card[data-questionnaire-profile]`（来自问卷徽标、summary、偏好标签、时间/重做次数、fallback 提示、「重新做问卷」）；无则显示 `.q-card[data-questionnaire-entry]` 入口。`openQuestionnaire()` 调 `openQuestionnaireModal`（`public/js/questionnaire.js`），onSubmit POST `/taste/questionnaire` → `loadView(false)` → toast。
+- **多书对比 + 时间线**：`compareSectionHtml()` 在 `.taste-main` 内；≥2 本已分析真实书时渲染勾选（最多 4 本，`data-taste-cmp-book`）+「对比所选」→ GET `/taste/compare?ids=`；结果含每书卡片（总体画像/评分/我的说明）、文风评分对比表（差异分差）、集合共同点/差异（情节类型/雷点/文风偏好）；时间线 `.timeline[data-taste-timeline]`（按 analyzedAt 排序，评分/总体画像/偏好标签）。loadView 首次且已选为空时自动选前 2 本并加载。
+- **导出口味卡片**：`.export-card[data-taste-export]` 含风格选择 `[data-taste-export-theme]`（E 亮色/F 暗色）、Markdown 与 HTML 按钮；`buildCardData()` 取真实全局画像（无则问卷临时画像），汇总来源书评分/说明与平均文风评分；`cardMarkdown()` 生成「我的口味卡片.md」，`cardHtml(d, theme)` 生成自包含可打印 HTML（内联 CSS、@media print、E/F 配色），Blob 下载（文件名「我的口味卡片.md / .html」）。
+- 事件：click 动作新增 `open-questionnaire/compare/export-md/export-html`；change 处理对比勾选（超 4 回退并 toast）与导出风格。
+

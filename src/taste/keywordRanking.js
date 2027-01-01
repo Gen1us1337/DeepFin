@@ -446,11 +446,17 @@ export async function searchBookKeywords({ bookStore, bookId, body, now = () => 
     excludeTerms: parsed.excludeTerms, minDistinct: parsed.minDistinct,
     caseSensitive: parsed.caseSensitive, limit: parsed.limit,
   });
+  // v0.4.0 S2：被忽略章节照常参与检索展示，但结果标 ignored（前端默认不勾选参与分析）
+  const ignoredList = Array.isArray(meta?.analysis?.ignoredChapters) ? meta.analysis.ignoredChapters.filter((n) => Number.isInteger(n) && n >= 0) : [];
+  const ignoredSet = new Set(ignoredList);
+  const results = scored.results.map((x) => ({ ...x, ignored: ignoredSet.has(x.chapterIndex) }));
   return {
     bookId,
     bookTitle: meta.title || '',
     searchedAt: now().toISOString(),
     elapsedMs: Math.max(0, Math.round((performance.now() - t0) * 10) / 10),
     ...scored,
+    results,
+    ignoredChapters: ignoredList,
   };
 }

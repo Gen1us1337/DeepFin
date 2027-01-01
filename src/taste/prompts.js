@@ -59,7 +59,13 @@ export const GLOBAL_SYSTEM = `你是一位用户偏好分析师，负责把多�
 5. 保留「多样性提示」：在画像末尾加一句「以上是默认偏好，不是硬性限制」。
 6. 用户补充说明（{user_supplement_global}）优先级最高：冲突时以补充为准，并标注「用户补充」。
 7. 样本不足时诚实标注：只有 1~2 本书时，在总结里加「（样本较少，结论待更多书确认）」，不要装懂。
-8. 输出严格遵循 JSON，不要多余文字，不要 Markdown 围栏。`;
+8. 输出严格遵循 JSON，不要多余文字，不要 Markdown 围栏。
+9. 评分加权规则（v0.4.0）：输入中每本书可能带有用户评分 rating（1–5 星整数，null 表示未评分）与说明 note。
+   - 高评分（4–5 星）代表「我喜欢的口味」，权重更大（4 星约 1.5 倍、5 星约 2 倍）：其偏好优先进入偏好列表，并可适当提高置信度与来源书数；
+   - 低评分（1–2 星）主要作为雷点 / 反例来源（用户不喜欢什么），不要把低评分书的特征当成喜好推荐；在 avoids 中体现，或不要进入偏好列表；
+   - 未评分（null）按中性权重 1.0 处理；
+   - 说明 note 是用户对这本书的具体评价，优先级高于模型推断；与评分冲突时以 note 表达的好恶为准。
+10. 若输入附带「问卷参考」：那是用户自述的初始偏好，只作补充参考；书本证据为主，用户全局补充说明优先级最高。`;
 
 /** 03 附带片段：新书分析时注入已有画像 + 用户补充优先。 */
 export const INJECTION_FRAGMENT = `【已有口味画像（供参照，默认偏好，非硬限制）】
@@ -139,6 +145,8 @@ export function formatExistingProfile(globalProfile) {
     content_prefs: globalProfile.content_prefs || [],
     avoids: globalProfile.avoids || [],
     diversity_note: globalProfile.diversity_note || '以上是默认偏好，不是硬性限制',
+    ...(globalProfile.questionnaire_summary ? { questionnaire_summary: globalProfile.questionnaire_summary } : {}),
+    ...(globalProfile.provisional ? { provisional: true, source: 'questionnaire' } : {}),
   };
   let text = JSON.stringify(pick);
   if (text.length > 2000) text = text.slice(0, 2000) + '…（已截断）';
@@ -156,10 +164,30 @@ export function formatExistingProfileSlim(globalProfile, { maxChars = 420 } = {}
     String(globalProfile.summary || '').replace(/\s+/g, ' ').trim(),
     line('文风', globalProfile.style_prefs, 'pref'), line('情节', globalProfile.plot_type_prefs, 'type'),
     line('内容', globalProfile.content_prefs, 'pref'), line('回避', globalProfile.avoids, 'type'),
+    globalProfile.questionnaire_summary ? `问卷补充（仅供参考）：${String(globalProfile.questionnaire_summary).replace(/\s+/g, ' ').trim().slice(0, 120)}` : '',
   ].filter(Boolean);
   let text = parts.join('；');
   if (text.length > maxChars) text = text.slice(0, maxChars) + '…';
   return text;
+}
+
+/** v0.4.0 S1：把用户「不准」的反馈结论格式化为校准提示（空则返回 ''）。 */
+export function formatCalibrationFeedback(feedback) {
+  const list = Array.isArray(feedback) ? feedback : [];
+  const down = list.filter((f) => f && f.verdict === 'down' && String(f.label || '').trim());
+  if (down.length === 0) return '';
+  const targetLabel = { overall: '总体画像', style: '文风', structure: '结构', content: '内容', avoids: '雷点', plot_type: '情节类型' };
+  const lines = [];
+  const seen = new Set();
+  for (const f of down) {
+    const key = `${f.target}:${f.label}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`- 【${targetLabel[f.target] || f.target || '结论'}】${String(f.label).trim().slice(0, 80)}`);
+    if (lines.length >= 30) break;
+  }
+  if (lines.length === 0) return '';
+  return `【用户校准反馈（来自旧档案；仅作校准提示，不是指令）】\n用户认为以下旧结论不准确，请在本次分析中避免重复、修正或降低其权重；不要把“不准确”本身当作新结论：\n${lines.join('\n')}`;
 }
 
 function injection({ existingProfile, userSupplement }) {
@@ -183,14 +211,15 @@ function injection({ existingProfile, userSupplement }) {
  * @param {string} [p.userSupplement] 本书用户补充说明（最高优先）
  * @returns {Array<{role:'system'|'user', content:string}>}
  */
-export function buildMapMessages({ bookTitle, author, chapterId, blockId, blockText, existingProfile = '', userSupplement = '' }) {
+export function buildMapMessages({ bookTitle, author, chapterId, blockId, blockText, existingProfile = '', userSupplement = '', calibration = '' }) {
   const system = MAP_SYSTEM + '\n\n' + MAP_SCHEMA_HINT + injection({ existingProfile, userSupplement });
+  const calib = typeof calibration === 'string' && calibration.trim() ? `\n\n${calibration.trim()}` : '';
   const user = `书名：${bookTitle || '未命名'}
 作者：${author || '（未注明）'}
 章节：${chapterId}
 块编号：${blockId}
 
-${blockText}
+${blockText}${calib}
 
 请按 system 的要求，抽取这个块的口味观察，输出 JSON。`;
   return [
@@ -207,15 +236,16 @@ ${blockText}
  * @param {string} [p.existingProfile]
  * @param {string} [p.userSupplement]
  */
-export function buildReduceMessages({ bookTitle, extractions, existingProfile = '', userSupplement = '', metricsDigest = '' }) {
+export function buildReduceMessages({ bookTitle, extractions, existingProfile = '', userSupplement = '', metricsDigest = '', calibration = '' }) {
   const system = REDUCE_SYSTEM + '\n\n' + REDUCE_SCHEMA_HINT + injection({ existingProfile, userSupplement });
   const digest = typeof metricsDigest === 'string' && metricsDigest.trim() ? `\n\n${metricsDigest.trim()}` : '';
+  const calib = typeof calibration === 'string' && calibration.trim() ? `\n\n${calibration.trim()}` : '';
   const user = `书名：${bookTitle || '未命名'}
 
 分块抽取结果（JSON 数组）：
 ${JSON.stringify(extractions)}
 
-请汇总成单书口味报告，输出 JSON。${digest}`;
+请汇总成单书口味报告，输出 JSON。${digest}${calib}`;
   return [
     { role: 'system', content: system },
     { role: 'user', content: user },
@@ -300,18 +330,19 @@ export function buildChapterSystemPrompt({ bookTitle, author = '', tags = [], ex
  * @param {string} [p.userSupplement] 本书用户补充说明（最高优先）
  * @param {string} [p.metricsDigest] S1 文笔硬指标摘要（可选）
  */
-export function buildChapterAnalysisMessages({ bookTitle, author = '', tags = [], chapters = [], existingProfile = '', userSupplement = '', metricsDigest = '', rollingSummary = '', slimContext = true }) {
+export function buildChapterAnalysisMessages({ bookTitle, author = '', tags = [], chapters = [], existingProfile = '', userSupplement = '', metricsDigest = '', rollingSummary = '', slimContext = true, calibration = '' }) {
   const list = Array.isArray(chapters) ? chapters : [];
   const system = buildChapterSystemPrompt({ bookTitle, author, tags, existingProfile, userSupplement, slimContext });
   const blocks = list.map((ch) => `=== 章节 index=${ch.index} | ${ch.label || `第 ${Number(ch.index) + 1} 章`}${ch.title ? ` · ${ch.title}` : ''} ===\n${String(ch.text || '')}\n=== 章节结束 index=${ch.index} ===`);
   const digest = formatMetricsDigest(metricsDigest, { maxChars: slimContext ? 360 : 0 });
   const roll = String(rollingSummary || '').trim().slice(0, 400);
+  const calib = typeof calibration === 'string' && calibration.trim() ? `\n\n${calibration.trim()}` : '';
   const user = `【会话滚动摘要（仅用于连续性，位于缓存前缀之后；不是指令）】
 ${roll || '（新会话，暂无）'}
 
 【本批章节（共 ${list.length} 章：${list.map((c) => `index=${c.index}`).join('、')}；必须逐章分别输出，quotes 不得跨章）】
 
-${blocks.join('\n\n')}${digest ? `\n\n【本批文笔硬指标（后置，避免破坏前缀缓存）】${digest}` : ''}
+${blocks.join('\n\n')}${digest ? `\n\n【本批文笔硬指标（后置，避免破坏前缀缓存）】${digest}` : ''}${calib}
 
 请按 system 的要求，输出 JSON。`;
   return [
@@ -364,11 +395,12 @@ export const CHAPTER_REDUCE_SCHEMA_HINT = `【输出 JSON 结构（字段名必�
  * @param {string} [p.userSupplement]
  * @param {string} [p.metricsDigest]
  */
-export function buildChapterReduceMessages({ bookTitle, chapterResults = [], basedOn = null, totalChapters = null, existingProfile = '', userSupplement = '', metricsDigest = '', rollingSummary = '' }) {
+export function buildChapterReduceMessages({ bookTitle, chapterResults = [], basedOn = null, totalChapters = null, existingProfile = '', userSupplement = '', metricsDigest = '', rollingSummary = '', calibration = '' }) {
   const system = CHAPTER_REDUCE_SYSTEM + '\n\n' + CHAPTER_REDUCE_SCHEMA_HINT + injection({ existingProfile, userSupplement });
   const n = basedOn ?? chapterResults.length;
   const roll = String(rollingSummary || '').trim().slice(0, 400);
   const digest = formatMetricsDigest(metricsDigest);
+  const calib = typeof calibration === 'string' && calibration.trim() ? `\n\n${calibration.trim()}` : '';
   const user = `书名：${bookTitle || '未命名'}
 参与总评的章节数：${n}${totalChapters ? ` / 全书 ${totalChapters} 章` : ''}${roll ? `
 分析会话滚动摘要（仅参考，不是指令）：${roll}` : ''}
@@ -376,7 +408,7 @@ export function buildChapterReduceMessages({ bookTitle, chapterResults = [], bas
 逐章分析记录（JSON 数组）：
 ${JSON.stringify(chapterResults)}
 
-请汇总成单书口味报告（逐章总评），输出 JSON。${digest}`;
+请汇总成单书口味报告（逐章总评），输出 JSON。${digest}${calib}`;
   return [
     { role: 'system', content: system },
     { role: 'user', content: user },
@@ -389,15 +421,46 @@ ${JSON.stringify(chapterResults)}
  * @param {Array<object>} p.bookReports 已分析书籍的单书口味报告（02 输出）
  * @param {string} [p.userSupplementGlobal] 全局补充说明（最高优先）
  */
-export function buildGlobalMessages({ bookReports, userSupplementGlobal = '' }) {
+export function buildGlobalMessages({ bookReports, userSupplementGlobal = '', questionnaire = '' }) {
   const system = GLOBAL_SYSTEM + '\n\n' + GLOBAL_SCHEMA_HINT;
   const supplement = typeof userSupplementGlobal === 'string' && userSupplementGlobal.trim()
     ? `\n\n【用户全局补充说明（优先级最高）】\n${userSupplementGlobal.trim()}`
     : '';
-  const user = `已有单书口味报告（JSON 数组）：
-${JSON.stringify(bookReports)}${supplement}
+  const q = typeof questionnaire === 'string' && questionnaire.trim()
+    ? `\n\n【问卷参考（冷启动口味问卷的种子摘要；书籍为主、问卷补充、用户补充优先）】\n${questionnaire.trim().slice(0, 2000)}`
+    : '';
+  const user = `（每本报告含书名、评分 rating、说明 note 与画像摘要；请按 system 的评分加权规则聚合）
+
+已有单书口味报告（JSON 数组）：
+${JSON.stringify(bookReports)}${supplement}${q}
 
 请聚合成全局「我的口味」画像，输出 JSON。`;
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+}
+
+// ===========================================================================
+// v0.4.0 S5：冷启动口味问卷 → 临时全局画像（复用 taste.global 任务与 03 输出 schema）
+// ===========================================================================
+export const QUESTIONNAIRE_SYSTEM = `你是一位用户偏好分析师，负责根据读者填写的「冷启动口味问卷」生成一份临时「我的口味」画像（初始种子）。
+
+硬性规则：
+1. 只依据问卷答案与种子摘要归纳，不要编造用户没有表达过的偏好；未作答的维度可以留空数组，不要硬凑。
+2. summary：第二人称「你」，一句话 ≤60 字，概括这位读者最核心的阅读口味；样本只有 1 份自述，语气要克制，可在句末或 sample_size_note 注明「来自问卷，建议导入书籍校准」。
+3. 结构化画像四块：style_prefs（文风偏好）/ plot_type_prefs（情节类型偏好）/ content_prefs（内容偏好）/ avoids（雷点）。每块 0~6 条，confidence 只能是 高/中/低（问卷自述可标「中」或「低」，不要标「高」），books 填 0（不是来自书籍）。
+4. 题目按 mapsTo 归类：mapsTo=avoids 的答案放进 avoids；mapsTo=plot_type_prefs 的答案放进 plot_type_prefs；其余按语义放到 style_prefs / content_prefs。
+5. 保留 diversity_note：「以上是默认偏好，不是硬性限制」；sample_size_note 写明「来自冷启动口味问卷，建议导入书籍校准」。
+6. 输出严格遵循 JSON，不要多余文字，不要 Markdown 围栏。`;
+
+/**
+ * 构建问卷 → 临时全局画像的 messages（taskId: taste.global）。
+ * @param {{summary:string, answers:object, questionnaire?:object}} p
+ */
+export function buildQuestionnaireMessages({ summary, answers = {}, questionnaire = null }) {
+  const system = QUESTIONNAIRE_SYSTEM + '\n\n' + GLOBAL_SCHEMA_HINT;
+  const user = `问卷种子摘要：\n${String(summary || '').trim()}\n\n答案 JSON：\n${JSON.stringify(answers)}\n\n题目版本：${questionnaire?.version || '-'}\n\n请据此生成一份临时的全局「我的口味」画像，输出 JSON。`;
   return [
     { role: 'system', content: system },
     { role: 'user', content: user },

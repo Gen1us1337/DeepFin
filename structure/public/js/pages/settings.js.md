@@ -84,3 +84,9 @@ api.setToken(token);
 - 两个新开关（data-set-action="analysis-toggle" data-field）：slimContext（精简固定上下文）、lenientQuoteDegrade（引文校验失败本地降级）；与 styleMetrics/styleFit 共用处理器；默认均 true。
 - “一键应用省钱推荐配置”按钮 data-set-action="apply-savings-preset"：confirmDialog 列出将改项 → PUT taskModels（off：taste.map、keywords.suggest、consistency、characters.extract、bible.update、persona.wrap、style.fit、chat.reply、art.scene；low：taste.reduce、taste.global；outline/chapter.write/chapter.revise 不动；不改通道/模型/fallbackModel）+ analysis:{slimContext:true,lenientQuoteDegrade:true}；成功 notice 并重新渲染按钮状态。
 - 其余设置卡片/通道/任务滑条逻辑不变；desktop-smoke 断言新文案“分批发送/精简固定上下文”；real-ui E2E 覆盖默认值/嵌套更新/开关/预设确认与结果。
+
+---
+
+## v0.4.0 增补
+- 关于页版本兜底字符串由 `0.3.2` 改为 `0.4.0`（优先使用 /health 或 appMeta 的返回）。
+

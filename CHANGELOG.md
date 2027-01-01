@@ -2,6 +2,28 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.4.0] — 2027-01-01
+
+v0.4.0 口味分析增强：报告页原地编辑/删除 + 章节级分析结果可改/删 + 导入评分与说明进补充说明 + 全局口味按评分加权 + S1 结论反馈 / S2 章节可忽略 / S3 档案版本备份回滚 / S4 多书对比与时间线 / S6 导出口味卡片 + S5 冷启动口味问卷（文心核心 10 题已替换占位题）。版本升至 0.4.0 并重新打包三个 exe。**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.4.0.md](docs/RELEASE_NOTES_v0.4.0.md)。
+
+### 新增 / 改动
+- **A 报告原地编辑/删除**：总体画像/文风/结构/内容/雷点/偏好情节类型/文风打分/视角口吻均加原地编辑/删除；雷点 chips ×；引文手动编辑（不校验原文）；复用 PUT profile；原「编辑档案」弹窗保留。
+- **B 章节结果可改/删**：新增 `PUT /books/:id/chapters/:index/analysis`（白名单字段；404/400/409；manualEdited；保留 analyzedAt；有总评→profileStale）；章节分析 tab「编辑本章分析」弹窗 + 徽标。
+- **C 评分/说明**：书 meta `userRating/userNote/userMetaUpdatedAt`；PATCH 支持校验；导入结果卡评分+说明（完成并保存/跳过）；书页头部点星/说明弹窗；书卡星级与说明；补充说明系统块同步（`autoSupplementText`，保留手写，改评分/说明只替换系统块；找不到则追加；清空移除；4000 字上限）；全局 03 提示词评分加权规则（4–5 星权重≈1.5–2 倍；1–2 星作雷点/反例；未评分中性；note 优先）；global.books 记录 rating/note。
+- **S1 反馈**：`profile.feedback`（target/label/verdict up|down/at）；报告准/不准按钮；仅反馈不算手动编辑/不快照；重新分析/总评把「不准」结论作为校准提示注入 user 末尾并保留反馈。
+- **S2 忽略章节**：`meta.analysis.ignoredChapters`；`PUT /books/:id/chapters/:index/ignored`；忽略章节不计 need/pending/done；逐章/整本/总评/例句跳过；关键词结果标 ignored 默认不勾选；忽略/恢复→profileStale；章节 tab 行内忽略/恢复 + 已忽略筛选/徽标。
+- **S3 版本备份/回滚**：`data/books/<id>/profile-versions/`，保留最近 10 版；重新分析/总评/手动编辑/恢复前自动快照；`GET /books/:id/profile/versions`、`GET .../:vid`、`POST .../:vid/restore`；报告「历史版本」弹窗列表/预览对比/内联确认恢复。
+- **S4 对比/时间线**：`GET /taste/compare?ids=`（2–4 本，纯本地）；我的口味页多书对比（总体画像/评分/说明/字数/文风评分对比表/情节类型/雷点交集差异）与口味时间线；≥2 本自动选前 2 本。
+- **S6 导出卡片**：`我的口味卡片.md` + 自包含可打印 HTML（E 亮色 / F 暗色、@media print、来源标注问卷/书籍、来源书与评分、平均文风评分）。
+- **S5 问卷**：`src/taste/questionnaireQuestions.js` 可替换题目定义（已替换为文心核心 10 题，版本 `wenxin-2027-01-01`）；通用渲染器 `public/js/questionnaire.js`（multi/single/scale/text、maxSelect、hint、localStorage 草稿、跳过/清空/重做）；`QuestionnaireService` + `GET/POST/DELETE /taste/questionnaire`（taste.global 生成临时画像；未配置模型本地模板兜底；重做保留历史；`data/taste/questionnaire.json`）；无真实全局画像时作为注入画像，有真实画像时作问卷参考补充进 03 提示词；我的口味页入口/临时画像卡/重新做问卷。
+- **其他**：版本 0.4.0；buildReportMarkdown 评分说明区块；`buildGlobalMessages` 问卷参考；`GLOBAL_SYSTEM` 规则 9/10；`formatCalibrationFeedback`；`chapterProgress` 第三参数 ignored；docs/API §23、ARCHITECTURE §27、FRONTEND §18、DEVELOPMENT §24、MODELS §13、DESKTOP §17；structure 文档新增 8 份 + 增补 20 份（共 162 份）；提交文心研究笔记 07 与 research 更新。
+
+### 验证（2027-01-01）
+- `npm test`：**147/147 通过**（94.8s；新增 `tests/v040-taste-enhance.test.mjs` 7 用例；首次全量唯一失败为 update-check 夹具 URL v0.4.0→v0.5.0，已修正复跑）。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**44/44 步通过**（233.4s；本轮 67 张截图；docs/screenshots 共 **78 张**；新增 3 步 v0.4.0；JS/CSP 违规 0、非预期 console.error 0（2 条预期内 401/409 日志）；首次因旧断言 `.dim-card === 4`（现为 5）超时，改 5 后通过，_fail.png 已清理）。
+- 桌面 exe `desktop-smoke`（副本 `tests\.tmp\desktop-exe-v040\`，运行后清理）：**9/9 步通过**（53.8s，启动窗口 31.9s；打包/便携模式、仅 127.0.0.1:8787、圆角自绘标题栏、导入 TXT、单书三 tab+关键词检索、设置页、示例数据新建作品进创作台、画图工坊、关闭 exit 0；5 张 desktop-exe-* 截图更新为 v0.4.0；见 docs/DESKTOP.md §17）；原 `dist\data` 未被写入；真实模型调用 0。
+- 产物（dist/）：`DeepFin-0.4.0-portable.exe`、`DeepFin-Setup-0.4.0.exe`、`知鱼 DeepFin.exe`（FileVersion 0.4.0.0）；字节数与 SHA256 见 docs/RELEASE_NOTES_v0.4.0.md §4；旧 0.3.2 exe 已清理。
+
 ## [0.3.2] — 2027-01-01
 
 v0.3.2 紧急缺陷修复：修复 536 章大书点击「开始分析 / 立即总评」长时间无反应、进度卡在 1%「任务开始」；版本升至 0.3.2 并重新打包三个 exe。**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.3.2.md](docs/RELEASE_NOTES_v0.3.2.md)。

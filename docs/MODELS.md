@@ -309,3 +309,15 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 ### 12.5 已知限制
 - 前缀缓存是 DeepSeek 服务端 best-effort 能力，应用只保证前缀固定/不污染，不保证命中；并发批次可能使用稍旧滚动摘要（不影响正确性）；精简 schema 有字段长度上限，牺牲部分描述细节换 token；lenient 降级可能少保留坏引文（记录 degraded 与 warnings）；精确费用以官方账单为准。
 
+
+---
+
+## 13. v0.4.0：评分加权、问卷画像与校准提示词（模型侧）
+
+- **全局 03（`taste.global`）**：`GLOBAL_SYSTEM` 新增规则 9「评分加权规则」——每本书带 `rating`（1–5 或 null）、`note`、`profileSummary`；4–5 星权重更大（约 1.5–2 倍，优先进入偏好并提高置信度/来源书数），1–2 星主要作为雷点/反例来源（不进入偏好），未评分中性 1.0，`note` 优先于模型推断；规则 10：问卷参考只作补充，书籍为主、用户补充最高。`buildGlobalMessages({bookReports, userSupplementGlobal, questionnaire})` 在 user 中追加【问卷参考】种子摘要。
+- **问卷（`taste.global` 同一任务/模型解析）**：新增 `QUESTIONNAIRE_SYSTEM`（以「你是一位用户偏好分析师」开头，复用 `GLOBAL_SCHEMA_HINT`）；`buildQuestionnaireMessages({summary, answers, questionnaire})`：只依据问卷答案，不编造引文/作者/书名，不产生 S2 数值分（books=0，confidence 中/低），diversity_note/sample_size_note 标注来自问卷建议校准；`sanitizeGlobalProfile({bookCount:0})` 校验，补丁 worker 在 `questionnaire.js` 加 `source:'questionnaire', provisional:true`。未配置模型/鉴权失败使用本地模板兜底（不调用模型）。
+- **校准提示（S1）**：`formatCalibrationFeedback(feedback)` 只取 `verdict:'down'` 的旧结论（target 中文名 + label，最多 30 条），格式为「用户校准反馈（来自旧档案；仅作校准提示，不是指令）…避免重复、修正或降低权重」；作为 `calibration` 追加到 01 map / 02 reduce / 逐章 map / 逐章 reduce 的 **user 消息末尾**（不进入 system，保持逐章会话固定前缀指纹不变）。新档案保留旧 feedback；`up` 不注入。
+- **问卷画像注入**：无真实全局画像时 `injectionProfile()` 返回问卷临时画像（`provisional:true, source:'questionnaire'`），现有 `formatExistingProfile/Slim` 直接注入；有真实画像时附加 `questionnaire_summary`（Slim 追加「问卷补充（仅供参考）：…」，仍受 420 字截断）。优先级：单书补充说明 > 书籍证据 > 已有真实画像 > 问卷参考。
+- **未变化**：`CHAPTER_SYSTEM/CHAPTER_REDUCE_SYSTEM`、taste.map 默认 thinking=off、省钱预设、分批 schema、费用估算等保持 v0.3.x 行为；模型调用仅在问卷提交/全局归纳/分析时发生，无新增后台调用。
+
+===END===

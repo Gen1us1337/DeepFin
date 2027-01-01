@@ -91,6 +91,23 @@
 | 57 | LLMLingua（EMNLP 2023） | 论文 | https://aclanthology.org/2023.emnlp-main.825/ | 粗到细 prompt 压缩（预算控制器+token 级迭代），4 个数据集上最高 20× 压缩且性能损失很小 | 高（同行评审）；有损、面向通用提示，不适合逐字引文/原文 |
 | 58 | Lost in the Middle（TACL 2023，arXiv:2307.03172） | 论文 | https://arxiv.org/abs/2307.03172 | 多文档 QA/键值检索：相关信息在开头或结尾最好，位于中间显著退化（U 形）；长上下文模型亦然 | 高（TACL；经 arXiv 摘要与 Stanford 海报）；英文任务 |
 
+## G. 问卷设计 / 偏好获取 / 短量表（笔记 07，2027-01-01）
+
+| # | 标题 | 类型 | URL | 要点 | 可信度 / 局限 |
+|---|---|---|---|---|---|
+| 59 | Conjointly：Survey Scripting Practices in Market Research（2025-07） | 官方指南 | https://conjointly.com/assets/202507-best-survey-scripting-practices-in-market-research.pdf | 理想最长约 10 分钟；短问卷（5–7 分钟）单主题 15–20 题封顶；漏斗顺序；避免疲劳 | 中高（调研方法论指南）；英文、商业调研语境 |
+| 60 | SmartSurvey：How Long Should a Survey Be?（2026-10） | 文章 | https://www.smartsurvey.co.uk/surveys/survey-questions/how-long-should-a-survey-be | 完成时间控制在 10 分钟内；10–15 题；题型越重题数越少 | 中（厂商知识库）；实践建议 |
+| 61 | In Defense of N（Zenodo） | 论文 | https://zenodo.org/records/22259845/files/InDefenseOfN.pdf | 强制二选一二值题快、简单、可靠；5/7 点量表并非好默认；作答风格问题 | 中（预印本/论文） |
+| 62 | Not Liking the Likert? A Rasch Analysis of Forced-choice Format（Sage Open 2024） | 论文 | https://sage.cnpereading.com/paragraph/download/?doi=10.1177/21582440241295501 | 1088 名工科生；强制选择格式可作 Likert 的替代 | 高（同行评审）；教育测量语境 |
+| 63 | My Questionnaire is Too Long!（ScienceDirect 2014） | 论文 | https://www.sciencedirect.com/science/article/abs/pii/S0361476X14000204 | 短式量表；单题/三题可接受；单题解释性好但信度略低 | 高（同行评审）；英文、组织行为语境 |
+| 64 | SCAI Manual of Standard Operating Procedures for Scientific Surveys（PMC） | 方法手册 | https://pmc.ncbi.nlm.nih.gov/articles/PMC11308673/ | 回忆偏差、社会期许偏差、引导性措辞抬高同意率 | 高（方法学手册）；医学调研语境 |
+| 65 | GSS Methodological Report 114（NORC） | 方法报告 | https://gss.norc.org/content/dam/gss/get-documentation/pdf/reports/methodological-reports/GSSmeth114.pdf | 选项顺序影响分布；先呈现选项更易被选 | 高（NORC 方法报告） |
+| 66 | Choice-Based Preference Elicitation to Reduce the Cold Start Problem（TU Wien 2025） | 论文 | https://repositum.tuwien.at/bitstream/20.500.12708/216555/1/Fink%20Andreas%20-%202025%20-%20Choice-based%20Preference%20Elicitation%20to%20Reduce%20the%20Cold...pdf | 4 种选择型偏好获取（Swipe/Rating/二选一/四选二）比较，382 人 | 中高（学位论文）；休闲活动推荐场景 |
+| 67 | Cognitive Load & Progressive Disclosure（ai-web-design-codex） | 开源文档 | https://github.com/Eneryleen/ai-web-design-codex/blob/d8ca421a4ab02746e892670bcf95bf5f85149f32/01-ux-fundamentals/cognitive-load-progressive-disclosure.md | 分块、延后、每屏少决策、识别优于回忆 | 中（开源 UX 文档汇编）；二手整理 |
+| 68 | GOV.UK Design System：Question pages | 官方文档 | https://design-system.service.gov.uk/patterns/question-pages/ | 一页一题；说明为什么问；允许「不知道」；可选字段不标必填 | 高（政府设计系统官方） |
+| 69 | Fanfiction tags are integral to readers' decision of whether to read a story or not（Taylor & Francis 2025） | 论文 | https://www.tandfonline.com/doi/pdf/10.1080/13614568.2024.2369508 | tags 既是预警也是种草；trope/genre 是读者决策关键 | 高（同行评审）；同人语境 |
+| 70 | Understanding Australian Readers（2025） | 报告 | https://australiareads.org.au/wp-content/uploads/2025/02/Understanding-Australian-Readers-Full-Report.pdf | 阅读动机（放松/愉悦/动脑/逃离）与题材偏好的性别差异 | 中（行业调查）；澳大利亚、样本代表性有限 |
+
 ---
 
 ## 核对说明
@@ -98,6 +115,7 @@
 - **已 web_fetch 核对**：#12 novelist（PyPI 页，获取了完整功能/架构/质量边界描述）。
 - **E 节（#25–35，信息检索）**：均来自 web_search 返回的可访问链接，未逐一全文 fetch；引用只取「公式/参数/通识性结论」层面（如 BM25 公式、k1/b 默认值、RRF 公式），这些是教科书级事实，可交叉印证。
 - **F 节（#36–58，成本/缓存/上下文工程，笔记 06）**：2027-01-01 逐条通过 web_fetch / Exa 抓取官方页面、论文摘要或原文段落核对（#37 抓的是英文同源页、中文 URL 经搜索摘要核对；#50/#51 抓取的是页面相关段落而非全文）；价格与规则以 DeepSeek 官方中文页当日显示为准，官方可能调整，落地前请复查。
+- **G 节（#59–70，问卷设计/偏好获取/短量表，笔记 07）**：2027-01-01 来自 web_search 返回的可访问链接；结论只取「长度/题型/偏差/UX 原则」层面的通识性要点，未逐篇全文 fetch。
 - **其余为 web_search 返回的可访问链接**，未逐一全文 fetch；引用时只取其「要点」层面的通识性结论，未整段复制原文。
 - **标注「经 unslop 索引，未单独核对」的条目**（#23、#24）：其链接来自 #22 的引用目录，未单独打开原文，请在落地时按需回溯原始 Substack。
 - **可信度分层**：论文 > 官方文档 > 开源项目 > 从业者文章。网文类来源（#10、#11、#17、#18）偏实战经验，结论需结合本项目验证。

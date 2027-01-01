@@ -58,3 +58,15 @@ buildReduceMessages({ bookTitle:'书', extractions:[{style:[]}], userSupplement:
 - buildChapterReduceMessages：metricsDigest 从 system 移到 user 最末（JSON 记录 + 请汇总指令之后），system 固定；新增 rollingSummary 放在 user 前部；user 仍含“逐章分析记录（JSON 数组）：”与参与章节数。
 - formatMetricsDigest(metrics,{maxChars})：可截断的硬指标摘要；仍输出文笔硬指标段；调用方负责放在 user（system 不拼）。
 - 注意：mock 测试的 reduce JSON 解析边界依赖“JSON 后紧跟 \n\n请汇总成单书口味报告”，digest 放在该指令之后；改动顺序需同步 mock。
+
+---
+
+## v0.4.0 增补（评分加权规则 / 校准注入 / 问卷提示词）
+- `GLOBAL_SYSTEM` 新增规则 9（评分加权：4–5 星权重更大 ≈1.5–2 倍，1–2 星作为雷点/反例，未评分中性 1.0，note 优先于模型推断）与规则 10（问卷参考优先级：书籍为主、问卷补充、用户补充最高）。
+- `formatExistingProfile(global)` 保留 `questionnaire_summary / provisional / source`；`formatExistingProfileSlim` 追加 `问卷补充（仅供参考）：…`（仍受 maxChars 420 截断）。
+- 新增 `formatCalibrationFeedback(feedback) -> string`：把 verdict='down' 的旧结论格式化为「用户校准反馈」文本（target 中文名，最多 30 条；无 down 返回 ''）。
+- `buildMapMessages / buildReduceMessages / buildChapterAnalysisMessages / buildChapterReduceMessages` 新增可选 `calibration` 参数：追加在 user 消息末尾（不进入 system，保持逐章会话固定前缀）。
+- `buildGlobalMessages({bookReports, userSupplementGlobal, questionnaire})`：新增 `questionnaire` 种子摘要段（【问卷参考（书籍为主、问卷补充、用户补充优先）】）；保留「已有单书口味报告（JSON 数组）：」标记以兼容 mock/测试。
+- 新增 `QUESTIONNAIRE_SYSTEM`（以「你是一位用户偏好分析师」开头，复用 03 输出 schema 与 `taste.global` 任务）与 `buildQuestionnaireMessages({summary, answers, questionnaire})`。
+- 相关测试：`tests/v040-taste-enhance.test.mjs`（校准注入位置、全局评分规则、问卷提示词）。
+

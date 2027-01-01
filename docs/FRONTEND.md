@@ -409,3 +409,21 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 行为不变：`startAnalysis` 的重新开始确认、本次 override、重置 details、409 接管/ANALYSIS_NOTHING_TO_DO/错误卡、toast；`startSummarize` 的 override/409/错误卡/toast；估算/会话/进度卡/取消/轮询等原有逻辑保留。
 - 验证：E2E 500 章大书步骤（见 docs/DEVELOPMENT.md §23、structure/tests/ui/real-ui.mjs.md）；真实 536 章副本 POST analyze 38ms / summarize 20ms 后立即进入进度。
 
+
+---
+
+## 18. v0.4.0：口味分析增强前端（原地编辑、反馈、版本、章节编辑/忽略、导入评分、问卷、对比、导出卡片）
+
+- **书页头部（`public/js/pages/book.js`）**：`.bh-rating[data-book-rating]` 五星（`rate-book` data-star=1..5/0；点击即 PATCH，成功后 reloadData）、`edit-user-note` 弹窗（星+`#userNoteInput`≤1000 → PATCH `{userRating,userNote}`）、`.bh-note` 显示我的说明。E/F 主题沿用现有 `--warn` 等 token。
+- **口味报告卡片**：`dimCard(layer, items, {feedback})` 为每条要点（style/structure/content/avoids/plot_type_profiles）输出编辑/删除小图标与「准/不准」按钮；新增「偏好情节类型」dim-card（现在固定 5 张：文风/结构/内容/雷点/偏好情节类型）；雷点 chips 带 ×（`avoid-chip-delete`，确认后按 type 删除）；`styleScores` 每行与 `povStyles` 每项带编辑/删除；总体画像右上角编辑按钮（`profile-edit-item` layer=overall）。原地编辑用 `openProfileItemEditor` 小弹窗（按层不同字段；引文按「文本 | 出处」多行文本编辑；保存只 PUT 该层完整数组，未改条目原样回传以保留引文），删除确认后 PUT 过滤后的数组。
+- **反馈**：`feedback` 按钮（data-target/label/verdict）点击 upsert/取消 → PUT `{feedback:[…]}`；仅反馈不标「已手动修改」；报告顶部 `report-tools` 提示「已记录 N 条不准反馈」。
+- **历史版本**：`report-tools` 的「历史版本」按钮 → `openVersionsModal()`（`.modal-versions`）：列表（时间/原因/手动修改/基于章数/overall 摘要）→ 预览（总体画像 + 各层条目数与当前对比表 `.ver-table`）→ 恢复使用**弹窗内联确认**（`.ver-confirm[data-ver-confirm]` + `[data-ver-action="confirm-restore"]`，不再嵌套 confirmDialog 以免替换当前弹窗）→ 恢复后重载列表并显示「恢复前自动备份」。
+- **章节分析 tab**：行内 `toggle-ignored`（忽略/恢复，忽略时禁用分析按钮）、已忽略/已手动修改徽标、筛选项「已忽略」、进度标签含「已忽略」；详情顶部「编辑本章分析」（`edit-chapter-analysis` → `openChapterAnalysisEditor` `.modal-chapter-edit`：summary/sceneType 下拉/plotPoints/characters/plotTypes/cautions 每行一条、style/structure 每行 `方面 | 观察`、quotes 每行 `标签 | 引文`、anchor；保存 PUT 章节编辑接口后关闭、toast、reloadData）；忽略章节详情显示提示横幅。
+- **关键词找情节**：`ignored` 结果显示「已忽略 · 不参与分析」徽标、勾选框禁用、单章分析禁用；`kwTargets` 排除；全选只选未忽略结果。
+- **导入弹窗（`importModal.js`）**：解析成功面板新增 `.import-rating`（5 星按钮 `data-import-star`、`#importNote` 我的说明≤1000 字、「完成并保存」`save-rating` / 「跳过」`finish` / 「查看书籍」/「继续导入」）；保存 PATCH 后 emit `books:changed` 并关闭；跳过不写；失败面板内提示。导入结果卡样式在 CSS v0.4.0 段。
+- **参考书库（`library.js`）**：书卡 `.book-rating[data-book-rating]`（★★★★☆）与 `.book-note`（我的说明前 80 字，title 全文）。
+- **我的口味（`taste.js` + `questionnaire.js`）**：顶部问卷卡（有临时画像 `data-questionnaire-profile`：徽标/摘要/标签/来源与重做次数/「重新做问卷」；无则 `data-questionnaire-entry` 入口 + 空态按钮）；`openQuestionnaire()` 弹出 `.modal-questionnaire`（通用渲染，题目来自后端；选项 `hint` 小字；草稿 localStorage；清空/跳过/提交；多选上限、必答校验、提交中状态）；提交 POST 后 `loadView(false)` 显示临时画像。`compareSectionHtml()`：≥2 本已分析真实书时自动选前 2 本并 GET `/taste/compare?ids=`，渲染每书卡（评分/我的说明/总体画像）、文风评分对比表（差异分差）、集合共同点/差异、时间线 `.timeline[data-taste-timeline]`（.tl-item）。`.export-card[data-taste-export]`：风格下拉 `[data-taste-export-theme]`（E 亮色 / F 暗色）+ 导出 Markdown / HTML 按钮 → Blob 下载 `我的口味卡片.md` / `我的口味卡片.html`（HTML 自包含内联 CSS、@media print、E/F 配色；来源标注问卷/书籍；含来源书与评分、平均文风评分）。
+- **样式（`styles.app.css` v0.4.0 段）**：`.dim-point/.item-actions/.icon-btn.danger-ic`、`.chip-del/.chip-x`、`.fb-btns/.fb-btn(.on.up/.down)`、`.rating-stars/.star-btn(.on)`、`.bh-rating/.bh-note`、`.ver-*`、`.ce-grid/.field-row`、`.import-rating`、`.q-card/.export-card/.cmp-*/.timeline/.tl-*`、`.modal-questionnaire/.q-*`（含 `.q-opt-hint`）。全部使用主题变量，无内联样式（CSP 合规）。
+- **截图**：E2E 新增 `{light,dark}-import-rating.png`、`{light,dark}-report-inline-edit.png`、`{light,dark}-avoid-chip-delete.png`、`{light,dark}-profile-versions.png`、`{light,dark}-chapter-edit-modal.png`、`{light}-chapter-ignored.png`、`{light,dark}-taste-compare.png`、`{light,dark}-questionnaire-modal.png`、`{light,dark}-taste-questionnaire.png`；既有亮/暗基础页截图重拍包含新 UI。
+
+

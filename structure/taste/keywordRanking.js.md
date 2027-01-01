@@ -82,3 +82,10 @@ const r = scoreKeywordChapters([{ index: 0, title: '第四章 潮汐', text: '�
 - `limit` 最大 1000；超过 1000 章命中时响应 `hasMore:true` 并给 `RESULTS_TRUNCATED` 警告（UI 可提示调大或分页需求）。
 - 片段空白按 `/\s/g` 压成单空格（1:1，保留高亮下标）；极少数 Unicode 字符小写化后长度变化的语言不在支持范围（中文/ASCII 长度保持 1:1）。
 - 不持久化检索结果；不参与分析档案/例句/向量；不自动把结果送入分析（由用户勾选后调用章节批量分析接口）。
+
+---
+
+## v0.4.0 增补（忽略章节标记）
+- `searchBookKeywords`：读取 `meta.analysis.ignoredChapters`，返回 `results` 的每一项新增 `ignored:boolean`，响应新增 `ignoredChapters:number[]`；检索评分与排序不变（忽略章节仍展示，由前端标「已忽略」并默认禁用勾选；分析链路排除）。
+- 相关测试：`tests/v040-taste-enhance.test.mjs`。
+

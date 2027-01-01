@@ -33,3 +33,9 @@ await api.post('/demo/seed', {}); store.invalidate('books','globalTaste'); emit(
 - `bookCard(b)` 由整卡 `<a>` 改为 `<article class="book-card" data-book-card="id">`：内部 `<a class="book-card-main" href="#/book/id">` 承载封面/信息/底部「去分析/查看报告」；同级新增始终可见的删除按钮 `<button class="card-delete" data-lib-action="delete-book" data-id="id" data-delete-book="id" title="删除《书名》" aria-label="删除《书名》">trash 删除</button>`（不再嵌套在链接内，触屏/键盘可聚焦，非 hover-only）。
 - import `deleteBookFlow`；`onClick` 改为 async，新增 `delete-book`：按 id 在 state.books 查找（缺失 toast 提示刷新）→ `await deleteBookFlow(book)`。删除确认（含书名/原文件/章节/chapters/档案/分析/例句向量/会话/不可恢复）、请求中按钮禁用、成功 toast 与列表/统计/筛选/侧栏刷新由 deleteFlow.js + `books:changed` 完成；409 分析中/404 提示在 flow 内。
 - 相关测试：tests/ui/real-ui.mjs 新 v0.3.1 删除步骤与截图；tests/ui/desktop-smoke.mjs 断言书卡/侧栏删除入口并点击 `.book-card .book-card-main`。
+
+---
+
+## v0.4.0 增补（书卡评分与说明）
+- `bookCard`：若 `b.userRating` 为 1–5 整数，在 `.book-top` 显示 `.book-rating[data-book-rating]`（★★★★☆，含 title/aria-label「我的评分 N 星」）；若 `b.userNote` 非空，在摘要下显示 `.book-note`（最多 80 字，title 展示全文）。其余删除/导入逻辑不变。
+

@@ -65,3 +65,9 @@ console.log(await res.json());
 
 ## 里程碑 5 增补
 - import `ArtService`；在 `characterService` 之后创建 `artService = new ArtService({ store: projectStore, llm, settings, image, logger, imageLibrary, chapterService, characterService, now })`，并加入 `services.artService`（路由用它提供画风预设/场景描述/出图/默认画风/插入章节）。其余装配顺序不变。
+
+---
+
+## v0.4.0 增补（服务装配）
+- 新增 `QuestionnaireService`（`data/taste/questionnaire.json`，await init）与 `ProfileVersionStore({booksDir: dirs.books, now, logger})`；`GlobalTasteService` 构造新增注入 `questionnaire`；`BookAnalyzer` 构造新增注入 `profileVersions`；`services` 暴露 `questionnaire`、`profileVersions`。其余启动/安全/监听逻辑不变。
+

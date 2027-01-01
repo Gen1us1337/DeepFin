@@ -65,3 +65,13 @@ await saveManualBookProfile({ bookStore, bookId, patch: { overall: '新的一句
 - 'povStyles'：数组 ≤8；每项 '{name(必填 ≤40), type:'pov'|'character'(默认 character), description(必填 ≤400), examples}'；'examples' 省略时按「同名同类型」继承旧例句（最多 3 条，可为空数组）；重复 name+type → 400；变化记入 'changes {section:'povStyles'}'。
 - 其余字段/未知字段校验与旧行为一致；'saveManualBookProfile' 保存后重建 'report.md'（包含新报告区块），'meta.analysis.overall' 同步不变。
 - 测试：'tests/style-enhance.test.mjs' 经由浏览器 E2E 验证分值 9.5 保存与引文继承；'tests/frontend-api.test.mjs' 既有编辑用例保持通过（未提供新字段时不改动现有 styleScores/povStyles）。
+
+---
+
+## v0.4.0 增补（反馈字段 / 版本快照）
+- `applyManualProfileEdit` 允许字段新增 `feedback`：数组 ≤100，条目 `{target:'overall'|'style'|'structure'|'content'|'avoids'|'plot_type', label(≤80 非空), verdict:'up'|'down', at?}`，按 `target+label` 去重（后者覆盖），非法 400；变化记入 changes（section:'feedback'）。
+- 仅提交 `feedback`（patch 只有 feedback）时：**不算手动编辑**——不修改 `manualEdited/manualEditedAt/manualEditCount`；`saveManualBookProfile` 也不做快照、不增加版本。
+- `saveManualBookProfile({bookStore, bookId, patch, now, versionStore})` 新增可选 `versionStore`：有实际改动且非仅反馈时，保存前先 `snapshot(bookId, {reason:'手动修改前', profile: current, meta})`（失败不阻塞保存）。
+- 反馈随重新分析/总评由 analyzer 保留；删除/清空 `feedback` 可提交空数组。
+- 测试：`tests/v040-taste-enhance.test.mjs`。
+

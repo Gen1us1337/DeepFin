@@ -35,15 +35,20 @@ function bookCard(b) {
   const lastAt = b.analysis?.lastAnalyzedAt;
   const sampleTag = b.sample ? '<span class="tag accent">示例</span>' : '';
   const safeTitle = esc(b.title || '未命名');
+  const ur = Number.isInteger(b.userRating) && b.userRating >= 1 && b.userRating <= 5 ? b.userRating : null;
+  const stars = ur ? '★'.repeat(ur) + '☆'.repeat(5 - ur) : '';
+  const ratingTag = ur ? `<span class="book-rating" data-book-rating="${ur}" title="我的评分 ${ur}/5" aria-label="我的评分 ${ur} 星">${stars}</span>` : '';
+  const noteLine = b.userNote ? `<p class="book-note tiny muted" title="${esc(b.userNote)}">${icon('edit')} ${esc(String(b.userNote).slice(0, 80))}</p>` : '';
   return `<article class="book-card" data-book-card="${esc(b.id)}">
     <a class="book-card-main" href="#/book/${encodeURIComponent(b.id)}" aria-label="打开《${safeTitle}》">
       ${coverHtml(b.title, b.author || '佚名', b.id)}
       <div class="book-info">
-        <div class="book-top">${statusTag}${sampleTag}<span class="muted tiny book-tags-inline">${esc((b.tags || []).slice(0, 3).join(' · '))}</span></div>
+        <div class="book-top">${statusTag}${sampleTag}${ratingTag}<span class="muted tiny book-tags-inline">${esc((b.tags || []).slice(0, 3).join(' · '))}</span></div>
         <h2 class="book-name">${safeTitle}</h2>
         <div class="book-author">${esc(b.author || '佚名')}</div>
         <div class="book-meta">${meta.map((m, i) => `${i ? '<span class="sep">·</span>' : ''}<span>${esc(m)}</span>`).join('')}</div>
         <p class="book-summary">${esc(summary)}</p>
+        ${noteLine}
         <div class="book-foot">
           <span class="time">${icon('clock')} ${lastAt ? `上次分析：${esc(timeAgo(lastAt))}` : '尚未分析'}</span>
           <span class="book-link">${done ? '查看报告' : '去分析'} ${icon('arrow-right')}</span>

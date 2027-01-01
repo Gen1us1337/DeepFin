@@ -89,6 +89,7 @@ const browser = await launchHeadless({ exePath: await findBrowserExe() });
 const page = browser.page;
 let fatal = null;
 let bookId = null;
+let extraBookId = null;
 let uiProjectId = null;
 let personaId = null;
 let firstToken = null;
@@ -236,7 +237,7 @@ try {
     assert((await ev(`document.querySelector('[data-an-batch-chapters]')?.value`)) === '4' && (await ev(`document.querySelector('[data-an-batch-chars]')?.value`)) === '9000', '默认分批应为 4 章 / 9000 字');
     const anReqBase = mock.requests.length;
     await click('[data-book-action="analyze"]');
-    await page.waitForExpression(`document.querySelector('.portrait-card') && document.querySelectorAll('.dim-card').length === 4 && document.querySelector('.fp-card') && document.querySelector('.ss-card')`, { timeoutMs: 25000, label: '逐章分析+自动总评完成 / 报告展示' });
+    await page.waitForExpression(`document.querySelector('.portrait-card') && document.querySelectorAll('.dim-card').length === 5 && document.querySelector('.fp-card') && document.querySelector('.ss-card')`, { timeoutMs: 25000, label: '逐章分析+自动总评完成 / 报告展示' });
     const anReqs = mock.requests.slice(anReqBase).filter((r) => r.path === '/v1/chat/completions');
     const mapReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('你是一位严谨的小说逐章分析师'));
     const reduceReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('逐章分析记录'));
@@ -1741,6 +1742,224 @@ try {
   });
 
   // ============================================================ 7. 截图（亮/暗 × 6 页 + 新建弹窗）
+  // ============================================================ v0.4.0：口味分析增强（A–E）
+  await step('v0.4.0 书页：导入评分弹窗、头部评分/说明、报告原地编辑/删除/雷点×、反馈、历史版本预览与恢复', async () => {
+    await go('/library', '.library-page .stat-row');
+    const idsBefore = new Set((await api('/api/v1/books')).body.data.items.map((b) => b.id));
+    const extraFile = path.join(ROOT, 'tests', '.tmp', 'ui-v040-xinggang.txt');
+    await fsp.writeFile(extraFile, '第1章 星港\n雾从星港漫上来，林晚把退信塞进帆布包，旧钟停在七点一刻。\n\n第2章 回信\n夜里，林晚写了一封没有收信人的回信，灯塔的光落在水面。\n', 'utf8');
+    await click('[data-lib-action="import"]');
+    await waitModalReady();
+    await page.setFileInput('#importFile', [extraFile]);
+    await ev(`document.querySelector('#importFile')?.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await page.waitForExpression(`document.querySelector('.import-result-title')?.innerText.includes('导入成功')`, { timeoutMs: 15000, label: '导入成功面板（v0.4.0 评分）' });
+    assert(await exists('.import-rating [data-import-star="4"]'), '导入结果卡缺少评分星');
+    await click('.import-rating [data-import-star="4"]');
+    await fill('#importNote', '喜欢它的克制留白（导入时填写）');
+    await sleep(160);
+    await shot('light-import-rating.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-import-rating.png', { keepScroll: true }); await setTheme('light');
+    await click('[data-import-action="save-rating"]');
+    await waitModalGone();
+    const items = (await api('/api/v1/books')).body.data.items;
+    const extra = items.find((b) => !idsBefore.has(b.id));
+    assert(extra, '导入的新书未出现在书库');
+    assert(extra.userRating === 4, '导入评分未保存');
+    assert(String(extra.userNote).includes('克制留白'), '导入我的说明未保存');
+    assert(extra.analysis.supplement.includes('我的评分：★★★★☆（4/5）') && extra.analysis.supplement.includes('我的说明：'), '评分/说明未写入补充说明系统块');
+    extraBookId = extra.id;
+
+    // 主书头部评分 + 我的说明
+    await go(`/book/${bookId}`, '.portrait-card');
+    await click('.bh-rating [data-book-action="rate-book"][data-star="4"]');
+    await page.waitForExpression(`document.querySelector('.bh-rating')?.dataset.bookRating === '4'`, { timeoutMs: 8000, label: '头部评分更新' });
+    let bMeta = (await api(`/api/v1/books/${bookId}`)).body.data.book;
+    assert(bMeta.userRating === 4, '头部点星未保存评分');
+    await click('[data-book-action="edit-user-note"]');
+    await waitModalReady();
+    await fill('#userNoteInput', '主书说明：喜欢克制留白，结构略散。');
+    await click('[data-note-save]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelector('.bh-note')?.innerText.includes('主书说明')`, { timeoutMs: 8000, label: '我的说明显示' });
+    bMeta = (await api(`/api/v1/books/${bookId}`)).body.data.book;
+    assert(String(bMeta.userNote).includes('主书说明') && bMeta.analysis.supplement.includes('我的说明：主书说明'), '我的说明未写入补充说明');
+
+    // 报告原地编辑第一条文风条目（亮/暗截图）
+    const beforeProfile = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert(beforeProfile.style.length >= 1 && beforeProfile.structure.length >= 1 && beforeProfile.avoids.length >= 1, '主书档案缺少可编辑条目');
+    await click('.dim-card[data-dim-layer="style"] [data-book-action="profile-edit-item"]');
+    await waitModalReady();
+    assert(await exists('#pfItemMain'), '原地编辑弹窗缺少要点输入');
+    await fill('#pfItemMain', `${beforeProfile.style[0].conclusion}（原地编辑·v040）`);
+    await sleep(160);
+    await shot('light-report-inline-edit.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-report-inline-edit.png', { keepScroll: true }); await setTheme('light');
+    await click('[data-item-save]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelector('.dim-card[data-dim-layer="style"]')?.innerText.includes('原地编辑·v040')`, { timeoutMs: 8000, label: '原地编辑生效' });
+    let profNow = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert(profNow.style[0].conclusion.includes('原地编辑·v040'), '原地编辑未保存');
+    assert(JSON.stringify(profNow.style[0].quotes) === JSON.stringify(beforeProfile.style[0].quotes), '原地编辑应保留未改引文');
+
+    // 反馈「不准」
+    await click('.dim-card[data-dim-layer="style"] .fb-btn[data-verdict="down"]');
+    await page.waitForExpression(`document.querySelector('.dim-card[data-dim-layer="style"] .fb-btn[data-verdict="down"].on')`, { timeoutMs: 8000, label: '反馈按钮高亮' });
+    profNow = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert(Array.isArray(profNow.feedback) && profNow.feedback.some((f) => f.verdict === 'down'), '反馈未保存');
+
+    // 雷点 chips × 删除
+    const avoidsBefore = profNow.avoids.length;
+    await click('.dim-card[data-dim-layer="avoids"] .chip-x');
+    await page.waitForExpression(`document.querySelector('.modal [data-confirm="yes"]')`, { timeoutMs: 4000, label: '雷点删除确认框' });
+    await sleep(160);
+    await shot('light-avoid-chip-delete.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-avoid-chip-delete.png', { keepScroll: true }); await setTheme('light');
+    await click('[data-confirm="yes"]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelectorAll('.dim-card[data-dim-layer="avoids"] .dim-point').length === ${avoidsBefore - 1}`, { timeoutMs: 8000, label: '雷点条目减少' });
+    profNow = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert(profNow.avoids.length === avoidsBefore - 1, '雷点删除未保存');
+
+    // 删除一条结构条目
+    const structBefore = profNow.structure.length;
+    await click('.dim-card[data-dim-layer="structure"] [data-book-action="profile-delete-item"]');
+    await page.waitForExpression(`document.querySelector('.modal [data-confirm="yes"]')`, { timeoutMs: 4000, label: '条目删除确认框' });
+    await click('[data-confirm="yes"]');
+    await waitModalGone();
+    let afterDel = null;
+    for (let i = 0; i < 40; i++) { afterDel = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile; if (afterDel.structure.length === structBefore - 1) break; await sleep(100); }
+    assert(afterDel && afterDel.structure.length === structBefore - 1, '删除结构条目未保存');
+
+    // 历史版本：列表 → 预览 → 内联确认恢复（不再替换弹窗）→ 恢复前自动备份
+    await click('[data-book-action="profile-versions"]');
+    await page.waitForExpression(`document.querySelector('.modal-versions .ver-row')`, { timeoutMs: 8000, label: '历史版本列表' });
+    await click('.modal-versions .ver-row [data-ver-action="preview"]');
+    await page.waitForExpression(`document.querySelector('[data-ver-preview] .ver-table')`, { timeoutMs: 8000, label: '历史版本预览' });
+    await sleep(160);
+    await shot('light-profile-versions.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-profile-versions.png', { keepScroll: true }); await setTheme('light');
+    const overallBeforeRestore = profNow.overall;
+    const verCountBefore = await ev(`document.querySelectorAll('.modal-versions .ver-row').length`);
+    await click('[data-ver-preview] [data-ver-action="restore"]');
+    await page.waitForExpression(`document.querySelector('[data-ver-confirm] [data-ver-action="confirm-restore"]')`, { timeoutMs: 4000, label: '恢复内联确认' });
+    await click('[data-ver-action="confirm-restore"]');
+    await page.waitForExpression(`document.querySelectorAll('.modal-versions .ver-row').length > ${verCountBefore}`, { timeoutMs: 10000, label: '恢复后版本列表增加（恢复前自动备份）' });
+    const verText = await textOf('.modal-versions');
+    assert(verText.includes('恢复前自动备份'), '恢复前未自动备份当前版本');
+    await click('.modal-versions .modal-foot [data-ver-action="close"]');
+    await waitModalGone();
+    const restored = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert(restored.overall === overallBeforeRestore, '恢复后总体画像应保持不变');
+    return { summary: `导入评分/说明已同步补充说明（${extra.id}）；头部星级与说明、原地编辑（引文保留）、反馈、雷点×/删除条目、版本预览与恢复（恢复前自动备份）通过` };
+  });
+
+  await step('v0.4.0 章节分析：编辑本章分析弹窗、忽略/恢复章节、已手动修改与总评过期', async () => {
+    await go(`/book/${bookId}`, '.portrait-card');
+    await click('[data-book-tab="chapters"]');
+    await page.waitForExpression(`document.querySelectorAll('.ch-row').length >= 1`, { timeoutMs: 8000, label: '章节列表（v0.4.0）' });
+    await click('.ch-row [data-book-action="toggle-detail"]');
+    await page.waitForExpression(`document.querySelector('.ch-detail:not(.ch-detail-loading) .ch-dgrid')`, { timeoutMs: 8000, label: '章节详情（v0.4.0）' });
+    await click('.ch-detail [data-book-action="edit-chapter-analysis"]');
+    await waitModalReady();
+    assert(await exists('.modal-chapter-edit #ceSummary'), '章节编辑弹窗未打开');
+    await fill('#ceSummary', '手动编辑：林晚在邮局整理退信（v0.4.0）');
+    await sleep(160);
+    await shot('light-chapter-edit-modal.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-chapter-edit-modal.png', { keepScroll: true }); await setTheme('light');
+    await click('[data-ce-save]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelector('.ch-detail')?.innerText.includes('已手动修改')`, { timeoutMs: 10000, label: '章节已手动修改标记' });
+    const chRec = (await api(`/api/v1/books/${bookId}/chapters/0/analysis`)).body.data;
+    assert(chRec.record && chRec.record.manualEdited === true && chRec.record.result.summary.includes('v0.4.0'), '章节编辑未保存');
+    assert(chRec.record.analyzedAt && chRec.record.status === 'done', '章节编辑不应改 analyzedAt/status');
+
+    // 忽略章节 → 状态徽标/计数/总评过期；再恢复
+    await click('.ch-row [data-book-action="toggle-ignored"]');
+    await page.waitForExpression(`document.querySelector('.ch-row')?.innerText.includes('已忽略')`, { timeoutMs: 12000, label: '已忽略标记' });
+    let meta = (await api(`/api/v1/books/${bookId}`)).body.data.book;
+    assert(Array.isArray(meta.analysis.ignoredChapters) && meta.analysis.ignoredChapters.includes(0), '忽略章节未保存');
+    assert(meta.analysis.profileStale === true, '忽略章节后总评应标记过期');
+    await sleep(180);
+    await shot('light-chapter-ignored.png', { keepScroll: true });
+    await click('.ch-row [data-book-action="toggle-ignored"]');
+    await page.waitForExpression(`!document.querySelector('.ch-row')?.innerText.includes('已忽略')`, { timeoutMs: 12000, label: '恢复章节' });
+    meta = (await api(`/api/v1/books/${bookId}`)).body.data.book;
+    assert(!(meta.analysis.ignoredChapters || []).includes(0), '恢复章节未保存');
+    return { summary: '章节编辑（白名单字段/保留 analyzedAt/已手动修改徽标）与忽略→恢复（总评过期）通过' };
+  });
+
+  await step('v0.4.0 我的口味：多书对比/时间线、问卷入口与提交、导出口味卡片 Markdown/HTML', async () => {
+    const target = extraBookId || (await api('/api/v1/books')).body.data.items.find((b) => b.id !== bookId)?.id;
+    assert(target, '缺少第二本书用于多书对比');
+    const before = (await api(`/api/v1/books/${target}/analysis`)).body.data;
+    if (!before.profileAvailable) {
+      const r = await api(`/api/v1/books/${target}/analyze`, { method: 'POST', body: { mode: 'chapter', updateGlobal: false } });
+      assert(r.status === 202 || r.status === 200, `第二本书分析未启动：${r.status} ${JSON.stringify(r.body)}`);
+      const taskId = r.body.data.taskId;
+      const t0 = Date.now();
+      let task = null;
+      for (;;) {
+        task = (await api(`/api/v1/tasks/${taskId}`)).body.data.task;
+        if (['completed', 'failed', 'cancelled', 'interrupted'].includes(task.status)) break;
+        if (Date.now() - t0 > 25000) break;
+        await sleep(120);
+      }
+      assert(task && task.status === 'completed', `第二本书分析未完成：${task?.status} ${task?.error?.message || ''}`);
+    }
+    await go('/taste', '.taste-hero');
+    await page.waitForExpression(`document.querySelector('[data-taste-compare-result] .cmp-book') && document.querySelector('[data-taste-timeline] .tl-item')`, { timeoutMs: 12000, label: '多书对比与时间线' });
+    const cmpTxt = await textOf('[data-taste-compare]');
+    assert(cmpTxt.includes('共同点') && cmpTxt.includes('差异'), '对比区缺少共同点/差异');
+    const tlCount = await ev(`document.querySelectorAll('[data-taste-timeline] .tl-item').length`);
+    assert(tlCount >= 2, '时间线应至少 2 条');
+    await ev(`document.querySelector('[data-taste-compare]')?.scrollIntoView({ block: 'start' })`);
+    await sleep(240);
+    await shot('light-taste-compare.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(140); await shot('dark-taste-compare.png', { keepScroll: true }); await setTheme('light');
+    await ev(`(() => { window.scrollTo(0, 0); const m = document.getElementById('main'); if (m) m.scrollTop = 0; return true; })()`);
+    await sleep(160);
+
+    // 导出卡片：拦截 Blob 校验 Markdown / 自包含暗色 HTML 内容
+    await ev(`(() => { window.__v040Blobs = []; if (!URL.__v040Orig) URL.__v040Orig = URL.createObjectURL; URL.createObjectURL = (b) => { try { window.__v040Blobs.push(b); } catch {} return URL.__v040Orig.call(URL, b); }; return true; })()`);
+    await click('[data-taste-export] [data-taste-action="export-md"]');
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('已导出口味卡片（Markdown）')`, { timeoutMs: 6000, label: '导出 Markdown toast' });
+    const mdText = await ev(`(async () => { const b = window.__v040Blobs && window.__v040Blobs[window.__v040Blobs.length - 1]; return b ? await b.text() : ''; })()`);
+    assert(mdText.includes('# 我的口味卡片') && mdText.includes('总体画像') && mdText.includes('来源书籍与评分'), 'Markdown 卡片内容不完整');
+    await ev(`(() => { const s = document.querySelector('[data-taste-export-theme]'); s.value = 'dark'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await click('[data-taste-export] [data-taste-action="export-html"]');
+    await page.waitForExpression(`document.querySelector('#toastRoot')?.innerText.includes('HTML')`, { timeoutMs: 6000, label: '导出 HTML toast' });
+    const htmlText = await ev(`(async () => { const b = window.__v040Blobs && window.__v040Blobs[window.__v040Blobs.length - 1]; return b ? await b.text() : ''; })()`);
+    assert(htmlText.includes('<!doctype html>') && htmlText.includes('我的口味卡片') && htmlText.includes('@media print'), 'HTML 卡片不是自包含可打印页面');
+    assert(htmlText.includes('#12161d') || htmlText.includes('#1a2029'), 'HTML 暗色主题（F）样式未生效');
+
+    // 问卷：入口 → 弹窗（亮/暗截图）→ 提交 → 临时画像显示
+    const hasEntry = (await exists('[data-questionnaire-entry]')) || (await exists('[data-questionnaire-profile]'));
+    assert(hasEntry, '我的口味页缺少问卷入口/临时画像');
+    await click('[data-taste-action="open-questionnaire"]');
+    await page.waitForExpression(`document.querySelector('.modal-questionnaire .q-item')`, { timeoutMs: 8000, label: '问卷弹窗' });
+    await sleep(160);
+    await shot('light-questionnaire-modal.png', { keepScroll: true });
+    await setTheme('dark'); await sleep(120); await shot('dark-questionnaire-modal.png', { keepScroll: true }); await setTheme('light');
+    const qIds = await ev(`Array.from(document.querySelectorAll('.modal-questionnaire .q-item')).map(x => x.dataset.qItem)`);
+    assert(qIds.length >= 2, '问卷题目未渲染');
+    for (const qid of qIds) {
+      const clicked = await ev(`(() => { const el = document.querySelector('.modal-questionnaire [data-q-opt="${qid}"]'); if (el) { el.click(); return true; } return false; })()`);
+      if (!clicked) {
+        if (await exists(`.modal-questionnaire [data-q-text="${qid}"]`)) await fill(`.modal-questionnaire [data-q-text="${qid}"]`, '测试答案');
+      }
+      await sleep(70);
+    }
+    await click('.modal-questionnaire [data-q-action="submit"]');
+    await waitModalGone();
+    await page.waitForExpression(`document.querySelector('[data-questionnaire-profile]')?.innerText.includes('来自问卷的临时口味画像')`, { timeoutMs: 12000, label: '问卷临时画像显示' });
+    const qState = (await api('/api/v1/taste/questionnaire')).body.data;
+    assert(qState.profile && qState.profile.source === 'questionnaire' && qState.profile.provisional === true && qState.historyCount >= 1, '问卷结果未保存');
+    await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 7000 }).catch(() => {});
+    await sleep(200);
+    await shot('light-taste-questionnaire.png');
+    await setTheme('dark'); await sleep(120); await shot('dark-taste-questionnaire.png'); await setTheme('light');
+    return { summary: `对比/时间线 ${tlCount} 条；卡片 Markdown 与暗色自包含 HTML 内容校验通过；问卷提交成功（historyCount=${qState.historyCount}，临时画像显示）` };
+  });
   await step('亮/暗两主题逐页截图（1440×900，docs/screenshots/）', async () => {
     await fsp.mkdir(SHOT_DIR, { recursive: true });
     // 等此前的操作 toast 自动消失，避免遮住截图

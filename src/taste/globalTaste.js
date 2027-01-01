@@ -38,9 +38,12 @@ function clone(value) {
 }
 
 /** 从书籍报告中挑出 03 需要的精简字段。 */
-function trimReportForGlobal(profile) {
+function trimReportForGlobal(profile, meta = null) {
   return {
     book: profile.bookTitle || profile.book || '',
+    rating: Number.isInteger(meta?.userRating) ? meta.userRating : (Number.isInteger(profile.userRating) ? profile.userRating : null),
+    note: String(meta?.userNote ?? profile.userNote ?? '').slice(0, 1000),
+    profileSummary: String(profile.overall || '').slice(0, 300),
     overall: profile.overall || '',
     style: profile.style || [],
     structure: profile.structure || [],
@@ -81,13 +84,14 @@ export class GlobalTasteService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ filePath, lock, settings, llm, bookStore, personaService = null, logger, now = () => new Date() }) {
+  constructor({ filePath, lock, settings, llm, bookStore, personaService = null, questionnaire = null, logger, now = () => new Date() }) {
     this.filePath = filePath;
     this.lock = lock;
     this.settings = settings;
     this.llm = llm;
     this.bookStore = bookStore;
     this.personaService = personaService;
+    this.questionnaire = questionnaire;
     this.logger = logger;
     this.now = now;
     this._data = null;
@@ -165,7 +169,11 @@ export class GlobalTasteService {
    */
   async injectionProfile() {
     await this.init();
-    if (!this._data.generatedAt || this._data.sample) return null;
+    let q = null;
+    if (this.questionnaire) {
+      try { q = await this.questionnaire.injectionProfile(); } catch { q = null; }
+    }
+    if (!this._data.generatedAt || this._data.sample) return q || null; // 无真实全局画像时退回问卷临时画像（provisional:true）
     return {
       summary: this._data.summary,
       style_prefs: this._data.style_prefs,
@@ -173,15 +181,29 @@ export class GlobalTasteService {
       content_prefs: this._data.content_prefs,
       avoids: this._data.avoids,
       diversity_note: this._data.diversity_note,
+      ...(q ? { questionnaire_summary: q.summary } : {}),
     };
   }
 
   /** 有分析记录的书籍清单（含示例书，带 sample 标记）。 */
   async listAnalyzedBooks() {
     const metas = await this.bookStore.list();
-    return metas
-      .filter((m) => m.sample || m.analysis?.lastAnalyzedAt)
-      .map((m) => ({ bookId: m.id, title: m.title, author: m.author || '', analyzedAt: m.analysis?.lastAnalyzedAt || null, sample: Boolean(m.sample) }));
+    const out = [];
+    for (const m of metas) {
+      if (!(m.sample || m.analysis?.lastAnalyzedAt)) continue;
+      let profile = null;
+      try { profile = await this.bookStore.getProfile(m.id); } catch { profile = null; }
+      const hasProfile = Boolean(profile && profile.overall);
+      out.push({
+        bookId: m.id, title: m.title, author: m.author || '', analyzedAt: m.analysis?.lastAnalyzedAt || null,
+        importedAt: m.importedAt || null, sample: Boolean(m.sample),
+        rating: Number.isInteger(m.userRating) ? m.userRating : null, note: String(m.userNote || ''),
+        overall: hasProfile ? String(profile.overall) : '',
+        topPlotTypes: hasProfile && Array.isArray(profile.plot_type_profiles) ? profile.plot_type_profiles.slice(0, 4).map((p) => p.type).filter(Boolean) : [],
+        styleScores: hasProfile && Array.isArray(profile.styleScores) ? profile.styleScores.map((s) => ({ dimension: s.dimension, score: Number(s.score) || 0, weight: Number(s.weight) || 1 })) : [],
+      });
+    }
+    return out;
   }
 
   /**
@@ -202,7 +224,7 @@ export class GlobalTasteService {
       for (const meta of analyzed) {
         let profile = null;
         try { profile = await this.bookStore.getProfile(meta.id); } catch { profile = null; }
-        if (profile && profile.overall) reports.push({ meta, report: trimReportForGlobal(profile) });
+        if (profile && profile.overall) reports.push({ meta, report: trimReportForGlobal(profile, meta) });
       }
       if (reports.length === 0) {
         throw new AppError(ErrorCodes.NO_ANALYZED_BOOKS, '还没有已分析完成的书籍，无法归纳「我的口味」；请先分析至少一本书', { status: 400 });
@@ -211,7 +233,9 @@ export class GlobalTasteService {
       const selected = selectEvenly(reports, this.maxBooks);
       const supplementText = this._data.userSupplement || '';
       onProgress?.({ percent: 15, stage: 'global_aggregating', message: `正在聚合 ${reports.length} 本书的口味报告…` });
-      const messages = buildGlobalMessages({ bookReports: selected.map((r) => r.report), userSupplementGlobal: supplementText });
+      let qSummary = '';
+      if (this.questionnaire) { try { qSummary = await this.questionnaire.seedSummary(); } catch { qSummary = ''; } }
+      const messages = buildGlobalMessages({ bookReports: selected.map((r) => r.report), userSupplementGlobal: supplementText, questionnaire: qSummary });
       const res = await this.llm.chatJson({
         messages,
         taskId: 'taste.global',
@@ -259,6 +283,8 @@ export class GlobalTasteService {
           title: r.meta.title,
           author: r.meta.author || '',
           analyzedAt: r.meta.analysis?.lastAnalyzedAt || null,
+          rating: Number.isInteger(r.meta.userRating) ? r.meta.userRating : null,
+          note: String(r.meta.userNote || ''),
           sample: false,
         })),
         userSupplement: supplementText,

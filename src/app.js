@@ -25,6 +25,8 @@ import { ImageAdapter } from './models/image.js';
 import { ExamplesStore } from './taste/examplesStore.js';
 import { ExampleSearch } from './taste/exampleSearch.js';
 import { GlobalTasteService } from './taste/globalTaste.js';
+import { QuestionnaireService } from './taste/questionnaire.js';
+import { ProfileVersionStore } from './taste/profileVersions.js';
 import { BookAnalyzer } from './taste/analyzer.js';
 import { DemoSeeder } from './taste/demo.js';
 import { ProjectStore } from './storage/projectStore.js';
@@ -146,10 +148,13 @@ export async function createApp(options = {}) {
   const personaService = new PersonaService({ personaStore, settings, llm, logger });
   const examplesStore = new ExamplesStore({ filePath: path.join(dirs.taste, 'examples.json'), lock, logger, now });
   await examplesStore.init();
-  const globalTaste = new GlobalTasteService({ filePath: path.join(dirs.taste, 'global.json'), lock, settings, llm, bookStore, personaService, logger, now });
+  const questionnaire = new QuestionnaireService({ filePath: path.join(dirs.taste, 'questionnaire.json'), lock, settings, llm, logger, now });
+  await questionnaire.init();
+  const globalTaste = new GlobalTasteService({ filePath: path.join(dirs.taste, 'global.json'), lock, settings, llm, bookStore, personaService, questionnaire, logger, now });
   await globalTaste.init();
+  const profileVersions = new ProfileVersionStore({ booksDir: dirs.books, now, logger });
   const exampleSearch = new ExampleSearch({ examplesStore, embedding, settings, logger });
-  const analyzer = new BookAnalyzer({ bookStore, tasks, settings, llm, embedding, examplesStore, globalTaste, personaService, lock, logger, now });
+  const analyzer = new BookAnalyzer({ bookStore, tasks, settings, llm, embedding, examplesStore, globalTaste, personaService, profileVersions, lock, logger, now });
   const demo = new DemoSeeder({ bookStore, importService, examplesStore, globalTaste, logger, now });
 
   // ---------- 创作引擎（里程碑 2） ----------
@@ -181,7 +186,7 @@ export async function createApp(options = {}) {
     formats, plugins, market,
     bookStore, importService,
     llm, embedding, image,
-    examplesStore, exampleSearch, globalTaste, analyzer, demo,
+    examplesStore, exampleSearch, globalTaste, questionnaire, profileVersions, analyzer, demo,
     personaStore, personaService,
     projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService, imageLibrary, artService,
     updateChecker,

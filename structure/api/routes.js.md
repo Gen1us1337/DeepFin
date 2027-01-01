@@ -148,3 +148,20 @@ HTTP 请求 → `app.handle`（安全头/Host/Origin/Token）→ Router → hand
 ## v0.3.1 增补（DELETE /books/:id 级联清理错误明确）
 - 既有 `DELETE /api/v1/books/:id`：getMeta(404) → tasks.activeForBook 活动任务 409 `ANALYSIS_IN_PROGRESS`「这本书正在分析中，暂时不能删除；请等待任务结束后再试」→ `bookStore.delete`（整目录校验/残留报错见 bookStore.js v0.3.1）→ `examplesStore.removeForBook`（移除该书的口味例句及其内嵌向量）。
 - 新增包装：若例句清理抛错，返回 AppError(500, INTERNAL_ERROR)「书籍目录已删除，但清理口味例句库中的本书例句失败；请检查数据文件权限后重试」（details.id/bookDeleted/cause）；成功仍 `{deleted:true,id}`。无新接口。
+
+---
+
+## v0.4.0 增补（报告/章节编辑、忽略、版本、对比、问卷、评分说明）
+- `PATCH /api/v1/books/:id`：允许字段新增 `userRating`（1–5 或 null）、`userNote`（≤1000 字，trim）；与 `analysis.supplement` 一起经 `computeMetaSupplementUpdate` 同步系统块并写 `analysis.autoSupplementText/supplementUpdatedAt/userMetaUpdatedAt` 与顶层 `userMetaUpdatedAt`；非法 400。
+- `PUT /api/v1/books/:id/profile`：传 `versionStore`（手动修改前自动快照）；仅 feedback 不快照。
+- 新增 `GET /api/v1/books/:id/profile/versions`、`GET .../versions/:vid`、`POST .../versions/:vid/restore`（分析中 409；404 PROFILE_VERSION_NOT_FOUND）。
+- 新增 `PUT /api/v1/books/:id/chapters/:index/analysis`：章节分析白名单编辑（分析中 409；记录不存在 404；非法 400；返回 record/changes/profileStale/meta；有总评标 profileStale）。
+- 新增 `PUT /api/v1/books/:id/chapters/:index/ignored`：body `{ignored:boolean}`（分析中 409；index 越界 404；返回 ignoredChapters/ignored/changed/profileStale）。
+- `GET /api/v1/books/:id/chapter-analyses`：items 新增 `ignored`、`manualEdited`、`manualEditedAt`；忽略章节 status 为 `ignored`（支持 status=ignored 筛选）；counts 来自 ignored-aware `chapterProgress`（含 `ignored`）。
+- `GET /api/v1/books/:id/chapters/:index/analysis`：新增 `ignored`、`manualEdited`、`manualEditedAt`；忽略章节 status='ignored'。
+- `GET /api/v1/books/:id/analysis` 的 chapterProgress 经 `bookProgressFor` 传入 ignored（`chapterProgress(chapters, analyses, meta.analysis.ignoredChapters)`）。
+- 新增 `GET /api/v1/taste/compare?ids=a,b`（2–4 本；不带 ids 返回时间线；400/404 语义见 `taste/tasteCompare.js`）。
+- 新增 `GET /api/v1/taste/questionnaire`、`POST /api/v1/taste/questionnaire`（body `{answers, override?}`）、`DELETE /api/v1/taste/questionnaire`。
+- `GET /api/v1/taste/global`：响应新增 `questionnaire`（`QuestionnaireService.getState()`，无则 null）；`analyzedBooks` 来自增强后的 `listAnalyzedBooks`（带 rating/note/overall/topPlotTypes/styleScores/importedAt）。
+- 相关测试：`tests/v040-taste-enhance.test.mjs`。
+

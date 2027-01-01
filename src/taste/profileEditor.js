@@ -57,7 +57,7 @@ function sanitizeQuotes(rawQuotes, fallbackQuotes, field) {
 export function applyManualProfileEdit(profile, patch, { nowIso = new Date().toISOString() } = {}) {
   if (!isPlainObject(profile)) throw new AppError(ErrorCodes.DATA_CORRUPT, '口味档案数据异常，无法编辑', { status: 500 });
   if (!isPlainObject(patch)) throw fail('body', '请求体必须是对象');
-  const allowed = ['overall', 'style', 'structure', 'content', 'avoids', 'plot_type_profiles', 'styleScores', 'povStyles', 'userSupplement'];
+  const allowed = ['overall', 'style', 'structure', 'content', 'avoids', 'plot_type_profiles', 'styleScores', 'povStyles', 'userSupplement', 'feedback'];
   for (const key of Object.keys(patch)) {
     if (!allowed.includes(key)) throw fail(key, `不支持修改字段：${key}`);
   }
@@ -194,6 +194,29 @@ export function applyManualProfileEdit(profile, patch, { nowIso = new Date().toI
     if (JSON.stringify(out) !== JSON.stringify(oldList)) changes.push({ section: 'povStyles', detail: `视角 / 角色口吻：${out.length} 项` });
   }
 
+  // v0.4.0 S1：结论级反馈（准 up / 不准 down）。按 target+label 去重；at 缺失时取本次保存时间。
+  if (patch.feedback !== undefined) {
+    if (!Array.isArray(patch.feedback)) throw fail('feedback', 'feedback 必须是数组');
+    if (patch.feedback.length > 100) throw fail('feedback', '反馈最多 100 条');
+    const targets = ['overall', 'style', 'structure', 'content', 'avoids', 'plot_type'];
+    const oldList = Array.isArray(profile.feedback) ? profile.feedback : [];
+    const out = [];
+    patch.feedback.forEach((item, i) => {
+      if (!isPlainObject(item)) throw fail(`feedback[${i}]`, '反馈条目必须是对象');
+      const target = String(item.target || '');
+      if (!targets.includes(target)) throw fail(`feedback[${i}].target`, `反馈 target 只能是 ${targets.join(' / ')}`);
+      const label = cleanLine(item.label).slice(0, 80);
+      if (!label) throw fail(`feedback[${i}].label`, '反馈 label 不能为空');
+      if (item.verdict !== 'up' && item.verdict !== 'down') throw fail(`feedback[${i}].verdict`, '反馈 verdict 只能是 up（准）或 down（不准）');
+      const at = typeof item.at === 'string' && item.at.trim() ? item.at.trim().slice(0, 40) : nowIso;
+      const dup = out.findIndex((x) => x.target === target && x.label === label);
+      const entry = { target, label, verdict: item.verdict, at };
+      if (dup >= 0) out[dup] = entry; else out.push(entry);
+    });
+    next.feedback = out;
+    if (JSON.stringify(out) !== JSON.stringify(oldList)) changes.push({ section: 'feedback', detail: `结论反馈：${out.length} 条（不准 ${out.filter((x) => x.verdict === 'down').length} 条）` });
+  }
+
   if (patch.userSupplement !== undefined) {
     if (typeof patch.userSupplement !== 'string') throw fail('userSupplement', 'userSupplement 必须是字符串');
     const text = cleanMultiline(patch.userSupplement);
@@ -210,9 +233,13 @@ export function applyManualProfileEdit(profile, patch, { nowIso = new Date().toI
       personaId: prevPersona?.personaId ?? null, personaName: prevPersona?.personaName ?? null,
     };
   }
-  next.manualEdited = true;
-  next.manualEditedAt = nowIso;
-  next.manualEditCount = (Number(profile.manualEditCount) || 0) + 1;
+  // 仅保存「准/不准」反馈不算手动编辑档案（不增加 manualEdited / 编辑次数）。
+  const feedbackOnly = patch.feedback !== undefined && Object.keys(patch).length === 1;
+  if (!feedbackOnly) {
+    next.manualEdited = true;
+    next.manualEditedAt = nowIso;
+    next.manualEditCount = (Number(profile.manualEditCount) || 0) + 1;
+  }
   if (changes.length === 0) changes.push({ section: 'noop', detail: '内容没有变化' });
   return { profile: next, changes };
 }
@@ -222,7 +249,7 @@ export function applyManualProfileEdit(profile, patch, { nowIso = new Date().toI
  * @param {{bookStore:object, bookId:string, patch:object, now?:()=>Date}} deps
  * @returns {Promise<{profile:object, changes:Array, meta:object}>}
  */
-export async function saveManualBookProfile({ bookStore, bookId, patch, now = () => new Date() }) {
+export async function saveManualBookProfile({ bookStore, bookId, patch, now = () => new Date(), versionStore = null }) {
   const meta = await bookStore.getMeta(bookId);
   let current;
   try {
@@ -236,6 +263,11 @@ export async function saveManualBookProfile({ bookStore, bookId, patch, now = ()
   if (changes.some((c) => c.section === 'noop') && changes.length === 1) {
     // 无实际变化：仍返回当前档案，不重复写盘/不增加编辑次数（apply 已+1，这里回退到 current）
     return { profile: current, changes: [], meta };
+  }
+  // v0.4.0 S3：手动修改保存前先自动快照旧版（保留最近 10 版；快照失败不阻塞保存）。
+  const feedbackOnly = patch.feedback !== undefined && Object.keys(patch).length === 1;
+  if (versionStore && !feedbackOnly) {
+    try { await versionStore.snapshot(bookId, { reason: '手动修改前', profile: current, meta }); } catch { /* 快照失败不阻塞手动保存 */ }
   }
   let chapters = [];
   try { chapters = await bookStore.getChapters(bookId); } catch { chapters = []; }

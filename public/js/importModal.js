@@ -20,7 +20,7 @@ function extOf(name) {
  * @param {{onDone?: (book:object)=>void}} [opts]
  */
 export function openImportModal({ onDone } = {}) {
-  let state = { kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false };
+  let state = { kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false, rating: 0, note: '', savingRating: false };
   let modalEl = null;
 
   const bodyHtml = () => {
@@ -40,10 +40,23 @@ export function openImportModal({ onDone } = {}) {
           <div class="import-book-title">${esc(b.title || '未命名')}</div>
           <div class="import-book-author">${esc(b.author || '佚名')}</div>
           <div class="import-note">${b.sample ? '示例数据用于演示，不调用模型；分析真实书籍时会重新生成「我的口味」。' : '下一步：打开这本书，点击「开始分析」生成口味档案与报告。'}</div>
+          ${state.error ? `<div class="import-error" role="alert">${icon('info')}<div><b>保存失败</b><div>${esc(state.error)}</div></div></div>` : ''}
+          <div class="import-rating" data-import-rating>
+            <div class="f-label">给这本书打个分 <span class="opt">1–5 星，可跳过</span></div>
+            <div class="rating-stars" role="group" aria-label="给这本书打分">
+              ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${state.rating >= n ? 'on' : ''}" data-import-star="${n}" aria-label="${n} 星" aria-pressed="${state.rating === n}" title="${n} 星">${state.rating >= n ? '★' : '☆'}</button>`).join('')}
+              <button type="button" class="link-btn tiny" data-import-star="0">清除</button>
+              <span class="tiny muted">${state.rating ? `已选 ${state.rating}/5 星` : '未评分（中性）'}</span>
+            </div>
+            <label class="f-label" for="importNote">我的说明 <span class="opt">为什么喜欢 / 不喜欢，可留空 · 最多 1000 字</span></label>
+            <textarea id="importNote" class="input" rows="3" maxlength="1000" data-import-note placeholder="例如：喜欢它的克制留白，但不太喜欢结局的仓促。">${esc(state.note || '')}</textarea>
+            <div class="modal-note">「完成并保存」会写入评分与说明并合成为本书补充说明；「跳过」不写入。之后也可在书页头部修改。评分会用于「我的口味」全局加权：4–5 星代表喜欢的口味，1–2 星主要作为雷点/反例来源。</div>
+          </div>
           <div class="row wrap import-result-actions">
-            <button type="button" class="btn primary" data-import-action="open-book">${icon('book-open')} 查看书籍</button>
-            <button type="button" class="btn secondary" data-import-action="again">${icon('plus')} 继续导入</button>
-            <button type="button" class="btn ghost" data-import-action="finish">完成</button>
+            <button type="button" class="btn primary" data-import-action="save-rating" ${state.savingRating ? 'disabled' : ''}>${state.savingRating ? '<span class="spinner sm"></span> 保存中…' : `${icon('check')} 完成并保存`}</button>
+            <button type="button" class="btn ghost" data-import-action="finish" ${state.savingRating ? 'disabled' : ''}>跳过</button>
+            <button type="button" class="btn secondary" data-import-action="open-book">${icon('book-open')} 查看书籍</button>
+            <button type="button" class="btn ghost" data-import-action="again">${icon('plus')} 继续导入</button>
           </div>
         </div>`;
     }
@@ -96,7 +109,7 @@ export function openImportModal({ onDone } = {}) {
   };
 
   const setResultBook = (book, { demo = false } = {}) => {
-    state = { kind: 'done', busy: false, demoBusy: false, error: '', needPlugin: null, fileName: '', result: { ...book, sample: Boolean(book.sample || demo) } };
+    state = { kind: 'done', busy: false, demoBusy: false, error: '', needPlugin: null, fileName: '', result: { ...book, sample: Boolean(book.sample || demo) }, rating: Number.isInteger(book?.userRating) && book.userRating >= 1 && book.userRating <= 5 ? book.userRating : 0, note: String(book?.userNote || ''), savingRating: false };
     paint();
     emit('books:changed');
     if (typeof onDone === 'function') { try { onDone(state.result); } catch { /* ignore */ } }
@@ -162,20 +175,48 @@ export function openImportModal({ onDone } = {}) {
     onMount(el) {
       modalEl = el;
       paint();
-      el.addEventListener('click', (ev) => {
+      el.addEventListener('click', async (ev) => {
+        const starBtn = ev.target.closest('[data-import-star]');
+        if (starBtn) {
+          if (state.kind !== 'done' || state.savingRating) return;
+          const n = Number(starBtn.dataset.importStar);
+          state.rating = n >= 1 && n <= 5 ? n : 0;
+          paint();
+          return;
+        }
         const btn = ev.target.closest('[data-import-action]');
         if (!btn) return;
         const action = btn.dataset.importAction;
         if (action === 'cancel' || action === 'close' || action === 'finish') {
-          if (state.busy || state.demoBusy) return;
+          if (state.busy || state.demoBusy || state.savingRating) return;
           closeModal();
+        } else if (action === 'save-rating') {
+          if (state.busy || state.demoBusy || state.savingRating) return;
+          const id = state.result?.id;
+          if (!id) { closeModal(); return; }
+          state.savingRating = true; state.error = ''; paint();
+          try {
+            await api.patch(`/books/${encodeURIComponent(id)}`, { userRating: state.rating >= 1 ? state.rating : null, userNote: String(state.note || '').trim() });
+            state.savingRating = false;
+            if (state.result) { state.result.userRating = state.rating >= 1 ? state.rating : null; state.result.userNote = String(state.note || '').trim(); }
+            emit('books:changed');
+            closeModal();
+            toast('已保存评分与说明', 'success');
+          } catch (err) {
+            state.savingRating = false; state.error = errorText(err);
+            paint(); toast(errorText(err), 'error');
+          }
         } else if (action === 'demo') loadDemo();
         else if (action === 'go-plugins') { closeModal(); navigate('/plugins'); setTimeout(() => { const el2 = document.getElementById('marketSection'); el2?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80); }
         else if (action === 'open-book') {
           const id = state.result?.id;
           closeModal();
           if (id) navigate(`/book/${encodeURIComponent(id)}`);
-        } else if (action === 'again') { state = { kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false }; paint(); }
+        } else if (action === 'again') { state = { kind: 'idle', fileName: '', busy: false, error: '', needPlugin: null, result: null, demoBusy: false, rating: 0, note: '', savingRating: false }; paint(); }
+      });
+      el.addEventListener('input', (ev) => {
+        const note = ev.target.closest('[data-import-note]');
+        if (note) state.note = note.value;
       });
       el.addEventListener('change', (ev) => {
         const input = ev.target.closest('#importFile');

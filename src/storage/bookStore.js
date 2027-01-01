@@ -382,7 +382,11 @@ export class BookStore {
       status: 'pending',
       sample: false,
       tags: [],
-      analysis: { lastAnalyzedAt: null, supplement: '', model: null, overall: '', activeTaskId: null, lastError: null },
+      // v0.4.0 C：用户评分（1–5 或 null）、我的说明（≤1000 字）与更新时间
+      userRating: null,
+      userNote: '',
+      userMetaUpdatedAt: null,
+      analysis: { lastAnalyzedAt: null, supplement: '', autoSupplementText: '', model: null, overall: '', activeTaskId: null, lastError: null, ignoredChapters: [] },
     };
     await ensureDir(dir);
     await atomicWriteFile(path.join(dir, sourceFile), input.buffer);

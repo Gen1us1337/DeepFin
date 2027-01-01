@@ -139,3 +139,13 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - 新增 `_preflightChapters(bookId)`：优先 `bookStore.getChapterMetaList`（不读 chapters.json/txt），返回 `{index,title,charCount,content: charCount>0?'x':''}`（content 占位供 chapterProgress 判空章）；无该方法/失败回退 `_plainChapters` 并映射。`startAnalysis`（chapter 且非 reset 的 pending 预检）、`startSummarize`（chapterProgress 预检）、`startChapterAnalysis`（indexes 校验）改用轻量预检，行为（空章 skipped / ANALYSIS_NOTHING_TO_DO / 参数校验 / 错误码）保持一致；任务真正开始后 `_runChapterV3`/`_summarize` 仍各调用一次（现已快速）加载全文。
 - 说明：`_markFailure`/`_markCancelled` 仍用 `_plainChapters`（低频，现也快速）。`_runChapter` 内 buildChapterUnits 仍用 batch 配置；legacy 保留。
 - 验证：tests/chapter-read-perf.test.mjs（320 章 getChapters=1/readChapterTextFile=0/readChapterTextFiles=1、预检不读 chapters.json）、真实 536 章副本（tests/smoke/real-bigbook.mjs，见 RELEASE_NOTES_v0.3.2）、E2E 500 章点击反馈。
+
+---
+
+## v0.4.0 增补（口味分析增强）
+- `chapterProgress(chapters, analyses, ignored = null)`：第三参数可为 `Set` 或数组（读取 `meta.analysis.ignoredChapters`）；被忽略章节计入 `skipped` 与 `ignored` 计数，不计入 `need/pending/done`，`allDone/anyDone` 基于未忽略章节。
+- 忽略章节（S2）：`startAnalysis` 预检跳过 ignored；`startChapterAnalysis` 对 ignored 的 index 返回 400；`startSummarize` 的 anyDone 基于 ignored-aware 进度；`_runWhole` 用未忽略章节构建分块；`_runChapterV3` 的 targetIndexes 排除 ignored（`explicitIndexes` 再过滤一次）；`_summarize` 的 doneList 排除 ignored，`stats.totalChapters` 为未忽略章节数并新增 `stats.ignoredChapters`；`_finalizeProfile` 例句抽取只取未忽略的 done 章节，并按引文 source（第 N 章）过滤忽略章节的例句。
+- 反馈校准（S1）：`_runWhole`/`_runChapterV3`/`_summarize` 读取旧档案 `feedback` → `formatCalibrationFeedback`（仅 verdict='down'）→ 作为 `calibration` 传入各提示词构建器（只加在 user 末尾，保持 system 固定前缀）；新档案保留旧 `feedback`（不再因重新分析丢反馈）。
+- 版本备份（S3）：构造函数新增 `profileVersions` 可选依赖；`_finalizeProfile` 在首次 `saveProfile` 覆盖前，若磁盘上已有旧档案则 `snapshot(bookId, {reason, profile, meta})`（整本重新分析前 / 自动总评前 / 总评前；失败仅日志不阻塞分析）。
+- 相关测试：`tests/v040-taste-enhance.test.mjs`（章节编辑/反馈/忽略/版本/例句过滤）；旧回归保持。
+

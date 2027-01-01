@@ -763,3 +763,41 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 未改动提示词、模型任务、会话、计费、删除等其它逻辑；真实复现只消耗 3 章 map + 3 章 reduce（¥0.0335 估算），未跑整本 536 章。
 - 测试：`tests/chapter-read-perf.test.mjs` 3 用例（旧 137 + 新 3 = 140）；E2E 500 章大书步骤验证准备中/2s 慢提示/3 秒内进度卡；真实脚本 `tests/smoke/real-bigbook.mjs`。
 
+
+---
+
+## 27. v0.4.0：口味分析增强架构（报告/章节编辑、忽略、版本、对比、问卷、评分加权）
+
+### 27.1 新增模块与职责
+| 模块 | 职责 |
+|---|---|
+| `src/taste/supplement.js` | 评分/说明 ↔ `analysis.supplement` 系统块同步（保留手写，只替换旧系统块，找不到则追加） |
+| `src/taste/chapterEditor.js` | 章节分析记录白名单手动编辑 + 忽略章节归一/过期标记 |
+| `src/taste/profileVersions.js` (`ProfileVersionStore`, `restoreProfileVersion`) | `data/books/<id>/profile-versions/` 快照、列表、预览、回滚（保留 10 版） |
+| `src/taste/questionnaireQuestions.js` | S5 可替换题目定义（文心核心 10 题）、答案校验、中文种子摘要 |
+| `src/taste/questionnaire.js` (`QuestionnaireService`) | `data/taste/questionnaire.json` 读写；`taste.global` 生成临时画像；本地模板兜底；重做历史 |
+| `src/taste/tasteCompare.js` | 纯本地多书对比（交集/并集/风格分差）与时间线 |
+| `public/js/questionnaire.js` | 通用问卷渲染（multi/single/scale/text、maxSelect、草稿 localStorage、提交） |
+
+### 27.2 数据与文件
+- `meta.json`：顶层新增 `userRating/userNote/userMetaUpdatedAt`；`analysis` 新增 `autoSupplementText/ignoredChapters/supplementUpdatedAt/userMetaUpdatedAt`；既有字段不变（但 `chapterProgress` 新增 `ignored` 计数字段，`chapter-analyses` 列表/详情新增 `ignored/manualEdited/manualEditedAt`）。
+- `profile.json`：新增 `feedback[]`（`{target,label,verdict,at}`）、`restoredAt/restoredFrom`（恢复时）；`stats.mode==='chapter'` 新增 `ignoredChapters`/`totalChapters`（未忽略口径）。
+- 目录：`data/books/<id>/profile-versions/<vid>.json`（快照）；`data/taste/questionnaire.json`（问卷状态）；`data/taste/global.json` 的 `books[]` 新增 `rating/note`。
+- 删除书籍仍整目录删除（含 `profile-versions/`）；不新增对全局文件/例句库的破坏性操作。
+
+### 27.3 分析管线改动（`BookAnalyzer`）
+- 忽略：`chapterProgress(..., ignored)`、`startAnalysis` 预检、`startChapterAnalysis` 拒绝、`_runWhole` 分块过滤、`_runChapterV3` 目标章节过滤、`_summarize` doneList/总评输入过滤、`_finalizeProfile` 例句抽取过滤（done 记录 + 引文 source 过滤）。
+- 反馈校准：读取旧 profile.feedback → `formatCalibrationFeedback`（仅 down）→ 以 `calibration` 参数加在 map/reduce/chapter map/chapter reduce 的 user 消息末尾（system 固定前缀不变，保持逐章会话缓存指纹）；新 profile 保留 feedback。
+- 版本快照：`_finalizeProfile` 首次 saveProfile 前对旧 profile 快照（原因按 runInfo）；失败只记日志。
+- 问卷注入：`GlobalTasteService` 组合 `QuestionnaireService`；`injectionProfile` 返回书籍真实画像（附 questionnaire_summary）或问卷临时画像；`update` 将问卷种子摘要放入 03 提示词。
+
+### 27.4 优先级与语义
+- 口味来源优先级不变：**用户补充说明 > 本书原文证据 > 已有口味画像**；问卷自述为「初始/补充参考」，书籍为主；评分加权只影响全局归纳的权重与雷点/反例归属，不改单书档案。
+- 手动编辑语义：章节记录手动编辑保留 `analyzedAt`、标记 `manualEdited*`、使已有总评过期（需重新总评）；档案手动编辑/恢复/总评都会生成历史版本；仅反馈不算手动编辑。
+- 忽略语义：章节被忽略后不参与任何分析/总评/例句抽取，关键词检索仍显示但标 `ignored` 且默认不勾选。
+
+### 27.5 安全与本地性
+- 无新增外网调用、无遥测；所有新文件在 `data/` 下；问卷不收集身份信息；接口仍受 Host/Origin/Token 校验；文件路径对 `bookId`/`vid` 做正则与目录边界校验。
+- 错误语义：`CHAPTER_ANALYSIS_NOT_FOUND`(404)、`PROFILE_VERSION_NOT_FOUND`(404)、`VALIDATION_ERROR`(400)、`ANALYSIS_IN_PROGRESS`(409)、`BOOK_NOT_FOUND`/`PROFILE_NOT_FOUND`(404/400)；不得返回堆栈/密钥。
+
+

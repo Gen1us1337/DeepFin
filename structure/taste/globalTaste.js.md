@@ -63,3 +63,14 @@ g.summary; g.sample; g.books; g.userSupplement; g.diversity_note;
 ### 增补（v0.2.0）
 - `update({supplement, onProgress, signal, override=null})`：`ensureConfigured('taste.global', override)`；`chatJson({messages, taskId:'taste.global', override, temperature:0.2,maxTokens:6000,timeoutMs:180000,retries:1,signal})`；不再读 `textModel.model`；`personaService.wrap({..., override})`；结果 `model: res.model || null`。返回/保存结构不变。
 
+
+---
+
+## v0.4.0 增补（评分加权 + 问卷补充）
+- 构造函数新增可选依赖 `questionnaire`（app.js 注入 `QuestionnaireService`）。
+- `trimReportForGlobal(profile, meta)`：输出新增 `rating`（meta.userRating 或 profile.userRating，1–5/null）、`note`（≤1000）、`profileSummary`（overall 截 300），继续保留原字段。
+- `injectionProfile()`：先取 `questionnaire.injectionProfile()`；当前无真实全局画像（或为 sample）时直接返回问卷临时画像（含 `provisional:true, source:'questionnaire'`）；有真实画像时返回原结构并附加 `questionnaire_summary`（供 `formatExistingProfile/Slim` 以「问卷补充（仅供参考）」注入，受 maxChars 截断）。
+- `listAnalyzedBooks()`：改为逐本读取（可选 profile），返回新增 `importedAt`、`rating`、`note`、`overall`、`topPlotTypes(≤4)`、`styleScores([{dimension,score,weight}])`；供我的口味来源列表、时间线与导出卡片使用。
+- `update()`：reports 传 meta 以带 rating/note/profileSummary；读取 `questionnaire.seedSummary()` 传入 `buildGlobalMessages({bookReports, userSupplementGlobal, questionnaire})`；`books[]` 记录新增 `rating`、`note`。
+- 相关测试：`tests/v040-taste-enhance.test.mjs`（全局提示词含评分加权规则与说明、books 记录评分）。
+

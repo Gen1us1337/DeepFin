@@ -54,3 +54,10 @@ await bookStore.saveReport(bookId, md);
 - 在「总体画像」之后按需输出：'## 文笔指纹（本地硬指标）'（profile.styleMetrics：句长均值/中位/标准差、短句/长句占比、对话占比、段落均长、比喻词 perK、成语文言比例、标点密度与 ？！…— 计数、人称频率、章末钩子、高频意象 top8）；'## 文风打分'（profile.styleScores：维度、score/10、权重、依据、引文）；'## 视角 / 角色口吻'（profile.povStyles：名称（叙述视角/角色口吻）、描述、例句）。任一字段缺失/空数组时不输出对应区块（旧档案报告保持原样）。
 - 「分析说明」新增：逐章模式（'p.mode==='chapter'' 或 'stats.mode==='chapter''）输出「分析方式：逐章分析（总评基于 x / y 章…）」，仅部分章节时注明「仅基于已完成章节」。
 - 纯函数、无副作用；由 analyzer '_finalizeProfile'、profileEditor 'saveManualBookProfile' 调用；测试断言见 'tests/chapter-analysis-v2.test.mjs'、'tests/style-enhance.test.mjs' 与真实冒烟。
+
+---
+
+## v0.4.0 增补（评分与说明）
+- 当 `meta.userRating`（1–5）或 `meta.userNote` 非空时，在「总体画像」之前输出 `## 我的评分与说明`：`- 我的评分：★★★★☆（N/5）` 与 `- 我的说明：<单行化文本>`；两者都空不输出（旧报告不变）。
+- 调用方（`_finalizeProfile` / `saveManualBookProfile` / `restoreProfileVersion`）传入的 meta 来自 `bookStore.getMeta`，自带 userRating/userNote。
+

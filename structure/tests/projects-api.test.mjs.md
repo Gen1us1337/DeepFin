@@ -55,3 +55,9 @@ npm.cmd test
 
 ## v0.3.2 增补
 - 更新检查用例 User-Agent 断言 DeepFin/0.3.2、currentVersion 0.3.2（fake release v0.4.0 仍 hasUpdate true）；其余不变。
+
+---
+
+## v0.4.0 增补
+- 更新检查相关断言：User-Agent `DeepFin/0.4.0`、currentVersion `0.4.0`；fake release 最新版本改为 `v0.4.0 → v0.5.0`（tag/name/url/cached.latestVersion），以继续覆盖 hasUpdate=true 与「同版本」分支。
+

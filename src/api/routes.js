@@ -4,6 +4,10 @@ import { parseMultipart } from '../core/multipart.js';
 import { PLUGIN_REQUIRED_FORMATS } from '../books/formatRegistry.js';
 import { summarizeProfile, chapterProgress } from '../taste/analyzer.js';
 import { saveManualBookProfile } from '../taste/profileEditor.js';
+import { saveManualChapterAnalysis, setChapterIgnored } from '../taste/chapterEditor.js';
+import { computeMetaSupplementUpdate, normalizeUserRating, normalizeUserNote } from '../taste/supplement.js';
+import { restoreProfileVersion } from '../taste/profileVersions.js';
+import { compareBooks, buildTimeline } from '../taste/tasteCompare.js';
 import { scanClicheWords, DEFAULT_CLICHE_WORDS } from '../taste/clicheWords.js';
 import { searchBookKeywords } from '../taste/keywordRanking.js';
 import { suggestKeywords } from '../taste/keywordSuggest.js';
@@ -185,11 +189,11 @@ function registerBookRoutes(router, services) {
   });
 
   router.patch('/api/v1/books/:id', async ({ req, res, params }) => {
-    await services.bookStore.getMeta(params.id);
+    const meta = await services.bookStore.getMeta(params.id);
     const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
     const patch = {};
     for (const key of Object.keys(body)) {
-      if (!['title', 'author', 'tags', 'analysis'].includes(key)) {
+      if (!['title', 'author', 'tags', 'analysis', 'userRating', 'userNote'].includes(key)) {
         throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持修改字段：${key}`, { status: 400, details: { field: key } });
       }
     }
@@ -207,6 +211,7 @@ function registerBookRoutes(router, services) {
       }
       patch.tags = [...new Set(body.tags.map((t) => t.trim()).filter(Boolean))];
     }
+    let supplementInput;
     if ('analysis' in body) {
       if (!body.analysis || typeof body.analysis !== 'object' || Array.isArray(body.analysis)) {
         throw new AppError(ErrorCodes.VALIDATION_ERROR, 'analysis 必须是对象', { status: 400, details: { field: 'analysis' } });
@@ -216,7 +221,28 @@ function registerBookRoutes(router, services) {
       }
       if ('supplement' in body.analysis) {
         const s = needString(body.analysis.supplement, 'analysis.supplement', { max: 4000, allowEmpty: true });
-        patch.analysis = { supplement: s.replace(/\r\n?/g, '\n').trim() };
+        supplementInput = s.replace(/\r\n?/g, '\n').trim();
+      }
+    }
+    // v0.4.0 C：评分（1–5 或 null）/ 我的说明（≤1000 字）→ 同步 supplement 中的系统生成块（不覆盖用户手写内容）
+    if ('userRating' in body) normalizeUserRating(body.userRating);
+    if ('userNote' in body) normalizeUserNote(body.userNote);
+    const ratingChanged = 'userRating' in body;
+    const noteChanged = 'userNote' in body;
+    if (ratingChanged || noteChanged || supplementInput !== undefined) {
+      const synced = computeMetaSupplementUpdate({
+        meta,
+        rating: ratingChanged ? body.userRating : undefined,
+        note: noteChanged ? body.userNote : undefined,
+        supplementInput,
+      });
+      const nowIso = new Date().toISOString();
+      patch.analysis = { ...(patch.analysis || {}), supplement: synced.supplement, autoSupplementText: synced.autoSupplementText, supplementUpdatedAt: nowIso };
+      if (ratingChanged) patch.userRating = synced.userRating;
+      if (noteChanged) patch.userNote = synced.userNote;
+      if (ratingChanged || noteChanged) {
+        patch.userMetaUpdatedAt = nowIso;
+        patch.analysis.userMetaUpdatedAt = nowIso;
       }
     }
     if (Object.keys(patch).length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, '没有可更新的字段', { status: 400 });
@@ -277,7 +303,7 @@ function registerBookRoutes(router, services) {
   // 手动编辑单书口味档案（总体画像 / 四维要点与标签 / 雷点 / 偏好情节 / 补充说明）
   router.put('/api/v1/books/:id/profile', async ({ req, res, params }) => {
     const body = await readJsonBody(req, { limit: 128 * 1024 });
-    const result = await saveManualBookProfile({ bookStore: services.bookStore, bookId: params.id, patch: body });
+    const result = await saveManualBookProfile({ bookStore: services.bookStore, bookId: params.id, patch: body, versionStore: services.profileVersions || null });
     sendOk(res, { profile: result.profile, changes: result.changes, summary: summarizeProfile(result.profile) });
   });
 
@@ -286,6 +312,27 @@ function registerBookRoutes(router, services) {
     const profile = await services.bookStore.getProfile(params.id);
     if (!profile) throw new AppError(ErrorCodes.PROFILE_NOT_FOUND, '这本书还没有口味档案，请先发起分析', { status: 404, details: { bookId: params.id } });
     sendOk(res, { profile, summary: summarizeProfile(profile) });
+  });
+
+  // v0.4.0 S3：档案历史版本（快照列表 / 预览 / 恢复；恢复前自动备份当前版本）
+  router.get('/api/v1/books/:id/profile/versions', async ({ res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    const items = await services.profileVersions.list(params.id);
+    sendOk(res, { bookId: params.id, items });
+  });
+
+  router.get('/api/v1/books/:id/profile/versions/:vid', async ({ res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    const version = await services.profileVersions.get(params.id, params.vid);
+    sendOk(res, { version });
+  });
+
+  router.post('/api/v1/books/:id/profile/versions/:vid/restore', async ({ res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    const active = services.tasks.activeForBook(params.id);
+    if (active) throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，暂时不能恢复历史档案；请等待任务结束或取消后再试', { status: 409, details: { taskId: active.id } });
+    const result = await restoreProfileVersion({ bookStore: services.bookStore, versionStore: services.profileVersions, bookId: params.id, vid: params.vid });
+    sendOk(res, { profile: result.profile, restoredFrom: result.restoredFrom, backupId: result.backupId, summary: summarizeProfile(result.profile) });
   });
 
   router.get('/api/v1/books/:id/report', async ({ req, res, params, query }) => {
@@ -362,12 +409,15 @@ function registerBookRoutes(router, services) {
     const q = String(queryStr(query, 'q') || '').trim().toLowerCase();
     const limit = queryInt(query, 'limit', 100, { min: 1, max: 500 });
     const offset = queryInt(query, 'offset', 0, { min: 0 });
+    const ignoredSet = new Set(Array.isArray(meta.analysis?.ignoredChapters) ? meta.analysis.ignoredChapters.filter((n) => Number.isInteger(n) && n >= 0) : []);
     let items = chapters.map((ch) => {
       const rec = analyses.chapters[String(ch.index)] || null;
-      const status = rec?.status || (ch.plainEmpty ? 'skipped' : 'pending');
+      const ignored = ignoredSet.has(ch.index);
+      const status = ignored ? 'ignored' : (rec?.status || (ch.plainEmpty ? 'skipped' : 'pending'));
       return {
-        index: ch.index, title: ch.title, charCount: ch.charCount, status,
+        index: ch.index, title: ch.title, charCount: ch.charCount, status, ignored,
         degraded: Boolean(rec?.degraded), analyzedAt: rec?.analyzedAt || null, model: rec?.model || null,
+        manualEdited: Boolean(rec?.manualEdited), manualEditedAt: rec?.manualEditedAt || null,
         batchWith: Array.isArray(rec?.batchWith) ? rec.batchWith : [],
         error: rec?.error || null,
         summary: rec?.result?.summary || (rec?.result?.plotPoints || [])[0] || '',
@@ -397,11 +447,38 @@ function registerBookRoutes(router, services) {
     const rec = analyses.chapters[String(index)] || null;
     const cfg = services.settings.getEffective();
     const cliches = scanClicheWords(ch.content, cfg.analysis?.clicheWords || DEFAULT_CLICHE_WORDS);
+    const ignoredSet = new Set(Array.isArray(meta.analysis?.ignoredChapters) ? meta.analysis.ignoredChapters.filter((n) => Number.isInteger(n) && n >= 0) : []);
+    const ignored = ignoredSet.has(index);
     sendOk(res, {
       bookId: params.id, index, chapter: { index, title: ch.title, charCount: ch.charCount },
-      record: rec, status: rec?.status || (ch.plainEmpty ? 'skipped' : 'pending'),
+      record: rec, status: ignored ? 'ignored' : (rec?.status || (ch.plainEmpty ? 'skipped' : 'pending')),
+      ignored, manualEdited: Boolean(rec?.manualEdited), manualEditedAt: rec?.manualEditedAt || null,
       cliches, profileStale: Boolean(meta.analysis?.profileStale),
     });
+  });
+
+  // v0.4.0 B：手动编辑章节分析结果（白名单字段；保留 analyzedAt/model/status；有总评则标过期）
+  router.put('/api/v1/books/:id/chapters/:index/analysis', async ({ req, res, params }) => {
+    const index = parseChapterIndex(params.index);
+    await services.bookStore.getMeta(params.id);
+    const active = services.tasks.activeForBook(params.id);
+    if (active) throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，暂时不能编辑章节分析记录；请等待任务结束或取消后再试', { status: 409, details: { taskId: active.id } });
+    const body = await readJsonBody(req, { limit: 128 * 1024 });
+    const result = await saveManualChapterAnalysis({ bookStore: services.bookStore, bookId: params.id, index, patch: body });
+    sendOk(res, { record: result.record, changes: result.changes, profileStale: result.profileStale, meta: await services.bookStore.getMeta(params.id) });
+  });
+
+  // v0.4.0 S2：忽略 / 恢复章节（忽略章节不参与逐章分析、整本分析、总评与例句抽取；关键词结果标「已忽略」默认不勾选）
+  router.put('/api/v1/books/:id/chapters/:index/ignored', async ({ req, res, params }) => {
+    const index = parseChapterIndex(params.index);
+    const active = services.tasks.activeForBook(params.id);
+    if (active) throw new AppError(ErrorCodes.ANALYSIS_IN_PROGRESS, '这本书正在分析中，暂时不能忽略/恢复章节；请等待任务结束或取消后再试', { status: 409, details: { taskId: active.id } });
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (key !== 'ignored') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    const result = await setChapterIgnored({ bookStore: services.bookStore, bookId: params.id, index, ignored: body.ignored });
+    sendOk(res, { bookId: params.id, index, ...result });
   });
 
   // 逐章分析：单章分析 / 重新分析（只分析这一章，不自动总评）
@@ -476,7 +553,7 @@ async function bookProgressFor(services, bookId, meta = null) {
   let analyses = { chapters: {} };
   try { analyses = await services.bookStore.getChapterAnalyses(bookId); } catch { analyses = { chapters: {} }; }
   const m = meta || await services.bookStore.getMeta(bookId);
-  return { meta: m, chapters, analyses, progress: chapterProgress(chapters, analyses) };
+  return { meta: m, chapters, analyses, progress: chapterProgress(chapters, analyses, m?.analysis?.ignoredChapters || []) };
 }
 
 /** 单章/批量分析的 override：允许直接 {channelId, model, thinking} 或 {map:{...}}；统一成 analyzer 的 {map} 结构。 */
@@ -716,6 +793,8 @@ function registerTasteRoutes(router, services) {
   router.get('/api/v1/taste/global', async ({ res }) => {
     const view = await services.globalTaste.getView();
     const analyzedBooks = await services.globalTaste.listAnalyzedBooks();
+    let questionnaire = null;
+    if (services.questionnaire) { try { questionnaire = await services.questionnaire.getState(); } catch { questionnaire = null; } }
     const hasGlobal = Boolean(view.generatedAt);
     sendOk(res, {
       global: hasGlobal ? view : null,
@@ -724,7 +803,42 @@ function registerTasteRoutes(router, services) {
       analyzedBooks,
       hasRealGlobal: hasGlobal && !view.sample,
       sample: Boolean(hasGlobal && view.sample),
+      questionnaire,
     });
+  });
+
+  // v0.4.0 S4：多书口味对比（2–4 本，纯本地）+ 口味时间线；不带 ids 时只返回时间线
+  router.get('/api/v1/taste/compare', async ({ res, query }) => {
+    const idsRaw = queryStr(query, 'ids');
+    if (!idsRaw) {
+      const timeline = await buildTimeline({ bookStore: services.bookStore });
+      sendOk(res, { books: [], comparison: null, timeline });
+      return;
+    }
+    const ids = String(idsRaw).split(',').map((s) => s.trim()).filter(Boolean);
+    const result = await compareBooks({ bookStore: services.bookStore, ids });
+    sendOk(res, result);
+  });
+
+  // v0.4.0 S5：冷启动口味问卷（题目定义 + 当前临时画像 / 提交生成 / 清空）
+  router.get('/api/v1/taste/questionnaire', async ({ res }) => {
+    const state = await services.questionnaire.getState();
+    sendOk(res, state);
+  });
+
+  router.post('/api/v1/taste/questionnaire', async ({ req, res }) => {
+    const body = await readJsonBody(req, { limit: SMALL_JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (!['answers', 'override'].includes(key)) throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    if (!body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) throw new AppError(ErrorCodes.VALIDATION_ERROR, 'answers 必须是对象（题目 id → 答案）', { status: 400, details: { field: 'answers' } });
+    const result = await services.questionnaire.submit({ answers: body.answers, override: body.override || null });
+    sendOk(res, result);
+  });
+
+  router.delete('/api/v1/taste/questionnaire', async ({ res }) => {
+    const state = await services.questionnaire.clear();
+    sendOk(res, state);
   });
 
   router.put('/api/v1/taste/supplement', async ({ req, res }) => {

@@ -140,3 +140,15 @@ await copyWithToast(q.text, '原文例句已复制');
 - `startAnalysis`/`startSummarize`：确认/参数准备后同步 `beginPrepare(kind)` → 立即 paint（POST 发出前按钮即禁用/显示准备中/spinner）；2s 定时器触发 prepareSlow 再 paint；`try { await api.post(...) ... } catch ... finally { endPrepare(); if (ctx.isActive()) paint(); }`，POST 返回（attachTask）或失败后恢复按钮/清提示；ANALYSIS_IN_PROGRESS/NOTHING_TO_DO 等原有分支不变。其它行为（模型 override、reset 确认、估算、会话）不变。
 - 样式见 styles.app.css v0.3.2 段 `.prepare-callout`。
 - E2E：tests/ui/real-ui.mjs 新 500 章大书步骤，用 MutationObserver 捕获准备中文案+禁用状态、2s 慢提示（人为延迟 summarize POST 2.2s）、开始分析/立即总评点击到出现进度卡耗时（≤3s 量级）与任务完成 lastRun=summarize/completed。
+
+---
+
+## v0.4.0 增补（报告/章节增强 UI）
+- **头部评分/我的说明**：`.bh-rating` 五星按钮（`data-book-action="rate-book"` data-star=1..5/0）→ PATCH `{userRating}`；`edit-user-note` 弹窗（评分 + `#userNoteInput` ≤1000 字）→ PATCH `{userRating,userNote}`；展示 `.bh-note`。
+- **报告卡片原地编辑/删除**（`dimCard(layer, items, opts)` 与 styleScores/pov 渲染新增按钮）：每层条目/评分行/口吻项带 `profile-edit-item`（弹窗小编辑，按层字段不同；引文用「文本 | 出处」行解析；保存只 PUT 该层完整数组，未改条目原样回传以保留引文）、`profile-delete-item`（确认后 PUT 去掉该项的数组）；新增「偏好情节类型」dim-card；雷点 chips 带 ×（`avoid-chip-delete`，确认后按 type 删除）；总体画像右上角编辑按钮（弹窗）；`report-tools` 含「历史版本」按钮。
+- **结论反馈**：每条要点/雷点/情节类型及总体画像带「准/不准」小按钮（`data-book-action="feedback"` target/label/verdict），点击切换 upsert/取消 → PUT `{feedback:[...]}`；仅反馈不标手动编辑。
+- **历史版本**：`openVersionsModal()` 列表 / 预览（总体画像 + 各层条目数对比表）/ 内联二次确认恢复（`[data-ver-confirm] [data-ver-action="confirm-restore"]`，不替换弹窗）→ 恢复后自动重载并显示「恢复前自动备份」。
+- **章节分析**：行内 `toggle-ignored`（忽略/恢复，禁用分析按钮）、`ignored` 状态徽标与筛选「已忽略」、已手动修改徽标；详情顶部「编辑本章分析」按钮（`edit-chapter-analysis`）→ `openChapterAnalysisEditor(index)` 弹窗（summary/sceneType/plotPoints/characters/plotTypes/cautions/style/structure/quotes/anchor；多处文本按行解析）→ PUT `/chapters/:index/analysis`，保留 analyzedAt，保存后提示总评过期。忽略章节详情显示提示横幅。
+- **关键词结果**：`ignored` 结果显示「已忽略 · 不参与分析」、禁用勾选与单章分析、`kwTargets` 排除；全选跳过忽略项。
+- 状态新增 `profileSaving/ratingBusy/ignoreBusy`；`saveProfilePatch` 统一 PUT+重载+toast。
+

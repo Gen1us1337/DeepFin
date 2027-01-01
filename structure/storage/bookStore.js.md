@@ -86,3 +86,11 @@ await store.getProfile(id);                      // null 或档案对象
 - 新增 `readChapterTextFiles(id, indexes=null) -> Map<number,string|null>`：meta + manifest 后按索引以受限并发 16 读 chapters/*.txt；缺失/读取失败对应 null（调用方回退 chapters.json）；indexes 可指定子集；不解析 chapters.json（manifest 有效时）。
 - 新增 `getChapterMetaList(id) -> [{index,title,charCount}]`：优先来自 manifest（files[].chars；不读 chapters.json，格式错误回退 ensure）；无有效 manifest/无 meta.chapterCount 时回退 getChapters 一次；供分析预检/轻量进度使用。
 - 相关测试：tests/chapter-read-perf.test.mjs（320 章只读一次 chapters.json、快路径损坏 chapters.json 仍可用、缺失 txt/回退/改名更新）；旧 token-saving/books 测试回归。
+
+---
+
+## v0.4.0 增补（评分/说明与忽略章节初始字段）
+- `create` 生成的 meta 新增顶层 `userRating:null`、`userNote:''`、`userMetaUpdatedAt:null`；`analysis` 新增 `autoSupplementText:''`、`ignoredChapters:[]`。
+- 旧书缺这些字段时由 routes/analyzer 以默认值兼容（`Number.isInteger(meta.userRating)`、`meta.analysis.ignoredChapters || []`）。
+- v0.4.0 不新增/修改 bookStore 方法；版本快照独立为 `src/taste/profileVersions.js`（目录仍在书目录内，删除书时随目录级联删除）。
+

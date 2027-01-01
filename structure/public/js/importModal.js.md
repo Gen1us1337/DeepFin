@@ -28,3 +28,10 @@ openImportModal({ onDone: (book) => console.log('imported', book.id) });
 - PDF/DOCX 前端直接进入 `needPlugin`，展示占位说明（插件接口已就绪，解析插件后续上架）；后端格式注册表仍会在上传时返回 `FORMAT_PLUGIN_REQUIRED`（弹窗捕获并显示）。
 - 上传期间禁用关闭/示例按钮；`input.value` 选择后清空以允许重复选择同一文件；CDP 自动化中 `DOM.setFileInputFiles` 后额外派发 `change` 事件（真实浏览器会自动触发一次，重复派发被 `state.busy` 防抖/忽略）。
 - 导入成功后书库由 `books:changed` 事件刷新；书卡显示「待分析」。
+
+---
+
+## v0.4.0 增补（导入评分与说明）
+- 解析成功面板新增 `.import-rating`：1–5 星按钮（`data-import-star`，0=清除）+ `#importNote`（我的说明 ≤1000 字）+ `data-import-action="save-rating"`（完成并保存）/ `finish`（跳过）。
+- 状态新增 `rating:0..5`、`note`、`savingRating`；点击星即时重绘（保留 note）；输入事件同步 note；保存调 `PATCH /books/:id {userRating, userNote}`，成功后 emit `books:changed`、关闭弹窗、toast「已保存评分与说明」；失败在面板内显示错误并恢复可点；跳过不写任何字段。
+

@@ -81,3 +81,9 @@
 
 ## v0.3.2 增补
 - 新增 `.prepare-callout`（inline-flex、accent 软背景/边框、12px 文案、spinner 14px）用于单书页开始分析/立即总评 POST 返回前的「准备中…」状态条；沿用亮/暗主题 token，无内联样式。
+
+---
+
+## v0.4.0 增补（口味增强样式）
+- 追加：`.book-rating/.book-note`、`.rating-stars/.star-btn(.on)`、`.bh-rating/.bh-note`、`.report-tools`、`.dim-point/.dim-point-main/.item-actions/.icon-btn.danger-ic`、`.chip-del/.chip-x`、`.fb-btns/.fb-btn(.on.up/.down)`、`.portrait-fb`、`.ch-dactions`、`.ch-row.ignored`、历史版本 `.ver-*`、章节编辑弹窗 `.ce-grid/.field-row`、导入评分 `.import-rating`、口味页 `.q-card/.export-card/.cmp-*/.timeline/.tl-*`、问卷 `.modal-questionnaire/.q-*`。全部使用 E/F 主题变量，无内联样式（CSP 合规）。
+
