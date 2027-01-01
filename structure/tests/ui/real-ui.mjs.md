@@ -123,3 +123,17 @@ $ node tests/ui/real-ui.mjs
   8. 点完成提示里的「立即总评」→ 等待进度卡/过期提示/完成 callout 消失；`profileStale=false`、`lastRun.autoSummarized=false/mode='chapter'`、`chapterReduceCalls +1`；章节分析 tab 显示「总评已是最新」。
 - 截图循环：在 report 页额外切到关键词 tab → 输入「林晚，旧钟」→ 添加 → 检索（3 行）→ 截 `{theme}-book-keywords.png`（现每主题 21 张 + 首次导入 1 张 = **43 张浏览器截图**）；截图后切回 report。
 - 最终一轮结果（2027-01-01）：**38/38 步通过**，172.9s，43 张浏览器截图；运行期 JS 异常 0 / console.error 0 / CSP 违规 0。`docs/screenshots/` 含 43 张浏览器截图 + 4 张旧桌面 exe（v0.1.0）+ 6 张开发 Electron 窗口；本轮 exe 重打包后另更新/新增桌面 exe 截图。
+
+---
+
+## v0.2.1 增补（总评失败状态步骤 + 设置页测试连接截图）
+- 总步数 38 → **39**；在关键词步骤之后、原书试读之前新增步骤 **「单书页 · 总评失败状态（v0.2.1）：章节保留、lastRun=summarize·failed、重试总评按钮 → 成功」**：
+  1. 记下 `chapterReduceCalls`、`chapterCalls`；设 `state.tasteState.chapterReduceTruncateCount=2`（两次总评尝试都返回空 content + `finish_reason=length` + reasoning usage）。
+  2. 点章节分析 tab 的 `.ch-summary-card [data-book-action="summarize"]`；等 `.guidance-card.summary-failed-card` 出现且 `.analysis-card` 消失。
+  3. 断言失败卡含「总评失败（章节分析已保留）」「不需要重新分析章节」「重试总评」「立即总评」；书页头部仍「已分析」+「3 章」；头部 `.book-head [data-book-action="summarize"]` 存在且未 disabled；`.bh-run` 含「立即总评」「失败」，不含「已取消」「逐章分析」；章节 3 行且 ≥3 个 `.tag.ok`。
+  4. API 断言：`profileAvailable=true`、`profileStale=false`（失败不误标过期）、`chapterProgress.done=3`、`canSummarize=true`、`lastRun={mode:'summarize',status:'failed',taskId:latestTask.id,usage:{calls:2,retries:1}}`、`lastError={code:'ANALYSIS_FAILED',mode:'summarize'}`；`chapterReduceCalls=before+2`、`chapterCalls` 不变（不重跑章节）。
+  5. 关闭残留 toast（`.toast .toast-x`，避免旧“总评完成”提示干扰截图）→ 截图 `book-summary-failed.png`。
+  6. 点失败卡内主按钮「重试总评」（`data-book-action="summarize"`）→ 等失败卡/进度卡消失且 `.ch-summary-card` 含「总评已是最新」；断言 `lastError=null`、`profileStale=false`、`lastRun.status='completed'`、`lastRun.taskId=latestTask.id`、`lastRun.usage.calls=1`、`chapterReduceCalls=before+3`、`chapterCalls` 仍不变；`.bh-run` 含「完成」不含「失败」。
+- 截图循环（设置页）：在 `shot('${theme}-settings.png')` 后点击首个 `.channel-card` 的 `[data-set-action="test-channel"]`，等待该卡片 `.channel-test-out .test-result.ok` 且无 `.bad`/spinner → 截图 `${theme}-settings-channel-test.png`（亮/暗各 1 张新增）。
+- 版本相关：E2E 设置页每主题截图数由 21 增至 22；浏览器截图总数 43 → **46**（截图循环 45 = 每主题 22 + 首次新建作品亮色 1；步骤内失败截图 1）。
+- 最终一轮结果（v0.2.1，复跑清理 toast 后）：**39/39 步通过，206.7s**；`tests/smoke/last-ui-result.json` `ok=true`、`passed=39`、`failed=0`；运行期 JS 异常 0 / console.error 0 / CSP 违规 0；`docs/screenshots/` 共 57 张 = 46 浏览器 + 5 最终 exe + 6 开发 Electron 窗口；失败截图 `_fail.png` 无残留。

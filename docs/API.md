@@ -1518,7 +1518,7 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 - `basedOnChapters`（来自 profile.stats）、`profileTotalChapters`。
 - `chapterProgress`：`{done, failed, analyzing, pending, skipped, total, need, percent, allDone, anyDone}`（`need = total - skipped` 为空正文章节；空章不计入分母）。
 - `canSummarize = chapterProgress.anyDone`；`canResume = !allDone && (pending+analyzing+failed) > 0`。
-- `lastRun = { taskId, mode, selective, autoSummarized, status: 'completed'|'partial'|'cancelled', startedAt, finishedAt, durationMs, usage:{calls,promptTokens,completionTokens,retries,embeddingCalls,embeddingTokens}, chaptersDone, chaptersFailed, chaptersTotal, basedOnChapters, examples?, embedded? }`（纯本地持久化，刷新后仍在）。
+- `lastRun = { taskId, mode, selective, autoSummarized, status: 'completed'|'partial'|'cancelled'|'failed', startedAt, finishedAt, durationMs, usage:{calls,promptTokens,completionTokens,retries,embeddingCalls,embeddingTokens}, chaptersDone, chaptersFailed, chaptersTotal, basedOnChapters, examples?, embedded?, error? }`（纯本地持久化，刷新后仍在；v0.2.1 的失败形态与错误 details 见 §19.1）。
 
 ### 17.4 章节分析记录
 
@@ -1547,7 +1547,7 @@ const buf = Buffer.from(await epub.arrayBuffer()); // ZIP：mimetype 首条未�
 ### 17.6 档案结构扩展（`GET /books/:id/profile`）
 
 新增顶层字段（旧档案缺省时按空数组/缺省兼容）：
-- `mode`: `"chapter" | "whole"`；`stats.mode`、`stats.basedOnChapters`、`stats.totalChapters`、`stats.reduceSampledChapters`、`stats.chaptersFailed`、`stats.chaptersDegraded`、`stats.chapterQuotesKept/chapterQuotesDropped`（逐章模式）。
+- `mode`: `"chapter" | "whole"`；`stats.mode`、`stats.basedOnChapters`、`stats.totalChapters`、`stats.reduceSampledChapters`、`stats.chaptersFailed`、`stats.chaptersDegraded`、`stats.chapterQuotesKept/chapterQuotesDropped`（逐章模式）；v0.2.1 另加 `stats.reduceInputChars`、`stats.reduceBudgetFallbackUsed`（见 §19.1）。
 - `styleScores: [{dimension, score(0–10), weight(0.2–3), evidence, quotes:[{text,source}]}]`（S2；10 个推荐维度：叙事人称与视角 / 叙述速度 / 句法节奏 / 词汇层 / 修辞偏好 / 描写配比 / 对话风格 / 情绪基调 / 留白程度 / 感官偏好）。
 - `povStyles: [{name, type:'pov'|'character', description, examples:[{text,source}]}]`（S6；逐字校验，无有效例句的条目不保留）。
 - `styleMetrics: <S1 汇总指标>`（仅在 `analysis.styleMetrics=true` 时出现）。
@@ -1685,4 +1685,62 @@ const { data } = await r.json(); // data.results[0].score 为 0–100 相对分
 - 自动化：`tests/keywords.test.mjs` 10 个用例（纯函数 + API + mock 建议）；272 章 / 1,115,364 字 / 4 关键词性能用例 < 4000ms（实测约 0.4s）。
 - 真实冒烟 `npm run smoke:keywords`：4/4 步；本地检索 2 次 0 模型调用；`deepseek-flash` 1 次真实调用返回 12 个候选；输入 640 / 输出 425 tokens（详见 `structure/tests/smoke-real-keywords-suggest.md`）。
 - 浏览器 E2E：关键词 tab 全流程（AI 建议→编辑候选→权重→排除词/阈值→勾选跳过已分析→批量进度→完成→立即总评）通过；桌面 exe 在未配置模型时本地检索可用。
+
+---
+
+## 19. v0.2.1：大书总评预算/兜底、总评失败状态一致与连通测试确定性
+
+v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的请求重试/返回字段/错误 details 与前端状态。服务 `GET /api/v1/health` 的 `version` 为 `"0.2.1"`。
+
+### 19.1 逐章总评 `POST /api/v1/books/:id/summarize`（行为增强）
+
+- 请求体不变：`{updateGlobal?, supplement?, override?}`；任务 `book_analysis`，`meta.mode='summarize'`。
+- **自适应模型输入**：从全部已完成章节中按 `buildReduceChapterPayload` 均匀抽样，最多 60 章且章节记录 JSON ≤**80,000 字符**（记录过大时按比例减少抽样章数；272 章/74,936 字符的实测书仍抽 60 章）。提示词 `basedOn` 仍为已完成章节总数（`basedOnChapters`），不再把未抽样章节误报为参与抽样记录数。
+- **输出预算阶梯**：`taste.reduce` 首次/默认 `max_tokens=32768`（旧 8192；DeepSeek flash 的 reasoning tokens 计入该预算）。若首轮失败且属于“预算/截断/空内容/JSON 解析/结构异常”类（`details.finishReason==='length'`、`details.truncated===true`，或 `MODEL_BAD_RESPONSE` 且消息含 内容为空/JSON/截断/结构异常），自动以 `max_tokens=65536` 且临时 **关闭思考**（`thinking:'off'`；DeepSeek 官方 → `reasoning_effort:'none'`，不写回设置）重试；该兜底至少保留 1 次（`maxAttempts = max(2, 1 + analysis.maxMapRetries)`）。其他原因（网络/鉴权/未配置等）按原规则重试或失败。
+- **用量**：模型已返回 usage 但内容为空/JSON 解析失败时，这次失败调用也计入 `usage.calls/promptTokens/completionTokens`；重试计入 `usage.retries`。因此失败任务与 `lastRun.usage` 可能包含失败轮 tokens（例：2 次空内容失败 → calls=2、completionTokens=16384）。
+- **任务失败错误**（`GET /tasks/:id` 的 `error`，HTTP 仍为 202 创建成功、任务状态 `failed`）：
+  ```json
+  {
+    "code": "ANALYSIS_FAILED",
+    "message": "逐章总评失败：模型返回内容为空或结构异常",
+    "details": {
+      "causeCode": "MODEL_BAD_RESPONSE",
+      "attempts": 2,
+      "basedOn": 272,
+      "reduceMaxTokens": 65536,
+      "budgetFallbackUsed": true,
+      "finishReason": "length",
+      "truncated": true,
+      "contentLength": 0,
+      "preview": "（脱敏前 200 字）",
+      "tail": "（解析失败时脱敏后 200 字）",
+      "usage": {"promptTokens": 39059, "completionTokens": 8192, "totalTokens": 47251, "reasoningTokens": 8192}
+    }
+  }
+  ```
+  `causeCode` 为最后一次模型错误码（如 `MODEL_BAD_RESPONSE`）；`finishReason/truncated/usage` 来自最后一次调用；`preview/tail` 最多 200 字（截断时由 `sanitizeUpstreamText` 追加省略号，最长 201 字符），不含 API Key。
+- **总评失败后的状态**（`GET /books/:id/analysis`）：章节结果与旧档案保持不变，`profileStale` 按之前值保留（总评失败本身不改它）；`lastError={code:'ANALYSIS_FAILED',message,at,mode:'summarize',causeCode?,finishReason?}`；`lastRun` 覆盖为本次失败运行：
+  `{taskId, mode:'summarize', selective:false, status:'failed', startedAt, finishedAt, durationMs, usage, chaptersDone, chaptersFailed, chaptersTotal, basedOnChapters, error:{code,message,causeCode?,finishReason?}}`。不再残留旧的 `chapter/cancelled` 运行摘要。`chapterProgress.done` 与 `canSummarize` 保留；`meta.status` 有旧档案为 `analyzed`、无档案为 `failed`。
+- **profile.stats 新增**：`reduceInputChars`（送入 reduce 的章节记录 JSON 字符数）、`reduceBudgetFallbackUsed`（布尔）；保留 `reduceSampledChapters`、`reduceAttempts`（实际 reduce 调用尝试数，含失败轮）。`reduceQuotes*`/`reduceEntries*` 等字段名不变（仍为 reduce 层校验统计）。
+- 总评成功路径（四层、逐字引文校验、S2 10 维、S6、S1 styleMetrics、S3 例句/embedding、可选 03 全局更新）语义不变；成功后 `lastError` 清空、`profileStale=false`、`lastRun.status='completed'`。
+
+### 19.2 连通测试 `POST /api/v1/channels/test`（text）与 `POST /api/v1/models/test`
+
+两者共用 `LLMAdapter.testConnection`：
+
+- 请求上游固定带 **关闭思考**参数：`thinking:'off'`（DeepSeek 官方/OpenAI/自定义 → `reasoning_effort:'none'`；OpenRouter → `reasoning:{enabled:false}`；SiliconFlow → `enable_thinking:false`）；`temperature:0`、`max_tokens:64`、`timeoutMs:20000`。
+- 成功判定：上游返回**非空 content** 即可（`reply` 去空白后截前 80 字），不再依赖固定 “OK”。
+- 自动重试 1 次（间隔 300ms）：仅空内容错误（`MODEL_BAD_RESPONSE` 且 `details.emptyContent===true`，含 `finishReason=length` 耗尽）或网络/超时/429/5xx 等瞬时错误；401/403/400 参数错误等不重试。总尝试上限 2 次（不是 1+重试的加法；`retries` 不适用）。
+- 若上游对思考参数返回 400/422，`testConnection` 以 `lenientThinkingStrip:true` 让 `_chatResolved` 先剥离全部思考参数并重试一次（无思考参数后仍可成功，非思考型自定义通道不会因此失败）。
+- 响应 `data`（`/channels/test` 单项 `kind:'text'` 时字段同时合并到顶层）新增：`thinking:'off'`、`finishReason`、`usage` 含 `reasoningTokens`（若上游返回）；`provider`、`model`、`latencyMs`、`reply` 保留。错误仍按既有 `MODEL_*` 返回，`details` 保留 `finishReason/truncated/emptyContent/preview/usage`。
+- `GET /api/v1/health` 的 `version` 更新为 `0.2.1`。
+
+### 19.3 前端与其对应状态
+
+总评失败后书页显示「总评失败（章节分析已保留）」失败卡（“不需要重新分析章节…可点重试总评/立即总评”）；头部“上次运行”显示中文状态与失败原因；失败卡/取消卡的重试按钮走 `data-book-action="summarize"`，不再误触发逐章/整本分析。详见 `docs/FRONTEND.md` 与 `structure/public/js/pages/book.js.md`。
+
+### 19.4 验证摘要（v0.2.1，详细见 docs/RELEASE_NOTES_v0.2.1.md）
+
+- 自动化：`npm test` 127 用例全绿；真实 272 章书副本「立即总评」成功（首轮 32768/high 被上游返回 `content_filter` 空内容 → 65536/thinking off 兜底成功，10,438 字符完整 JSON；`task.result.usage.calls=2`，输入 78,093 / 输出 17,842 tokens）；官方 DeepSeek 文本通道测试连接连续 3 次成功（每次 11/1 tokens，reasoning 0）。
+- 真实复现（修复前）：`max_tokens=8192` 两次均 `finish_reason=length`、`completion_tokens=8192`、`reasoning_tokens=8192`、`contentLen=0`（prompt 39,059 tokens/次）。
 

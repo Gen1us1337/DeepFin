@@ -129,7 +129,7 @@ test('静态页与安全：正式前端入口、CSP、路径穿越防护、Host/
     assert.equal(health.body.ok, true);
     assert.equal(health.body.data.name, 'DeepFin');
     assert.equal(health.body.data.nameZh, '知鱼');
-    assert.equal(health.body.data.version, '0.2.0');
+    assert.equal(health.body.data.version, '0.2.1');
     assert.equal(health.body.data.apiTokenRequired, false);
     assert.equal(health.res.headers.get('cache-control'), 'no-store');
     assert.equal(health.res.headers.get('x-content-type-options'), 'nosniff');

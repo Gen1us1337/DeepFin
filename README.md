@@ -8,9 +8,15 @@
 
 > **DeepFin** (知鱼) is a local-first AI novel-writing workbench for Windows and the browser: import and analyze the books you love, build a taste profile, then plan, draft, illustrate and export your own novels. All user data stays on your machine (`127.0.0.1` only, no telemetry, no login). Released under PolyForm Noncommercial 1.0.0.
 
-**当前版本：v0.2.0（2027-01-01）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，发布说明、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md)。
+**当前版本：v0.2.1（2027-01-01 缺陷修复版）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)（v0.2.0 说明保留在 [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md)）。
 
-> **v0.2.0（2027-01-01）新增特性（阶段 1–3 已全部完成并重新打包 exe）**：
+> **v0.2.1（2027-01-01）缺陷修复（已重新打包三个 exe）**：
+> - **272 章大书「立即总评」根治**：真实复现确认 `taste.reduce` 配置 `deepseek-flash` + `thinking=high` 时，旧 `max_tokens=8192` 被 reasoning tokens 全部耗尽（两次均 `finish_reason=length`、`completion_tokens=8192`、`reasoning_tokens=8192`、`contentLen=0`，prompt 39,059 tokens/次），没有可解析 JSON。现改为：章节记录按体量自适应抽样（≤60 章且 JSON ≤80,000 字符）；首次 `max_tokens=32768` 并尊重任务思考强度；若仍遇预算/截断/空内容/JSON 类失败，自动以 `max_tokens=65536` + 临时关闭思考（`thinking:'off'`，不写回设置）兜底重试至少 1 次；失败调用若上游已返回 usage 也计入用量；错误 `details` 保留 `causeCode/attempts/basedOn/reduceMaxTokens/budgetFallbackUsed/finishReason/truncated/contentLength/preview/tail/usage`；profile.stats 新增 `reduceInputChars`/`reduceBudgetFallbackUsed`。真实用户书副本（272 章）总评成功（任务 completed 78.7s：首轮 32768/high 被上游以 `content_filter` 空内容返回，32k→64k+off 兜底成功，完整四层/S2 10 维/S6/150 条例句向量/全局更新）；详见发布说明。
+> - **总评失败后状态/UI 自洽**：`_markFailure` 如实写 `lastRun={taskId, mode:'summarize', status:'failed', usage, chaptersDone/Failed/Total, basedOnChapters, error}`、`lastError`（带 mode/causeCode/finishReason）与章节进度；不再残留旧 cancelled 逐章记录；章节检查点、旧档案与 `profileStale` 保留。书页失败卡改为「总评失败（章节分析已保留）」并说明“不需要重新分析章节”，主按钮「重试总评」/「立即总评」均重试总评；头部“上次运行”中文化并附原因；总评取消卡同样走总评。
+> - **设置页「测试连接」确定性修复**：`testConnection` 显式关闭思考（DeepSeek 官方 `reasoning_effort:'none'`）、`max_tokens` 16→64、`temperature:0`、非空 content 即成功（不要求 “OK”）、空内容/瞬时错误自动重试 1 次（300ms）、鉴权/参数错误不重试；上游拒绝思考参数时自动剥离后重试（非思考型自定义通道不误失败）；设置页通道测试 `/channels/test` 与旧 `/models/test` 共用该实现。官方 DeepSeek 连续 3 次实测成功（820/392/433ms，每次 11/1 tokens，reasoning 0）。
+> - **验证（2027-01-01 实际运行）**：`npm test` **127/127**；浏览器 E2E **39/39**（206.7s，46 张浏览器截图，JS/CSP/console.error 0；新增总评失败状态步骤与设置页测试连接截图）；真实 272 章总评成功；真实测试连接 3/3；最终 exe 的 `desktop-smoke` 结果见 [docs/DESKTOP.md §13](docs/DESKTOP.md)。
+>
+> **v0.2.0 主要特性（2027-01-01 阶段 1–3，v0.2.1 继续作为基线保留）**：
 > - **模型与思考**：多提供商通道（DeepSeek 官方 / 硅基流动 / OpenRouter / OpenAI / 自定义；测试连接、拉取模型、模型能力标签）；**16 个任务**按能力分配模型 + 思考强度滑块（Auto/Off/Low/High/Max；DeepSeek 官方映射 `auto` 不传、`off→reasoning_effort:none`、`low/high/max` 同值）；本次临时切换 override（创作台、画图工坊/人物生图、单书分析）；旧 `textModel/imageModel/embedding` 配置首次加载自动迁移为通道；主题自动保存 + 跟随系统；Electron 圆角无边框窗口 + 自绘标题栏；本轮兼容性调整（构建使用本地 Electron 33.4.11 分发，避免网络下载卡住）。
 > - **单书分析 v2**：默认「逐章分析」（相邻短章 ≤1500 字合并为一批、每批 ≤6000 字、并发 1–4 默认 3；每章完成即写 `chapter-analyses.json` 检查点；逐章引文逐字校验/降级）；保留「整本分析」；单章 `POST /books/:id/chapters/:index/analyze` 与批量 `POST /books/:id/chapters/analyze {indexes}` 不自动总评、只标 `profileStale`；「立即总评」`POST /books/:id/summarize`（≥1 章完成即可；全部完成自动总评一次）；取消/失败/重启后保留检查点，「继续分析」只补未完成章节，「重新开始」清空重做；`lastRun.usage` 记录调用次数/tokens/向量次数/耗时，书页显示「N 次调用 · 输入 X / 输出 Y tokens · 用时 Z 秒」。
 > - **文笔增强 S1–S6**：S1 文笔硬指标（纯本地：句长/对话占比/标点/人称/比喻/成语文言/高频意象/章末钩子 → `styleMetrics.json` + 报告「文笔指纹」）；S2 文风打分 10 维 0–10 分 + 权重 + 依据 + 引文（报告分数条，可手动编辑）；S3 场景化例句（11 种 `sceneType`，检索/写作上下文按场景优先）；S4 AI 腔/套路词（内置词表可改/恢复默认，确定性扫描展示命中与上下文，生成/润色/重写提示词自动附带避免约束）；S5 文风贴合度自评（`style.fit`，默认关；本地 5 项指标 + 可选 LLM 评审，结果写 `chapter.styleFit`）；S6 视角/角色口吻档案（`profile.povStyles`，写作上下文按名称注入）。
@@ -48,10 +54,12 @@
 ![v0.2.0 阶段 2 单书页 · 文笔指纹 / 文风打分 / 视角口吻（暗色）](docs/screenshots/dark-book-report-style.png)
 ![v0.2.0 阶段 3 单书页 · 关键词找情节（亮色）](docs/screenshots/light-book-keywords.png)
 ![v0.2.0 阶段 3 单书页 · 关键词找情节（暗色）](docs/screenshots/dark-book-keywords.png)
-![v0.2.0 最终 exe 实测 · 单书页关键词找情节本地检索（无需模型 Key）](docs/screenshots/desktop-exe-book-keywords.png)
-![v0.2.0 最终 exe 实测 · 设置页「模型与思考」新布局](docs/screenshots/desktop-exe-settings.png)
+![v0.2.1 最终 exe 实测 · 单书页关键词找情节本地检索（无需模型 Key）](docs/screenshots/desktop-exe-book-keywords.png)
+![v0.2.1 最终 exe 实测 · 设置页「模型与思考」新布局](docs/screenshots/desktop-exe-settings.png)
+![v0.2.1 单书页 · 总评失败状态（章节分析已保留，可重试总评）](docs/screenshots/book-summary-failed.png)
+![v0.2.1 设置页 · 通道测试连接成功（亮色）](docs/screenshots/light-settings-channel-test.png)
 
-`docs/screenshots/` 共 **54 张**：**43 张浏览器截图**（亮/暗各 6 页基础截图：书库、口味报告/单书页、我的口味、我的作品、设置、插件市场 + 新建作品弹窗 + 单书本次分析选项 + 单书文笔指纹/文风打分/视角口吻 + 单书章节分析（展开详情）+ 单书关键词找情节 + 创作台 6 视角 + 画图工坊 4 视角，亮/暗各 21 张 + 新建后创作台空态 1 张）+ **5 张 v0.2.0 最终 exe 实测**（`desktop-exe-{library,book-keywords,settings,studio,art}.png`）+ **6 张 v0.2.0 阶段 1 开发模式 Electron 窗口截图**（`desktop-window-{light,dark}-{library,studio,settings}.png`，含自绘标题栏与透明圆角，窗口 1440×860 透明角 alpha=0）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；自测数据不含真实密钥或用户数据；失败截图 `_fail.png` / `_desktop-fail.png` 已清理。
+`docs/screenshots/` 共 **57 张**：**46 张浏览器截图**（亮/暗各 6 页基础截图：书库、口味报告/单书页、我的口味、我的作品、设置、插件市场 + 新建作品弹窗 + 单书本次分析选项 + 单书文笔指纹/文风打分/视角口吻 + 单书章节分析（展开详情）+ 单书关键词找情节 + **设置页通道测试连接**，亮/暗各 22 张 + 新建后创作台空态（亮色）1 张 + **总评失败状态 1 张 `book-summary-failed.png`**；创作台 6 视角 + 画图工坊 4 视角已计入每主题 22 张）+ **5 张 v0.2.1 最终 exe 实测**（`desktop-exe-{library,book-keywords,settings,studio,art}.png`，同名更新）+ **6 张 v0.2.0 阶段 1 开发模式 Electron 窗口截图**（`desktop-window-{light,dark}-{library,studio,settings}.png`，含自绘标题栏与透明圆角，窗口 1440×860 透明角 alpha=0）。**截图均为 mock 上游生成的示例图（品牌小鱼图标）或测试数据**；自测数据不含真实密钥或用户数据；失败截图 `_fail.png` / `_desktop-fail.png` 已清理。
 
 ---
 
@@ -59,30 +67,30 @@
 
 ### 方式 A：Windows 桌面版（推荐）
 
-**下载与安装（GitHub Release 附件，v0.2.0）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.2.0-portable.exe`（便携版）或 `DeepFin-Setup-0.2.0.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md)。
+**下载与安装（GitHub Release 附件，v0.2.1）**：到 GitHub Releases 页面（`github.com/Gen1us1337/DeepFin/releases`）下载附件。推荐下载 `DeepFin-0.2.1-portable.exe`（便携版）或 `DeepFin-Setup-0.2.1.exe`（安装包）；`DeepFin.exe` 是启动器，需与便携版放在同一目录后双击。当前本地构建产物位于项目 `dist/`（已 gitignore），文件名与大小见下表。三者的 SHA256 与发布说明见 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)。
 
 | Release 附件 | 用途 | 数据目录 | 备注 |
 |---|---|---|---|
-| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动为子进程关闭 Chromium 沙箱并追加 `--no-sandbox`，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.2.0-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist\知鱼 DeepFin.exe` 是同一文件；程序集版本 0.2.0.0 |
-| `DeepFin-0.2.0-portable.exe`（免安装便携版，约 76.8 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30–60 秒）；旧内核请用启动器启动 |
-| `DeepFin-Setup-0.2.0.exe`（NSIS 安装包，约 83.8 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
+| `DeepFin.exe`（启动器，14 KB；本地构建文件名为 `知鱼 DeepFin.exe`） | **推荐双击**：启动同目录的便携版；在旧版 Windows（OS build < 19041，如 Windows Server 2019）自动为子进程关闭 Chromium 沙箱并追加 `--no-sandbox`，现代 Windows 保持沙箱 | 同便携版 | 需与 `DeepFin-0.2.1-portable.exe` 放在同一目录；GitHub 会把附件名规范化为 ASCII（中文名变成 `DeepFin.exe`），与本地 `dist\知鱼 DeepFin.exe` 是同一文件；程序集版本 0.2.1.0 |
+| `DeepFin-0.2.1-portable.exe`（免安装便携版，约 76.8 MB） | 单文件绿色版，解压到临时目录运行，不写安装信息 | `<exe 所在目录>\data`（如 `dist\data`）；Chromium 运行缓存在 `<exe 所在目录>\.deepfin-runtime` | 首次启动解压较慢（本机约 30–60 秒）；旧内核请用启动器启动 |
+| `DeepFin-Setup-0.2.1.exe`（NSIS 安装包，约 83.8 MB） | 安装向导：可选目录、当前用户、创建快捷方式 | `%APPDATA%\DeepFin\data` | 需要管理员权限时不勾选 per-machine 即可当前用户安装；未做代码签名 |
 
 - **未签名提示**：三个 exe 均未做代码签名，Windows SmartScreen 可能提示「未知发布者」→ 点击「更多信息 → 仍要运行」；如不放心可自行核对 Release Notes 中的 SHA256。
-- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.2.0-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
-- 便携版首次启动需要解压到临时目录（本机约 30–60 秒），请耐心等待窗口出现；**数据**在 `data\`，`.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）。
+- 直接双击 `知鱼 DeepFin.exe`（或 `DeepFin-0.2.1-portable.exe`），或运行项目根 `start.bat`（优先已构建桌面程序/启动器，其次开发模式 Electron）。
+- 便携版首次启动需要解压到临时目录（本机约 30–60 秒），请耐心等待窗口出现；**数据**在 `data\`，`.deepfin-runtime\` 是 Chromium 运行缓存（两者都不入库；删除即恢复初始状态）；**从 v0.2.0 升级请先备份 `data\`，替换 exe 即可**。
 - 桌面版模型配置来自设置页（写入数据目录 `settings.json`）；**打包版不读取 `.env.local`**（也不会把它打进 exe）。首次使用请到「设置 → 模型与思考」添加通道并分配任务（或先载入示例数据看界面）；**关键词找情节的本地检索不需要模型 Key**。
 - 安装版卸载不会自动删除 `%APPDATA%\DeepFin\data`（避免误删作品）；如需彻底清除请手动删除该数据目录。
 
-在当前项目根已构建后的产物（`dist/`，已 gitignore；旧 v0.1.0 产物已清理）：
+在当前项目根已构建后的产物（`dist/`，已 gitignore；旧 v0.2.0 / v0.1.0 exe 已清理，**`dist\data` 用户真实数据未删除/未覆盖**）：
 
 | 入口 | 说明 | 大小（字节） |
 |---|---|---|
-| `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器（现代 Windows 原样启动便携版；旧内核如 Windows Server 2019 自动处理 Chromium 沙箱兼容） | 14 KB（14,336） |
-| `dist\DeepFin-0.2.0-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.77 MB（80,494,043） |
-| `dist\DeepFin-Setup-0.2.0.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.79 MB（87,864,731） |
+| `dist\知鱼 DeepFin.exe` | **推荐双击**：启动器（现代 Windows 原样启动便携版；旧内核如 Windows Server 2019 自动处理 Chromium 沙箱兼容；文件版本 0.2.1.0） | 14 KB（14,336） |
+| `dist\DeepFin-0.2.1-portable.exe` | 免安装便携版（单文件；数据写在 exe 同目录 `data\`） | 76.75 MB（80,480,096） |
+| `dist\DeepFin-Setup-0.2.1.exe` | NSIS 安装包（非一键、可选目录、当前用户；数据默认 `%APPDATA%\DeepFin\data`） | 83.80 MB（87,868,485） |
 | `dist\win-unpacked\知鱼 DeepFin.exe` | 解包版（调试/自测用） | — |
 
-> 最终构建 SHA256（小写十六进制）：启动器 `086d8807ca6c166420c55d209334287a42f3fcb53035ebcea10c0432a58b7711`；便携版 `f8a394cf0778bc30eb4311bed088c90c034928b484ada2b62ccb05f0458ec346`；安装包 `da84779ccf65d565458dc21725ca56193fd89242aab05f0878220585b47d9830`。构建时间 2027-01-01（安装包 00:43:58、便携版 00:52:47、启动器 00:52:54）。
+> 最终构建 SHA256（小写十六进制）：启动器 `94ba49642bff6fb3ff0452d1aa853c1692c470147c9f0999aed122d3e971c96f`；便携版 `0919b8c1b4c5859f7e4f3f9740846406cc7d1569e5db5867e8f5ef52874ea0ff`；安装包 `16c9da49aacf31983b219b49f6c1165e7b1ee9384bad4db999ec5fb19e596216`。构建时间 2027-01-01（安装包 10:20:26、便携版 10:26:34、启动器 10:26:37）。
 
 > 本地构建产物即上表 `dist\` 下三个 exe（`dist\` 不入库）；在项目根运行 `start.bat` 也会优先启动已构建的桌面程序/启动器，其次开发模式 Electron。
 >
@@ -121,6 +129,12 @@ npm start                 # = node server.js
 ---
 
 ## 功能特性（累计）
+
+### v0.2.1（2027-01-01）：大书总评稳定性、总评失败状态、连通测试确定性
+- **逐章总评预算/兜底**（`src/taste/analyzer.js`）：`REDUCE_MAX_TOKENS=32768`、`REDUCE_RETRY_MAX_TOKENS=65536`、`MAX_REDUCE_RECORD_CHARS=80000`（`MAX_REDUCE_CHAPTERS=60`）；`buildReduceChapterPayload` 按记录体量自适应抽样；预算/截断/空内容/JSON 类失败后自动以 `65536` + `thinking:'off'` 兜底（至少 1 次）；`stats.reduceInputChars`/`reduceBudgetFallbackUsed`；失败 `ANALYSIS_FAILED.details` 保留 `finishReason/truncated/contentLength/preview/tail/usage`；模型已返回 usage 的失败调用也计入 `usage.calls/promptTokens/completionTokens`；整本 reduce 预算同步 32768。
+- **失败状态自洽**（`src/taste/analyzer.js` + `public/js/pages/book.js`）：`_markFailure` 写 `lastRun(status:'failed', mode, taskId, usage, 耗时, 章节进度, basedOnChapters, error)`、`lastError`（mode/causeCode/finishReason）与 progress；不清理章节/旧档案，`profileStale` 按原值保留。书页失败卡「总评失败（章节分析已保留）」+ 说明“不需要重新分析章节”+「重试总评 / 立即总评」都走 `summarize`；头部 `.bh-run` 中文状态+失败原因；章节进度说明与失败卡一致（不再同时显示“总评已是最新”）；总评取消卡同样重试总评。
+- **连通测试**（`src/models/llm.js`）：`testConnection` 固定 `thinking:'off'`、`max_tokens:64`、`temperature:0`、非空 content 即成功、空内容/瞬时错误重试 1 次（300ms）、鉴权/参数错误不重试、400/422 拒绝思考参数时先用 `lenientThinkingStrip` 剥离重试；`/channels/test` 与 `/models/test` 共用。`chatJson`/`_chatOnce` 错误 details 增强；`normalizeUsage` 保留 `reasoningTokens`。
+- **验证与文档**：`npm test` 127/127；浏览器 E2E 39/39（206.7s，46 浏览器截图，JS/CSP/console.error 0）；真实 272 章总评成功（78.7s，首轮 32768/high 被 `content_filter` 返回空内容 → 65536/off 兜底成功，任务 usage calls=2/prompt 78,093/completion 17,842，150 条例句已嵌入，全局更新）；真实测试连接 3/3；release notes 见 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)，接口见 [docs/API.md §19](docs/API.md)，架构见 [docs/ARCHITECTURE.md §24](docs/ARCHITECTURE.md)。
 
 ### v0.2.0（2027-01-01）：模型与思考、单书分析 v2、文笔增强 S1–S6、关键词找情节
 - **模型与思考**：设置页「模型与思考」支持多提供商通道（DeepSeek 官方 / 硅基流动 / OpenRouter / OpenAI / 自定义；Base URL/Key/模型能力标签，Key 只写不读/掩码/`__KEEP__`/清除；测试连接与拉取模型）；16 个任务（`taste.map/reduce/global`、`keywords.suggest`、`style.fit`、`outline`、`chapter.write/revise`、`chat.reply`、`consistency`、`bible.update`、`characters.extract`、`art.scene`、`persona.wrap`、`image.generate`、`embedding`）分别分配通道/模型与思考强度滑块（Auto/Off/Low/High/Max，DeepSeek 官方 `off→reasoning_effort:none`），保存与调用时校验能力（`MODEL_CAPABILITY_MISMATCH` 等）；旧 `textModel/imageModel/embedding` 配置首次加载自动迁移为通道。本次临时模型覆盖（override，不落盘）：创作台输入框旁、画图工坊/人物生图前、单书页分析选项；另提供 `GET /model-catalog`、`POST /channels/test`、`POST /channels/fetch-models`。详见 [docs/MODELS.md](docs/MODELS.md)。
@@ -311,13 +325,20 @@ exe 未做代码签名，SmartScreen 选择「更多信息 → 仍要运行」�
 **Q12：AI 关键词建议失败 / 没配置模型还能用关键词找情节吗？**
 可以。本地检索（`/keywords/search`）完全不调用模型；未配置文本模型、上游限流/超时、模型返回格式异常只影响「AI 帮我生成关键词」，错误会就地显示，你可以直接手填关键词。AI 建议走任务 `keywords.suggest` 的模型与思考强度（设置 → 模型与思考 → 口味分析），只发送书名/标签/你的描述，不发送正文；返回的候选经过清洗（2–16 字、去重、最多 20 个），可编辑/勾选后才加入关键词区，不会覆盖已有关键词。
 
+**Q13：272 章大书点「立即总评」失败 / 提示“逐章总评失败”怎么办？**
+v0.2.1 已修复根因：旧版 `taste.reduce` 的 `max_tokens=8192` 会被思考型模型（如 `deepseek-flash` + `thinking=high`）的 reasoning tokens 全部耗尽，没有任何 content 输出。现在总评首次用 32768 输出预算并尊重你的思考强度；若上游仍返回空内容/长度截断/非法 JSON，会自动以 65536 + 临时关闭思考再试一次（不写回设置），并且章节记录按体量自适应抽样（≤60 章且 JSON ≤80,000 字符）。若仍失败：章节检查点与旧报告完整保留，书页会显示「总评失败（章节分析已保留）」——不需要重跑章节，点「重试总评 / 立即总评」即可；可查看任务错误（`finishReason/usage` 等 details）或检查「设置 → 模型与思考 → 口味分析·汇总/总评」配置。真实 272 章实测中，首轮高思考被上游以 `content_filter` 返回空内容，自动兜底成功；因此偶尔会多 1 次总评调用（计入用量）。如果上游账号/模型本身拒绝该请求（如鉴权、额度、余额、通道不支持 `max_tokens=65536`），重试仍会失败并保留明确错误。
+
+**Q14：设置页点「测试连接」偶发失败 / 返回内容为空？**
+v0.2.1 的文本连通测试固定关闭思考（DeepSeek 官方→`reasoning_effort:none`）、`max_tokens=64`、`temperature=0`，只要上游返回非空 content 即成功（不再要求固定回复“OK”）；遇到空内容或网络/超时/5xx 会自动重试 1 次（间隔 300ms，最多 2 次尝试），鉴权/参数错误不重试。非思考型自定义通道若拒绝思考参数，会自动剥离后重试一次。设置页通道卡片与旧 `/models/test` 共用这一实现；连续 3 次官方 DeepSeek 实测均成功。如仍失败，请按卡片上的错误检查 Key、余额、Base URL 与模型名；测试只验证连通性，不代表该模型能完成长文/JSON 输出。
+
 ---
 
 ## 开发与测试
 
 ```powershell
-npm.cmd test               # 自动化测试（node:test，123 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
-npm.cmd run smoke:ui       # 正式前端浏览器 E2E（无头 Edge + CDP；38 步；截图到 docs/screenshots/；约 3 分钟）
+npm.cmd test               # 自动化测试（node:test，127 个用例；临时数据目录 + 本机 mock 上游，不访问真实模型）
+npm.cmd run smoke:ui       # 正式前端浏览器 E2E（无头 Edge + CDP；39 步；截图到 docs/screenshots/；约 3 分钟）
+node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --book <bookId> [--update-global] [--max-calls 5]  # v0.2.1 真实总评诊断/验收（先复制用户数据副本；会花钱；不进 npm test）
 npm.cmd run smoke:keywords # 关键词找情节真实冒烟（本地检索 0 模型调用 + deepseek-flash 1 次 AI 关键词建议；约 ¥0.01；会花钱）
 npm.cmd run smoke:chapter  # 真实 DeepSeek 逐章分析 v2 小成本冒烟（≤12 次文本调用；阶段 2 7/7 记录保留；会花钱，非必要不跑）
 npm.cmd run smoke:desktop  # 打包后 .exe 真实启动自测（启动器→便携版→Electron 窗口；9 步；约 2~4 分钟，首次解压较慢）
@@ -331,12 +352,12 @@ npm.cmd run build:win      # 重新打包 Windows 桌面版（图标 → 安装�
 npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 data/）
 ```
 
-- **`npm test`（v0.2.0：123 个用例，全部通过）**：v0.1.0 的 91 个 + 阶段 1 `tests/model-channels.test.mjs` 5 个 + 阶段 2 `tests/chapter-analysis-v2.test.mjs` 13 个 + `tests/style-enhance.test.mjs` 4 个 + 阶段 3 `tests/keywords.test.mjs` **10 个**（归一化/命中/打分/标题/覆盖/邻近/排除词/阈值/校验/272 章百万字性能 ~0.4s；API 本地检索 0 模型调用 & AI 关键词建议任务/思考强度/mock 清洗/错误）。全部使用 `tests/.tmp/` 临时目录与本机 mock 上游；`docs/DEVELOPMENT.md §17–§19` 有逐项说明。
-- **`smoke:ui`（v0.2.0：38/38 通过，172.9s，43 张浏览器截图/轮）**：真实后端 + mock 上游 + 无头 Edge（CDP）。新增「关键词找情节」步骤：空关键词提示、AI 候选 10 个（提示词含意图/书名）、编辑/权重/不覆盖加入、排除词过滤 1 章、相对分降序与高亮、模拟部分未分析后默认跳过已分析（只分析 1 章）、批量进度/取消入口、完成 callout「不自动总评」、点击「立即总评」reduce +1 且 stale 清除；单书页既有步骤（逐章分析/取消/override/章节 tab/单章重建/S2 手动编辑/试读/补充/新建作品预选）、设置页（通道/16 任务/分析与文笔/外观/更新/API Token）、创作台（大纲/写章/插图/版本/自检/右栏/全自动/导出）、画图工坊、含图 EPUB、插件市场继续通过。运行期 JS 异常 0 / console.error 0 / CSP 违规 0；结果 `tests/smoke/last-ui-result.json`（gitignore）。
+- **`npm test`（v0.2.1：127 个用例，全部通过）**：v0.1.0 的 91 个 + 阶段 1 `tests/model-channels.test.mjs` 5 个 + 阶段 2 `tests/chapter-analysis-v2.test.mjs` 16 个（v0.2.0 的 13 + v0.2.1 新增 3：自适应抽样/预算兜底成功且失败轮 usage 计入/总评失败 lastRun+错误 details+旧档案/stale+重试总评）+ `tests/style-enhance.test.mjs` 4 个 + 阶段 3 `tests/keywords.test.mjs` 10 个 + v0.2.1 `tests/models.test.mjs` 连接测试新增 1 个（共 7）。全部使用 `tests/.tmp/` 临时目录与本机 mock 上游；`docs/DEVELOPMENT.md §17–§20` 有逐项说明。
+- **`smoke:ui`（v0.2.1：39/39 通过，206.7s，46 张浏览器截图/轮）**：真实后端 + mock 上游 + 无头 Edge（CDP）。新增「总评失败状态（v0.2.1）」步骤：两次截断总评失败 → 失败卡「总评失败（章节分析已保留）」+“不需要重新分析章节”+「重试总评/立即总评」、头部「立即总评 · 失败 · 2 次调用」、章节进度说明“上次总评失败”（不再显示总评已是最新）、旧档案与 3 章检查点保留、`lastRun={mode:'summarize',status:'failed',taskId:latestTask.id,usage:{calls:2,retries:1}}`、`lastError.mode='summarize'` → 截图 `book-summary-failed.png` → 点失败卡「重试总评」1 次 reduce 成功且不重跑章节、状态恢复；设置页截图循环新增点击首个通道卡片「测试连接」成功的 `{light,dark}-settings-channel-test.png`。v0.2.0 原有步骤（逐章分析/取消/override/章节 tab/单章重建/关键词找情节/S2 手动编辑/试读/补充/新建作品预选、设置页通道/16 任务/分析与文笔/外观/更新/API Token、创作台、画图工坊、含图 EPUB、插件市场）继续通过。运行期 JS 异常 0 / console.error 0 / CSP 违规 0；结果 `tests/smoke/last-ui-result.json`（gitignore）。
 - **`smoke:keywords`（v0.2.0 阶段 3：4/4 步通过，真实 DeepSeek，约 6s）**：示例书本地检索（权重/排除词/minDistinct：过滤 1 章、命中 2 章、最高相对分 93、28.6ms、**0 次模型调用**）→ `deepseek-flash` `keywords.suggest` **1 次调用**（输入 640 / 输出 425 tokens）返回 12 个候选（邮局/重逢/克制/当众/僵住/对峙/沉默/低头/客套/生疏/修罗场/冷场）→ 候选词本地检索命中 3/3 章、103.7ms、模型调用仍 1 次。脱敏结果 `tests/smoke/last-keywords-result.json`（gitignore），详见 [structure/tests/smoke-real-keywords-suggest.md](structure/tests/smoke-real-keywords-suggest.md)。
 - **`smoke:chapter`（v0.2.0 阶段 2 记录保留：7/7 步通过，真实 DeepSeek）**：阶段 2 已记录：文本 7 次（含 1 次分析级重试，硬上限 12）、embedding 2 次、累计输入 15,208 / 输出 24,532 tokens；本轮控制成本未重跑。详见 [structure/tests/smoke-real-chapter-analysis.md](structure/tests/smoke-real-chapter-analysis.md)。
 - **`desktop-dev`（v0.2.0 阶段 1 记录：7/7 通过，约 30s，6 张窗口截图）**：开发模式 Electron：透明无边框圆角窗口、自绘标题栏三按钮/双击最大化、最大化去圆角/还原恢复、6 张窗口截图（`desktop-window-{light,dark}-{library,studio,settings}.png`）、关闭退出释放端口、清空 localStorage+换端口重启从服务端恢复暗色主题。本轮未重跑（窗口代码未变）；结果文件 `tests/smoke/last-desktop-dev-result.json`（gitignore）。
-- **`smoke:desktop`（v0.2.0 最终 exe：9/9 步通过，47.1s，见 [docs/DESKTOP.md §12](docs/DESKTOP.md)）**：`dist\知鱼 DeepFin.exe`（启动器 0.2.0.0）→ `DeepFin-0.2.0-portable.exe` → Electron 窗口（CDP）：标题/品牌/侧栏、preload 只读且未暴露 `require/process`、**圆角（标题栏顶部 12px / 根容器底部 12px）+ 自绘标题栏 3 个窗口按钮**、`packaged=true`、数据目录 `dist\data`、真实导入 TXT 落盘、**单书页三 tab →「关键词找情节」输入「林晚」本地检索（3 章命中/高亮/勾选 1 章，无模型 Key）**、设置页新布局（通道卡片、16 任务行/14 个文本思考滑条含「AI 关键词建议」、分析与文笔/词表、密钥框为空）、进入创作台、进入画图工坊、关闭后进程 exit 0 与端口释放。截图 `desktop-exe-{library,book-keywords,settings,studio,art}.png`（5 张，已更新为 v0.2.0 exe）；`pageErrors` JS 0 / console.error 0 / CSP 0；结果 `tests/smoke/last-desktop-result.json`（gitignore）。首次运行因测试断言 `.app` 顶部圆角（实际圆角为标题栏顶部 + `.app` 底部）失败，修正测试后通过；失败截图/测试数据已清理。
+- **`smoke:desktop`（v0.2.1 最终 exe：9/9 步通过，45.3s，见 [docs/DESKTOP.md §13](docs/DESKTOP.md)）**：把 `dist\知鱼 DeepFin.exe`（启动器 0.2.1.0）与 `dist\DeepFin-0.2.1-portable.exe` 复制到 `tests\.tmp\desktop-exe-v021\` 后运行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v021\知鱼 DeepFin.exe"`（**不直接运行 dist 启动器、不写用户 `dist\data`**）。9 步：启动窗口（26.1s，启动器→便携版→Electron CDP）；标题/preload 只读、圆角（标题栏顶部 12px / 根容器底部 12px）+ 自绘标题栏 3 按钮；`packaged=true/portableMode=true`、仅 127.0.0.1:8787、数据目录为副本 `tests\.tmp\desktop-exe-v021\data`；真实导入 TXT 3 章落盘；单书页三 tab →「关键词找情节」本地检索「林晚」3 章命中/高亮/勾选（无模型 Key）；设置页新布局（通道卡片、16 任务行/14 滑条、分析与文笔/词表、密钥框为空）；示例数据新建作品进创作台（`projects/` 落盘）；画图工坊（15 预设/未配置引导）；关闭后进程 exit 0、端口 8787 释放、副本 data/runtime 清理。`pageErrors` JS 0 / console.error 0 / CSP 0；5 张 `desktop-exe-{library,book-keywords,settings,studio,art}.png` 已更新为 v0.2.1 exe；结果 `tests/smoke/last-desktop-result.json`（gitignore）。测试后核对原 `dist\data` 无 profile、lastRun 仍 `chapter/cancelled`、meta.json mtime 09:48:37 未变（未被写入）；失败截图无残留。
 - **`smoke:release`（发布前组合真实链路，12/12 步通过，82.9s，exit 0）**：`tests/smoke/real-release.mjs` 用真实 `.env.local` 与临时数据目录走通：导入示例书 TXT（3 章/1104 字）→ 单书口味分析（01→02 + 自动 03 全局，45 条引文通过校验）→ 我的口味（全局画像来源书含本书）→ 新建原创参照作品（2 章×700 字，口味档案 global+本书）→ 生成大纲（2 章/5 人物/5 伏笔）→ 确认 → 写第 1 章（《七点一刻》1194 字）→ 画图工坊真实生成 1 次画面情节描述（205 字）→ 真实生图 1 张（Z-Image-Turbo，1024×1536 PNG 1,637,694 字节，约 9.8s，`asPortrait` 作为人物形象图）→ 插入第 1 章文末（新版本、字数不变）→ 导出单章 TXT（`第001章-七点一刻.txt`，含 `[插图：雾港回望·发布冒烟]`）/ 全书 TXT / EPUB（1,646,118 字节、8 条目、首条 mimetype 未压缩、1 章 XHTML 含 figure+figcaption、1 张图）→ 核对作品统计/人物形象图/图片库/版本。**上游 fetch 计数：LLM=6**（分析 map+reduce+自动全局 3、大纲 1、第 1 章 1、画面情节描述 1）、**Embedding=2**（例句批量向量 + 查询向量；BAAI/bge-m3 免费）、**Image=2**（1 次生成 + 1 次返回 URL 的图片下载，**实际仅 1 张图**，无重试/无备用）。费用估算约 **¥0.2–0.4**。结果 `tests/smoke/last-release-result.json`（gitignore），真实图 `tests/smoke/last-release-image.png`（gitignore），导出副本 `tests/.tmp/release-export.epub`（sha256 `89a7d12a589a6bfd3856e51b0f5f43f3e0cc012f687e90b737b592abc4739e06`）。
 - **`smoke:art`（M6 修复脚本后重跑，4/4 步通过，22.4s，exit 0）**：deepseek-flash 1 次（1802ms、191 字）+ Z-Image-Turbo 1 张（1024×1536 PNG 1,712,339 字节 = 1672.2KB、约 19.2s；Image fetch=2 = 1 生成 + 1 下载；无备用/无重试）；`tests/smoke/last-art-result.json` 现已包含完整 `image` 块，`tests/smoke/last-art-image.png` 更新（均 gitignore）。M5 时真实消耗另计 3 次文本 + 3 张图（约 ¥0.3，脚本断言错误导致重跑，详见 [structure/tests/smoke-real-art.md](structure/tests/smoke-real-art.md)）。
 - **发布前真实花费合计（M6）**：`smoke:release`（6 次 deepseek-flash + 2 次免费 bge-m3 fetch + 1 张 Z-Image-Turbo）+ `smoke:art` 重跑（1 次短文本 + 1 张 Z-Image-Turbo）= **7 次文本 + 2 张图 + 2 次免费 embedding**，估算约 **¥0.3–0.5（≤ ¥1）**；最终以服务商账单为准。`smoke:real` / `smoke:creative` 发布前未重跑（控制成本；脚本保留）。
@@ -344,7 +365,7 @@ npm.cmd run desktop        # 开发模式 Electron 窗口（数据在项目根 d
 - **EPUBCheck 独立校验（通过）**：用 EPUBCheck 5.4.0（Java 27；从 Maven Central 取 `epubcheck-5.4.0.jar` 及依赖，GitHub Release zip 下载超时）校验上述真实链路导出的 EPUB：`Validating using EPUB version 3.3 rules. / No errors or warnings detected. / Messages: 0 fatals / 0 errors / 0 warnings / 0 infos`，exit 0（输出 `tests/.tmp/epubcheck-out.txt`，gitignore）。仅代表该导出样本；EPUB 打包器仍为自实现，见「已知限制」。
 - 历史真实冒烟：里程碑 2 `smoke:creative` 13/13 步通过、116.4s（DeepSeek 7 次 + 1 张 Z-Image-Turbo，详见 `docs/ARCHITECTURE.md §16.10`）；里程碑 1 `smoke:real` 记录见 `docs/ARCHITECTURE.md`。
 - 测试辅助会关闭 `fsync`（仅测试环境；仍用临时文件 + 原子 rename），避免慢磁盘拖慢测试。mock 画图返回 `build/icon.png`（256×256 可见图）以便 UI 自测与截图可见。
-- 开发规范（**每次新建/修改代码或重要文件必须同步更新 `structure/` 下对应 `.md` 与根目录 `structures.md`**、密钥/数据不入库、提示词/设计要求、结构文档写法、提交检查清单等）见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。`structure/` 共 **144 份**逐文件文档，`structures.md` 为总索引（v0.2.0 阶段 3 新增 4 份、追加 11 份既有文档 + 2 份词表口径统一；阶段 2 新增 7 份、追加 34 份；阶段 1 新增 4 份、追加 35 份；旧份数为当时里程碑历史记录）。
+- 开发规范（**每次新建/修改代码或重要文件必须同步更新 `structure/` 下对应 `.md` 与根目录 `structures.md`**、密钥/数据不入库、提示词/设计要求、结构文档写法、提交检查清单等）见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md)。`structure/` 共 **145 份**逐文件文档，`structures.md` 为总索引（v0.2.1 新增 1 份 `tests/smoke-real-summarize-book.md`、追加 15 份既有文档；v0.2.0 阶段 3 新增 4 份、追加 11 份既有文档 + 2 份词表口径统一；阶段 2 新增 7 份、追加 34 份；阶段 1 新增 4 份、追加 35 份；旧份数为当时里程碑历史记录）。
 
 ---
 
@@ -381,7 +402,7 @@ DeepFin/
 ├─ build/                     应用图标（icon.ico 多尺寸、icon.png；由 make-icon.mjs 生成，入库）
 ├─ tests/                     node:test 自动化（含 studio/art/keywords 等）、helpers、真实冒烟（real-api / real-creative / real-art / real-release / real-chapter-analysis / real-keywords-suggest）、ui/（cdp.mjs、real-ui.mjs、desktop-smoke.mjs、desktop-dev.mjs）
 ├─ docs/                      FRONTEND.md、DESKTOP.md、API.md、ARCHITECTURE.md、DEVELOPMENT.md、MODELS.md、PLUGINS.md、STRUCTURE_GUIDE.md、RELEASE_NOTES_v0.1.0.md、RELEASE_NOTES_v0.2.0.md、screenshots/
-├─ structure/                 逐文件结构说明（与代码同步；见 structures.md；共 144 份）
+├─ structure/                 逐文件结构说明（与代码同步；见 structures.md；共 145 份）
 ├─ design/                    已审批设计资料与交互原型（只读基线，未修改）
 ├─ research/                  提示词研究草案（只读；01/02/03/04~09 已落地）
 ├─ data/                      开发/浏览器模式运行时数据（gitignore；首次启动自动创建）
@@ -410,17 +431,18 @@ data/
 
 ## 文档
 
-- [docs/FRONTEND.md](docs/FRONTEND.md) — 前端：路由/模块/组件/数据流、页面要点、交互约定、自测、截图、已知限制（**§11 模型与思考/主题/桌面壳；§12 单书分析 v2 与 S1–S6；§13 关键词找情节**）
-- [docs/DESKTOP.md](docs/DESKTOP.md) — Windows 桌面版：Electron 架构、数据/userData 目录、构建与排障、沙箱兼容、打包后实测记录（**§11 v0.2.0 阶段 1 圆角窗口；§12 v0.2.0 最终打包与桌面实测**）
-- [docs/API.md](docs/API.md) — 本地 API 完整文档（**§16 阶段 1 模型通道/任务/思考；§17 阶段 2 逐章分析/立即总评/S1–S6；§18 阶段 3 关键词检索 + AI 关键词建议**）
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构、模块职责、数据流、存储布局、并发与安全边界（**§21 模型与思考；§22 单书分析 v2/S1–S6；§23 关键词找情节**）
+- [docs/FRONTEND.md](docs/FRONTEND.md) — 前端：路由/模块/组件/数据流、页面要点、交互约定、自测、截图、已知限制（**§11 模型与思考/主题/桌面壳；§12 单书分析 v2 与 S1–S6；§13 关键词找情节；§14 v0.2.1 总评失败状态与测试连接**）
+- [docs/DESKTOP.md](docs/DESKTOP.md) — Windows 桌面版：Electron 架构、数据/userData 目录、构建与排障、沙箱兼容、打包后实测记录（**§11 v0.2.0 阶段 1 圆角窗口；§12 v0.2.0 打包；§13 v0.2.1 打包与桌面实测**）
+- [docs/API.md](docs/API.md) — 本地 API 完整文档（**§16 阶段 1；§17 阶段 2 逐章分析/立即总评/S1–S6；§18 阶段 3 关键词检索 + AI 建议；§19 v0.2.1 总评预算/失败状态/连通测试**）
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构、模块职责、数据流、存储布局、并发与安全边界（**§21 模型与思考；§22 单书分析 v2/S1–S6；§23 关键词找情节；§24 v0.2.1 修复**）
 - [docs/PLUGINS.md](docs/PLUGINS.md) — 插件规范、manifest、市场注册表格式、示例插件
-- [docs/MODELS.md](docs/MODELS.md) — 模型通道、按任务分配、思考强度映射、`style.fit` 与 `keywords.suggest` 说明
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发规范（structure 同步、密钥/数据边界、模型通道、测试与截图约定；**§17 阶段 1；§18 阶段 2；§19 关键词找情节与打包排障**）
+- [docs/MODELS.md](docs/MODELS.md) — 模型通道、按任务分配、思考强度映射、`style.fit`/`keywords.suggest` 说明（**§11 v0.2.1 连通测试与总评预算**）
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发规范（structure 同步、密钥/数据边界、模型通道、测试与截图约定；**§17 阶段 1；§18 阶段 2；§19 关键词找情节与打包排障；§20 v0.2.1 测试/真实验收/发布核查**）
 - [docs/STRUCTURE_GUIDE.md](docs/STRUCTURE_GUIDE.md) — `structure/` 文档规范与映射
-- [structures.md](structures.md) — `structure/` 总索引与总说明（129 份文档；含里程碑 4/5/6 新增/同步清单）
-- [CHANGELOG.md](CHANGELOG.md) — 变更记录（v0.1.0 及里程碑 1–5 摘要）
-- [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md) — **v0.2.0 发布说明（当前版本）**：三个 exe 附件表、SHA256、验证摘要、安装/数据目录、已知限制
+- [structures.md](structures.md) — `structure/` 总索引与总说明（145 份文档；含 v0.2.1 与里程碑 4/5/6/0.2.0 新增/同步清单）
+- [CHANGELOG.md](CHANGELOG.md) — 变更记录（v0.2.1 修复、v0.2.0、v0.1.0 及里程碑摘要）
+- [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md) — **v0.2.1 发布说明（当前版本）**：修复说明、三个 exe 附件表与 SHA256、真实验证/费用、安装/数据目录、已知限制
+- [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md) — v0.2.0 发布说明（历史）
 - [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md) — v0.1.0 发布说明（历史，保持不动）
 - [design/README.md](design/README.md)、[research/README.md](research/README.md)、[research/sources.md](research/sources.md) — 设计与提示词研究基线（只读）
 
@@ -440,17 +462,17 @@ data/
 - **关键词找情节（v0.2.0 阶段 3）**：中文按子串精确匹配（不分词、无同义词/近义/语义）；单字词与高频词（≥80% 章节出现）会提示低区分度但最高章仍可能相对到 100；0–100 是相对全书最大 raw 的分数，不是概率；使用排除词或 `minDistinct` 过滤后可见最高分可能 <100；排除词语义为过滤整章（正文或标题含排除词即不显示），不参与打分；`minDistinct` 按 `matchedDistinct`（正文或标题命中的不同关键词数），`coverage` 仅按正文；`limit` 最大 1000，超出只返回前 1000 并提示；片段空白压为单空格；标题独有词 IDF 取上限；仅英文/数字按词边界。
 - **AI 关键词建议**：只发送书名/作者/标签/章节数/格式 + 你的描述（不发正文）；可能少于 8 个、含重复/不常用词或目标书里不存在的词，服务端清洗（2–16 字、去标点、去重、权重 1–3、最多 20 个）并提示；不自动加入/覆盖关键词；未配置模型或上游失败时给出清晰错误，但本地检索仍可用；`usage` 仅本次调用统计，非后台任务；无临时 override/备用模型。
 - **文笔增强 S1–S6**：S1 指标、S3 场景推断、S4 套路词扫描均为确定性启发式（非语义模型）；S2 由模型按 10 维输出，可能缺维度或引文降级；S5 本地 5 项等权，LLM 评审失败保留本地分；**真实 `style.fit` LLM 调用未做真实冒烟**（仅 mock 与 DeepSeek 同协议验证）；内置词表实际 99 词（旧文档“96 词”为口径差异，以 `DEFAULT_CLICHE_WORDS.length` 为准）；完整真实逐章/文笔链路证据为阶段 2 `smoke:chapter` 7/7（本轮未重跑）。
-- **单书分析 v2**：逐章模式不更新整本分析的分块记录；短章只按顺序合并相邻章；逐章总评超过 60 章时均匀抽样进入 reduce；`usage.retries` 只统计分析级重试（不含 LLMAdapter 内部瞬时重试）；单章/批量重分析不自动重算总评；空正文章节不计入分母。
+- **单书分析 v2**：逐章模式不更新整本分析的分块记录；短章只按顺序合并相邻章；逐章总评最多送 60 章且章节记录 JSON ≤80,000 字符（更多/更大时均匀抽样，`stats.basedOnChapters` 仍是全部已完成章节数、`stats.reduceSampledChapters` 是实际送入的抽样数），不是对每章都直接进入 reduce；**v0.2.1 预算/兜底**：首次 reduce `max_tokens=32768`，预算/截断/空内容/JSON 类失败后自动 `65536` + 临时关闭思考重试至少 1 次（`maxMapRetries=0` 时也保留这次兜底；`usage.retries` 统计它；失败调用若上游已返回 usage 也计入 calls/tokens）；上游安全过滤（`content_filter`）或空内容可能使首轮失败并多 1 次调用，最终失败会保留 `finishReason/truncated/preview/tail/usage` details；其他 OpenAI 兼容通道若不接受 32768/65536 会返回 `MODEL_BAD_REQUEST`（未做按错误自动下调预算的适配）。`usage.retries` 不含 LLMAdapter 内部瞬时重试；单章/批量重分析不自动重算总评；空正文章节不计入分母；总评失败/取消不清理章节、旧档案与 `profileStale` 保持原值。
 - **前端/桌面**：只在 Chromium/Edge 与 Windows 上验证；无 Firefox/Safari/macOS/Linux 测试。无后端分页（书库限 500、作品限 200、图片选择器一次列出全部图片）。便携版每次启动需解压（本机约 30–60 秒）；NSIS 安装包仅构建，未做真实安装/卸载自动化验证（沿用 v0.1.0 静默安装未验证记录）；`desktop-dev.mjs` 本轮未重跑（窗口代码未变）；旧 `docs/screenshots/desktop-window-*` 仍为阶段 1 开发 Electron 截图（v0.2.0 窗口）。
 - **沙箱/启动器**：启动器仅在 OS build < 19041 时对子进程关闭 Chromium 沙箱并加 `--no-sandbox`（如本机 Windows Server 2019 17763）；现代 Windows 10 2004+/11 保持沙箱开启。旧内核直接双击原始便携版可能无法启动，请用 `dist\知鱼 DeepFin.exe` 或 `start.bat`。
 - **桌面配置**：打包版不读取 `.env.local`；首次使用需在设置页添加通道并分配任务（或在数据目录预置 `settings.json`）。`%APPDATA%` 不可写的受限环境中安装版可能无法启动（改用便携版或 `DEEPFIN_DATA_DIR`）。
 - **构建网络（v0.2.0 实测）**：electron-builder 默认下载 Electron 在本机网络下会卡住；正式构建使用本地 `node_modules/electron/dist`（`--config.electronDist=node_modules/electron/dist`）完成；若构建被手动中断，`%TEMP%\eb-dl-*.lock.lock` 残留锁会让下次构建等待约 10 分钟（确认无构建进程后删除，或等待 stale）。`npm.cmd run build:win` 原脚本仍走默认下载；受限网络按 [docs/DESKTOP.md §12](docs/DESKTOP.md) 操作。
 - **创作台/插图**：单章导出仅 TXT；MD 单文件不内嵌图片（自包含用 MD-ZIP/EPUB）；EPUB 为自实现打包器（v0.1.0 曾用 EPUBCheck 5.4.0 校验真实样本通过；v0.2.0 未重跑独立 EPUBCheck）；插图与图注不计字数；AI 重写/扩写/润色把原图标记保留到新正文末尾；插图按段落之后插入（非字符级夹注）；上传仅 PNG/JPG/WEBP 且默认 ≤8MB（GIF/SVG 拒绝）；全自动连写轮询间隔 1.3s；创作台在 1100px 宽度下窄列可用但更窄未做单栏折叠。
 - **画图工坊**：仅文生图（不做图生图/参考图/局部重绘/自定义负面提示词）；画面情节描述由模型生成约 80–200 字、服务端最长 500 字不硬截断；人物模式需先选人物；「重画」按已保存描述/画风重新计费；画风提示词「用户优先」；默认画风仅在请求未带画风字段时套用；插入章节固定文末 + 宽度中、生成新版本；图库一次取回全部图片（未分页）；删除不可恢复；复制依赖剪贴板权限；未配置画图模型时无法生成；未配置文本模型时只能手写描述。
-- **画图模型与成本**：出图质量/尺寸/行为取决于所配置服务；Z-Image-Turbo 主模型失败会自动尝试备用模型并可能按尺寸链重试（增加调用与费用）；阶段 3 真实调用仅 `smoke:keywords` 1 次 `deepseek-flash`（约 ¥0.01），阶段 2 曾做 7 次文本 + 2 次免费 embedding 的逐章冒烟；本轮未跑 `smoke:release`/`smoke:art`，其费用与结果记录保留在 CHANGELOG/结构文档中。
+- **画图模型与成本**：出图质量/尺寸/行为取决于所配置服务；Z-Image-Turbo 主模型失败会自动尝试备用模型并可能按尺寸链重试（增加调用与费用）；阶段 3 真实调用仅 `smoke:keywords` 1 次 `deepseek-flash`（约 ¥0.01），阶段 2 曾做 7 次文本 + 2 次免费 embedding 的逐章冒烟；**v0.2.1 真实调用**（均在用户数据副本/小探针，未改原数据）：修复前复现 2 次（各 39,059/8,192 tokens）、max_tokens 探测 3 次（各 11/1）、修复后 272 章真实总评 5 次文本（reduce 2 次：39,059/13,279、39,034/4,563；口吻/说明 2 次：579/122、581/111；全局 03 一次：2,605/1,090）+ 5 次 embedding 共 2,983 prompt tokens、官方测试连接 3 次（各 11/1 tokens）；未查询账单，具体费用以 DeepSeek/硅基流动账单为准。本轮未跑 `smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords`，其历史费用与结果记录保留在 CHANGELOG/结构文档中。
 - **导入/导出**：EPUB 导入不支持加密/DRM、ZIP64、非 UTF-8 OPF/正文；图片仅导入 PNG/JPG/GIF/WEBP（每本 ≤200 张、单张 ≤5MB、总 ≤30MB），SVG/远程/`data:` 图片跳过并 warning；TXT 插图占位符为 `[插图：图注]`/`[插图]`；导入/导出均为确定性代码，不调用模型。
 - **插件与模型**：插件与宿主同进程运行，`permissions` 仅声明展示，不是安全沙箱；模型输出质量依赖上游，代码只保证结构清洗、引文/JSON 校验与降级标注；`personaReport` 开启后 `overall`/`summary` 为口吻包装文字（原文保留在 `overallOriginal`/`summaryOriginal`）；部分第三方 OpenAI 兼容服务不返回 usage 时用量为 0。
-- **测试**：E2E 依赖 `data-*` 选择器与 mock 上游行为；自测数据为 mock 示例，不含真实密钥/用户数据；`npm test` 全部使用临时目录与 mock 上游，不访问真实外网。
+- **测试**：E2E 依赖 `data-*` 选择器与 mock 上游行为；自测数据为 mock 示例，不含真实密钥/用户数据；`npm test` 全部使用临时目录与 mock 上游，不访问真实外网。`tests/smoke/real-summarize-book.mjs` 默认拒绝指向 `dist/data` 或 `data/`，只允许在副本上运行并设文本调用硬上限（默认 6 次）；真实模型输出有随机性，验收以任务完成与结构/引文校验为准，而非固定回复文本。
 
 ## 致谢
 

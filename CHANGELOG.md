@@ -2,6 +2,57 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.2.1] — 2027-01-01
+
+v0.2.1 缺陷修复版：修复 272 章大书「逐章总评」失败、总评失败后状态/UI 混乱、设置页测试连接偶发空内容；版本升至 0.2.1，重新打包 Windows 三个 exe（启动器 / 便携版 / NSIS 安装包）。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)。**不推 GitHub、不建 Release**。
+
+### 根因（真实复现确认）
+- 用户 272 章书（《不妙，她们都在觊觎我》，111.7 万字）全部章节已 done；`taste.reduce` 配置为 `deepseek-flash` + `thinking=high`。旧 `_summarize` 把 60 章抽样记录（JSON 74,936 字符）一次送入 reduce，`max_tokens:8192`。DeepSeek 官方思考型模型把 reasoning tokens 计入 `max_tokens`，两次调用均 `finish_reason=length`、`prompt_tokens=39059`、`completion_tokens=8192`、`reasoning_tokens=8192`、`contentLen=0`（reasoningLen 13,034/17,898），没有 content 可解析 → 旧报错“模型返回内容为空或结构异常 / JSON 无法解析”，同配置重试第二次仍失败（真实复现任务 `t_myccblqx_927794acf164` failed，57.6s）。
+- 状态混乱根因：旧 `_markFailure` 只清 `activeTaskId` 并写 `lastError`，不更新 `lastRun`/`progress`，`meta.analysis.lastRun` 仍指向旧的逐章取消任务（`mode:'chapter', status:'cancelled', 13 次调用`）；书页失败卡重试按钮走 `analyze` 而非 `summarize`，头部直接显示英文 status。
+- 测试连接偶发空内容根因：旧 `testConnection` 以 `thinking:'auto'`、`max_tokens:16` 发“请只回复两个字符：OK”；思考型通道 reasoning 计入 16 tokens 会被耗尽导致 content 为空；未关闭思考、预算过小、无空内容重试。
+
+### 修复 / 变更
+- `src/models/llm.js`
+  - 新增内部 `normalizeUsage`，保留 `reasoningTokens`；`_chatOnce` 空内容错误 details 带 `finishReason/truncated/emptyContent/preview/usage`；`chatJson` 解析失败 details 带 `preview/tail/contentLength/finishReason/truncated/usage`，`finish_reason=length` 时错误文案明确“JSON 被截断（输出预算不足或思考耗尽 max_tokens）”。
+  - `_chatResolved`/`chat` 新增 `lenientThinkingStrip`（连接测试用）；`testConnection`：固定 `thinking:'off'`、`maxTokens:64`、`temperature:0`、`timeoutMs:20000`、`retries:0` 自管最多 2 次尝试（空内容或网络/超时/429/5xx 间隔 300ms 重试 1 次；鉴权/参数错误不重试）、非空 content 即成功（不要求精确 OK）、400/422 拒绝思考参数时 lenient 剥离后重试；返回 `thinking:'off'`、`finishReason`、usage；`/channels/test` 与旧 `/models/test` 共用。
+  - `chatStream`/其它适配器未变。
+- `src/taste/analyzer.js`
+  - 新增导出 `REDUCE_MAX_TOKENS=32768`、`REDUCE_RETRY_MAX_TOKENS=65536`、`MAX_REDUCE_RECORD_CHARS=80000`、`buildReduceChapterPayload`（最多 60 章且记录 JSON ≤80,000 字符，按体量自适应均匀抽样，保留首尾/顺序/去重；`toReduceChapterRecord` 只保留 reduce 字段）。
+  - `_summarize`：`maxAttempts=Math.max(2,1+retries)`；首轮 `max_tokens=32768` + 任务思考强度；预算/截断/空内容/JSON/结构异常类失败后重试 `65536` + `override.thinking='off'`（不写回设置），标记 `reduceBudgetFallbackUsed`；最终 `ANALYSIS_FAILED` details 带 `causeCode/attempts/basedOn/reduceMaxTokens/budgetFallbackUsed/finishReason/truncated/contentLength/preview/tail/usage`；`profile.stats` 新增 `reduceInputChars`、`reduceBudgetFallbackUsed`。
+  - `_chatForStage`：模型已返回 usage 但空内容/解析失败时也计 usage（失败调用计入 calls/prompt/completion）；整本 `_runWhole` reduce 预算同步 32768。
+  - `_markFailure(bookId, taskId, err, info)` 重写：写 `lastError{code,message,at,mode?,causeCode?,finishReason?}`、`lastRun{taskId,mode,selective,status:'failed',startedAt,finishedAt,durationMs,usage,chaptersDone/Failed/Total,basedOnChapters(summarize),error{code,message,causeCode?,finishReason?}}`、progress（chapter/summarize）；`status=hasProfile?'analyzed':'failed'`；不清理章节/旧档案，`profileStale` 按之前值保留；三个任务入口分别传 `{usage,startedAt,mode,selective}`。
+- `public/js/pages/book.js`
+  - state 新增 `startErrorAction`；`analysisPanelHtml` 识别总评失败/取消（`startErrorAction`、`lastOutcome.mode`、`lastRun.mode/status`，刷新后也成立）；总评失败卡「总评失败（章节分析已保留）」+ 说明“已完成的 N 章…完整保留，不需要重新分析章节；失败的只是总评。可点「重试总评 / 立即总评」重试…”；「重试总评」「立即总评」均 `data-book-action="summarize"`；总评取消卡标题「总评已取消」+「立即总评」；逐章/整本失败/取消保持 analyze 语义。
+  - 头部 `.bh-run` 中文化（完成/部分完成/已取消/失败/已中断）+ 失败原因（截 90 字）；章节分析 tab `.ch-summary-card` 在总评失败时不再显示“总评已是最新”，改为“上次总评失败：…检查点完整保留，不需要重新分析章节；点「立即总评」重试总评。”；toast 区分总评失败/取消。
+  - 版本兜底常量 `public/js/pages/settings.js` 同步 `'0.2.1'`。
+- 测试：`tests/chapter-analysis-v2.test.mjs` 13→16（自适应抽样；首轮截断→65536+off 兜底成功且失败轮 usage 计入；两次失败 state/lastRun/错误 details/旧档案+stale 保留、重试总评成功）；`tests/models.test.mjs` 6→7（连接测试空内容重试/非固定回复/非思考通道剥离/401 不重试）；`tests/model-channels.test.mjs` 增加 `/models/test` 共用实现断言；`tests/helpers.mjs` mock 新增 `chapterReduceTruncateCount`；`tests/api.test.mjs`、`tests/projects-api.test.mjs` 版本断言更新 0.2.1；`tests/ui/real-ui.mjs` 38→39 步（总评失败状态与重试总评 + 无 toast 干扰截图；设置页截图循环新增通道测试连接截图）；新增真实诊断脚本 `tests/smoke/real-summarize-book.mjs`（仅副本、默认最多 6 次文本调用、拒绝 dist/data 与 data/；结果文件 gitignored）。
+- 版本/打包：`package.json`/`package-lock.json` 0.2.1；`scripts/launcher/DeepFinLauncher.cs` 程序集/文件版本 `0.2.1.0`；按 DESKTOP §12.2 流程重新打包 `dist\DeepFin-0.2.1-portable.exe`、`dist\DeepFin-Setup-0.2.1.exe`、`dist\知鱼 DeepFin.exe`（清理旧 0.2.0 exe；不动 `dist\data`）；`.gitignore` 增加 `tests/smoke/last-summarize-result.json`。
+- 文档：新增 `docs/RELEASE_NOTES_v0.2.1.md`；更新 `docs/API.md §19`、`docs/ARCHITECTURE.md §24`、`docs/FRONTEND.md §14`、`docs/DEVELOPMENT.md §20`、`docs/MODELS.md §11`、`docs/DESKTOP.md §13`、README/CHANGELOG；`structure/` 新增 `tests/smoke-real-summarize-book.md`，增补 analyzer/llm/book/settings/helpers/测试文档/real-ui/desktop-smoke/package.json/gitignore/build-launcher 与 `structures.md`（145 份）。
+
+### 验证结果（2027-01-01，实际运行）
+- `npm.cmd test`：**127/127 通过**（原 123 + chapter-analysis 3 + models 1；修复版本断言后全量复跑）。
+- `node tests/ui/real-ui.mjs`（mock，无头 Edge）：**39/39 步通过**，206.7s（最终一轮）；截图循环 45 张 + 步骤内 `book-summary-failed.png` 1 张 = **46 张浏览器截图**；JS 异常 0 / console.error 0 / CSP 违规 0；结果 `tests/smoke/last-ui-result.json`（gitignore）。新步骤验证：两次截断总评失败 → 失败卡「总评失败（章节分析已保留）/不需要重新分析章节/重试总评/立即总评」、头部「立即总评 · 失败 · 2 次调用」、章节进度说明“上次总评失败”、旧档案与 3 章检查点保留、`lastRun={mode:'summarize',status:'failed',taskId:latestTask.id,usage:{calls:2,retries:1}}`、`lastError.mode='summarize'`、不重跑章节 → 点「重试总评」1 次 reduce 成功、不重跑章节、状态恢复。
+- **真实 272 章总评（官方 DeepSeek，用户数据副本 `tests/.tmp/verify-v021/data`，不碰原 `dist\data`）**：`node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --book b_mybtm5dr_3006d504ca --update-global --max-calls 5` → 任务 `t_mycclcm4_82991c271a2b` **completed**，78.7s；脚本 79.1s；文本调用 5/5、embedding 5。
+  - reduce 首轮：`max_tokens=32768`、`reasoning_effort=high`、`finish_reason=content_filter`、`contentLen=0`、`prompt_tokens=39059`、`completion_tokens=13279`（`reasoning_tokens=7995`、`safety_tokens=118`）——未按 32768 截断，上游安全过滤返回空内容；
+  - 兜底轮：`max_tokens=65536`、`reasoning_effort=none`、`finish_reason=stop`、`prompt_tokens=39034`、`completion_tokens=4563`、`contentLen=10438`、`endsWithBrace=true` → 逐字引文/结构校验通过；
+  - 任务 `result.usage={calls:2,promptTokens:78093,completionTokens:17842,retries:1,embeddingCalls:5,embeddingTokens:2983}`；`durationMs=78157`；`lastError=null`、`lastRun` completed（`taskId` 同上、`mode:'chapter'`、`basedOnChapters:272`）。
+  - 辅助文本（不计入 task usage）：口吻/说明类 2 次（4,096 预算；prompt 579/581、completion 122/111、reasoning 89/64）；全局 03 一次（6,000 预算、high；prompt 2,605、completion 1,090、reasoning 619、contentLen 1,120、endsWithBrace）→ `global={status:'updated',books:1,summary:'样本偏少。目前的观察是：你偏好吐槽密集、口语轻快的奇幻后宫文；修罗场式的调情，以及悲壮牺牲带来的甜虐交替，也是加分项。该结论待更多书确认。'}`。
+  - 5 次 embedding（硅基流动 `BAAI/bge-m3`，32/32/32/32/22 条，共 150 条，全部 1024 维；usage prompt 650+712+619+552+450=2,983）= `examples:{count:150,embedded:150}`。
+  - 档案：`mode=chapter`、overall“这是一本轻小说式奇幻后宫文。特征有三：吐槽密集，设定厚重，修罗场与神战交替。甜宠与悲壮并存。”；`style=6/structure=4/content=5/avoids=1/plot_type_profiles=5/styleScores=10/povStyles=4/styleMetrics=true`；`stats.reduceSampledChapters=60/reduceInputChars=74940/reduceBudgetFallbackUsed=true/reduceAttempts=2/basedOnChapters=272/quotesKept=66/76(quotesDropped=10)/entriesKept=35/38/entriesDropped=3/chaptersDegraded=8`；`degraded={map:true,reduce:true,blocksFailed:0,chaptersFailed:0,chaptersDegraded:8,quotesDropped:19,entriesDropped:3,embeddingFailed:false}`；`lastError=null`。
+- **真实连接测试（官方 DeepSeek，用户配置副本）**：连续 3 次 `POST /api/v1/channels/test {channelId:'ch_text',kind:'text'}` 全部 HTTP 200/ok=true，reply=OK、model=deepseek-flash、thinking=off、finishReason=stop、usage `{promptTokens:11,completionTokens:1,totalTokens:12,reasoningTokens:0}`；耗时 820/392/433ms；上游请求体均 `max_tokens=64`、`reasoning_effort='none'`、reasoning_tokens=0。
+- **真实调用计数（本轮全部，含诊断）**：文本 13 次 = 修复前复现 2 次（各 39,059/8,192）+ max_tokens 探测 3 次（各 11/1）+ 真实总评 5 次（2 reduce 如上；口吻 579/122、581/111；全局 2,605/1,090）+ 测试连接 3 次（各 11/1）；embedding 5 批 2,983 prompt tokens。合计文本 prompt 160,042 / completion 35,555 tokens。所有真实调用均在副本或独立小探针，原 `dist\data` 未写入；未打印/提交任何密钥。
+- **最终打包（`dist/`，已 gitignore）**：`dist\DeepFin-0.2.1-portable.exe` 80,480,096B / SHA256 `0919b8c1b4c5859f7e4f3f9740846406cc7d1569e5db5867e8f5ef52874ea0ff`；`dist\DeepFin-Setup-0.2.1.exe` 87,868,485B / `16c9da49aacf31983b219b49f6c1165e7b1ee9384bad4db999ec5fb19e596216`；`dist\知鱼 DeepFin.exe` 14,336B / `94ba49642bff6fb3ff0452d1aa853c1692c470147c9f0999aed122d3e971c96f`（FileVersion 0.2.1.0）；`latest.yml` 版本 0.2.1 / 指向 Setup-0.2.1。构建时间 2027-01-01（Setup 10:20:26、portable 10:26:34、launcher 10:26:37）；旧 0.2.0 exe 清理；`dist\data` 未删未写。
+- **桌面 exe 自测（最终 v0.2.1 exe，副本目录 `tests\.tmp\desktop-exe-v021\`，不写 `dist\data`）**：`node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v021\知鱼 DeepFin.exe"` → **9/9 步通过，45.3s**（启动/解压窗口 26.1s）；`ok=true`、JS 错误 0 / console.error 0 / CSP 违规 0；验证圆角+自绘标题栏、三 tab + 关键词本地检索、设置页新布局、创作台、画图工坊、进程退出/端口 8787 释放；5 张 `desktop-exe-{library,book-keywords,settings,studio,art}.png` 已更新为最终 exe；副本 data/runtime 已清理；原 `dist\data` 仍无 profile、lastRun=chapter/cancelled、meta mtime 09:48:37 未变。结果 `tests/smoke/last-desktop-result.json`（gitignore）；详见 docs/DESKTOP.md §13。
+
+### 已知限制
+- 真实总评首轮可能被上游以 `content_filter`/空内容返回（本轮实测 32768/high 即如此），需要自动兜底多 1 次 reduce 调用与耗时；真实模型输出非确定，质量仍受模型/抽样（最多 60 章、≤80,000 字符）影响。
+- `max_tokens=32768/65536` 在官方 `deepseek-flash` 实测接受；其他 OpenAI 兼容通道若上限更低会返回 `MODEL_BAD_REQUEST`，本版未做按错误自动下调预算；`maxMapRetries=0` 时仍保留一次预算/关闭思考兜底（与旧“0 重试”语义略有差异）。
+- 连接测试固定关闭思考，只验证连通性，不验证通道思考模式输出质量；成功判定为非空 content（不是业务 JSON 质量保证）。
+- `tests/smoke/real-summarize-book.mjs` 的手动真实验证依赖用户数据副本；首次运行前需自行 `Copy-Item` 复制，不在 `npm test` 中；真实费用以服务商账单为准。
+- NSIS 安装包未做自动化安装/卸载验证（沿用 v0.1.0）；exe 未签名；旧内核（<19041）仍需启动器；`smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords`/`desktop-dev` 本轮未重跑；`smoke:desktop` 仅在副本目录对最终 v0.2.1 exe 实测（不写 `dist\data`）。
+
+---
+
 ## [0.2.0] — 2027-01-01
 
 v0.2.0 正式版本：在 v0.1.0（参考书库 → 口味画像 → 对话式创作 → 画图工坊 → 章节插图 → 导出）基础上，完成阶段 1（模型通道/按任务分配/思考强度/主题/圆角窗口）、阶段 2（单书分析 v2 + 文笔增强 S1–S6）、阶段 3（关键词找情节 + AI 关键词建议 + 选章分析），并重新打包 Windows 三个 exe（启动器 / 便携版 / NSIS 安装包）。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.2.0.md](docs/RELEASE_NOTES_v0.2.0.md)。

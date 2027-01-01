@@ -367,6 +367,15 @@ test('v0.2.0 API：通道测试连接/拉取模型（草稿 + 已保存通道）
     // 草稿通道漏填 Key（新通道）→ 返回 400 MODEL_NOT_CONFIGURED，不写入设置
     const noKey = await ctx.api('/api/v1/channels/test', { method: 'POST', body: { channel: { name: '草稿', provider: 'custom', baseUrl: upstream.baseUrl, apiKey: '', models: [{ id: 'deepseek-flash', capabilities: ['text'] }] }, kind: 'text' } });
     assert.equal(noKey.status, 400); assert.equal(noKey.body.error.code, 'MODEL_NOT_CONFIGURED');
+    // v0.2.1：旧 /models/test 与 /channels/test 共用同一连通测试实现（关闭思考 + max_tokens 64）
+    const mtBase = upstream.requests.length;
+    const mt = await ctx.api('/api/v1/models/test', { method: 'POST', body: { kind: 'text' } });
+    assert.equal(mt.status, 200, JSON.stringify(mt.body));
+    assert.equal(mt.body.data.ok, true);
+    const mtReq = upstream.requests.slice(mtBase).find((r) => r.path === '/v1/chat/completions');
+    assert.ok(mtReq, '旧 /models/test 应发起一次文本对话');
+    assert.equal(mtReq.body.max_tokens, 64);
+    assert.equal(mtReq.body.reasoning_effort, 'none');
     // 主题保存/读取
     const th = await ctx.api('/api/v1/settings', { method: 'PUT', body: { theme: 'system' } });
     assert.equal(th.status, 200); assert.equal(th.body.data.settings.theme, 'system');

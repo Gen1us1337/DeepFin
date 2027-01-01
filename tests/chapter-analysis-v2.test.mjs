@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildChapterUnits, chapterProgress } from '../src/taste/analyzer.js';
+import {
+  buildChapterUnits, chapterProgress, buildReduceChapterPayload,
+  REDUCE_MAX_TOKENS, REDUCE_RETRY_MAX_TOKENS, MAX_REDUCE_RECORD_CHARS,
+} from '../src/taste/analyzer.js';
 import { computeStyleMetrics, aggregateStyleMetrics, classifyHook } from '../src/taste/styleMetrics.js';
 import { scanClicheWords, DEFAULT_CLICHE_WORDS, normalizeClicheWords } from '../src/taste/clicheWords.js';
 import { SCENE_TYPES, normalizeSceneType, inferSceneTypeFromText } from '../src/taste/sceneTypes.js';
@@ -607,6 +610,177 @@ test('逐章分析：总评阶段取消 → 章节检查点保留、旧档案不
     t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
     assert.equal(t.status, 'completed', JSON.stringify(t.error));
     assert.equal(t.result.basedOnChapters, 3);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// v0.2.1：大书总评预算/静默兜底、JSON 截断诊断、总评失败状态一致性
+// ---------------------------------------------------------------------------
+test('v0.2.1 逐章总评：buildReduceChapterPayload 按记录体量自适应抽样（≤60 章且 JSON ≤80,000 字符，均匀覆盖首尾）', () => {
+  const mk = (i, summaryLen = 20) => ({
+    index: i, title: `第 ${i + 1} 章`,
+    result: {
+      sceneType: '氛围', summary: '长'.repeat(summaryLen), plotPoints: ['事件'], characters: ['甲'], plotTypes: ['克制留白'],
+      style: [], structure: [], cautions: [], quotes: [{ text: '原文引句示例。', source: `第 ${i + 1} 章`, tag: '文笔' }], anchor: null,
+    },
+  });
+  const small = buildReduceChapterPayload([mk(0), mk(1), mk(2)]);
+  assert.equal(small.selected.length, 3);
+  assert.equal(small.chapterResults.length, 3);
+  assert.equal(small.cappedByBudget, false);
+  assert.ok(small.inputChars > 0 && small.inputChars <= MAX_REDUCE_RECORD_CHARS);
+  assert.equal(small.chapterResults[0].index, 0);
+  assert.equal(small.chapterResults[2].index, 2);
+
+  // 120 章、每章 summary 3,000 字 → 60 章记录远超 80,000 字符预算，必须减少抽样章数
+  const huge = Array.from({ length: 120 }, (_, i) => mk(i, 3000));
+  const capped = buildReduceChapterPayload(huge);
+  assert.ok(capped.selected.length < 60 && capped.selected.length >= 1, `应减少抽样章数（实际 ${capped.selected.length}）`);
+  assert.ok(capped.inputChars <= MAX_REDUCE_RECORD_CHARS, `输入 JSON 应在预算内（实际 ${capped.inputChars}）`);
+  assert.equal(capped.cappedByBudget, true);
+  // 均匀抽样、保持顺序、覆盖首尾章
+  assert.deepEqual(capped.selected.map((r) => r.index), [...capped.selected.map((r) => r.index)].sort((a, b) => a - b));
+  assert.equal(new Set(capped.selected.map((r) => r.index)).size, capped.selected.length);
+  assert.equal(capped.selected[0].index, 0);
+  assert.equal(capped.selected.at(-1).index, 119);
+  // 仅保留 reduce 需要字段（不带 cliche/stats/attempts 等私有负载）
+  const keys = Object.keys(capped.chapterResults[0]);
+  assert.ok(keys.includes('quotes') && keys.includes('plotPoints') && !keys.includes('cliche') && !keys.includes('stats'));
+});
+
+test('v0.2.1 逐章总评：首轮预算耗尽（finish_reason=length/空内容）→ 自动以更大预算 + 关闭思考兜底成功，用量与错误 details 如实记录', async () => {
+  const state = { chapterReduceTruncateCount: 1 };
+  const taste = createTasteMockHandler({ state });
+  const upstream = await startMockUpstream(taste.handler, { state: taste.state });
+  const ctx = await startTestApp({ env: modelEnv(upstream) });
+  const { api } = ctx;
+  try {
+    await putAnalysis(api, { shortMerge: { enabled: true } });
+    const st = (await api('/api/v1/settings')).body.data.settings;
+    const textCh = st.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('text')));
+    const put = await api('/api/v1/settings', { method: 'PUT', body: { taskModels: { 'taste.reduce': { channelId: textCh.id, model: 'deepseek-flash', thinking: 'high' } } } });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    const bookId = await importTxt(api, SAMPLE_TXT);
+    let r = await api(`/api/v1/books/${bookId}/chapters/analyze`, { method: 'POST', body: { indexes: [0, 1, 2] } });
+    assert.equal(r.status, 202);
+    let t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'completed', JSON.stringify(t.error));
+    const before = upstream.requests.length;
+    r = await api(`/api/v1/books/${bookId}/summarize`, { method: 'POST', body: { updateGlobal: false } });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'completed', JSON.stringify(t.error));
+    const reduceReqs = upstream.requests.slice(before).filter((x) => x.path === '/v1/chat/completions' && (x.body?.messages?.[0]?.content || '').includes('逐章分析记录'));
+    assert.equal(reduceReqs.length, 2, '首轮截断后应兜底重试 1 次');
+    assert.equal(reduceReqs[0].body.max_tokens, REDUCE_MAX_TOKENS);
+    assert.equal(reduceReqs[0].body.reasoning_effort, 'high', '首轮尊重任务配置的思考强度');
+    assert.equal(reduceReqs[1].body.max_tokens, REDUCE_RETRY_MAX_TOKENS);
+    assert.equal(reduceReqs[1].body.reasoning_effort, 'none', '预算兜底应关闭思考（DeepSeek 官方 off→none）');
+    assert.equal(t.result.usage.calls, 2, '失败的首轮调用也应计入用量');
+    assert.equal(t.result.usage.retries, 1, '分析级重试 +1');
+    assert.ok(t.result.usage.promptTokens >= 39059 && t.result.usage.completionTokens >= 8216, `失败轮 usage 应计入：${JSON.stringify(t.result.usage)}`);
+    const a = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert.equal(a.profileStale, false); assert.equal(a.lastError, null);
+    assert.equal(a.lastRun.mode, 'chapter'); assert.equal(a.lastRun.status, 'completed'); assert.equal(a.lastRun.autoSummarized, false);
+    assert.equal(a.lastRun.usage.calls, 2);
+    const prof = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    assert.equal(prof.mode, 'chapter');
+    assert.equal(prof.stats.basedOnChapters, 3);
+    assert.equal(prof.stats.reduceSampledChapters, 3);
+    assert.equal(prof.stats.reduceBudgetFallbackUsed, true);
+    assert.ok(prof.stats.reduceInputChars > 0);
+    assert.equal(prof.stats.reduceAttempts, 2);
+    assert.equal(prof.styleScores.length, 10);
+    assert.ok(prof.povStyles.length >= 1);
+    assert.ok(prof.style.length >= 1 && prof.structure.length >= 1 && prof.content.length >= 1 && prof.avoids.length >= 1);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('v0.2.1 逐章总评失败状态：lastRun 如实记录 summarize/failed + 用量；章节/旧档案/过期标记保留；错误 details 含 finishReason/truncated/preview；重试总评成功', async () => {
+  const state = { chapterReduceTruncateCount: 0 };
+  const taste = createTasteMockHandler({ state });
+  const upstream = await startMockUpstream(taste.handler, { state: taste.state });
+  const ctx = await startTestApp({ env: modelEnv(upstream) });
+  const { api } = ctx;
+  try {
+    await putAnalysis(api, { shortMerge: { enabled: true } });
+    const bookId = await importTxt(api, SAMPLE_TXT);
+    // 先批量逐章 + 成功总评一次，生成旧档案
+    let r = await api(`/api/v1/books/${bookId}/chapters/analyze`, { method: 'POST', body: { indexes: [0, 1, 2] } });
+    let t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'completed', JSON.stringify(t.error));
+    r = await api(`/api/v1/books/${bookId}/summarize`, { method: 'POST', body: { updateGlobal: false } });
+    t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'completed', JSON.stringify(t.error));
+    const oldProfile = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
+    // 单章重分析 → 旧档案标 stale（不自动总评）
+    r = await api(`/api/v1/books/${bookId}/chapters/1/analyze`, { method: 'POST', body: {} });
+    t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'completed', JSON.stringify(t.error));
+    assert.equal((await api(`/api/v1/books/${bookId}/analysis`)).body.data.profileStale, true);
+    // 两次尝试都耗尽预算（finish_reason=length / content 为空）→ 总评失败
+    taste.state.chapterReduceTruncateCount = 2;
+    const before = upstream.requests.length;
+    r = await api(`/api/v1/books/${bookId}/summarize`, { method: 'POST', body: { updateGlobal: false } });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    const failedTaskId = r.body.data.taskId;
+    t = await waitForTask(api, failedTaskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'failed');
+    assert.equal(t.error.code, 'ANALYSIS_FAILED');
+    assert.ok(String(t.error.message).includes('逐章总评失败'));
+    assert.equal(t.error.details.causeCode, 'MODEL_BAD_RESPONSE');
+    assert.equal(t.error.details.attempts, 2);
+    assert.equal(t.error.details.basedOn, 3);
+    assert.equal(t.error.details.finishReason, 'length');
+    assert.equal(t.error.details.truncated, true);
+    assert.equal(t.error.details.budgetFallbackUsed, true);
+    assert.equal(typeof t.error.details.preview, 'string');
+    assert.ok(t.error.details.preview.length > 0 && t.error.details.preview.length <= 201, 'preview 应保留前 200 字（sanitizeUpstreamText 截断时附加省略号）');
+    assert.equal(t.error.details.usage.completionTokens, 8192);
+    const reduceReqs = upstream.requests.slice(before).filter((x) => x.path === '/v1/chat/completions' && (x.body?.messages?.[0]?.content || '').includes('逐章分析记录'));
+    assert.equal(reduceReqs.length, 2);
+    assert.equal(reduceReqs[1].body.reasoning_effort, 'none');
+    const a = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert.equal(a.running, null);
+    assert.equal(a.profileAvailable, true, '旧档案保留');
+    assert.equal(a.profileStale, true, '旧档案仍标记总评过期');
+    assert.equal(a.chapterProgress.done, 3, '章节检查点完整保留');
+    assert.equal(a.canSummarize, true);
+    assert.equal(a.lastError.code, 'ANALYSIS_FAILED');
+    assert.equal(a.lastError.mode, 'summarize');
+    assert.ok(String(a.lastError.message).includes('逐章总评失败'));
+    assert.equal(a.lastRun.taskId, failedTaskId, 'lastRun 应指向失败的总评任务（不是旧任务/旧 cancelled）');
+    assert.equal(a.lastRun.mode, 'summarize');
+    assert.equal(a.lastRun.selective, false);
+    assert.equal(a.lastRun.status, 'failed');
+    assert.equal(a.lastRun.usage.calls, 2);
+    assert.equal(a.lastRun.usage.retries, 1);
+    assert.equal(a.lastRun.usage.completionTokens, 16384);
+    assert.equal(a.lastRun.chaptersDone, 3);
+    assert.equal(a.lastRun.chaptersTotal, 3);
+    assert.equal(a.lastRun.basedOnChapters, 3);
+    assert.equal(a.lastRun.error.code, 'ANALYSIS_FAILED');
+    assert.equal(a.lastRun.error.finishReason, 'length');
+    const meta = (await api(`/api/v1/books/${bookId}`)).body.data;
+    assert.equal(meta.book.status, 'analyzed', '已有旧档案时失败不改书状态为 analyzed/failed 之外的状态');
+    assert.equal((await api(`/api/v1/books/${bookId}/profile`)).body.data.profile.overall, oldProfile.overall, '失败不覆盖旧档案');
+    // 重试总评（mock 恢复正常）→ 成功并清除失败状态/过期标记
+    r = await api(`/api/v1/books/${bookId}/summarize`, { method: 'POST', body: { updateGlobal: false } });
+    t = await waitForTask(api, r.body.data.taskId, { timeoutMs: 20000 });
+    assert.equal(t.status, 'completed', JSON.stringify(t.error));
+    const a2 = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert.equal(a2.lastError, null);
+    assert.equal(a2.profileStale, false);
+    assert.equal(a2.lastRun.status, 'completed');
+    assert.equal(a2.lastRun.taskId, t.id);
+    assert.equal(a2.chapterProgress.done, 3);
+    assert.equal((await api(`/api/v1/books/${bookId}`)).body.data.hasProfile, true);
   } finally {
     await ctx.close();
     await upstream.close();

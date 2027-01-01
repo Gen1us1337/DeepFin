@@ -417,6 +417,50 @@ try {
     return { summary: `AI 候选 ${aiCount} 个→编辑加入；关键词 3 个（权重 3/2/1）；排除词过滤 1 章、命中 3 章；跳过 2 章已分析→仅批量分析 1 章→不自动总评→立即总评 reduce +1` };
   });
 
+  await step('单书页 · 总评失败状态（v0.2.1）：章节保留、lastRun=summarize·failed、重试总评按钮 → 成功', async () => {
+    const reduceBefore = state.tasteState.chapterReduceCalls || 0;
+    const chCallsBefore = state.tasteState.chapterCalls || 0;
+    // 两次总评尝试都模拟「思考耗尽 max_tokens」→ 空 content + finish_reason=length
+    state.tasteState.chapterReduceTruncateCount = 2;
+    await click('.ch-summary-card [data-book-action="summarize"]');
+    await page.waitForExpression(`!document.querySelector('.analysis-card') && document.querySelector('.guidance-card.summary-failed-card')?.innerText.includes('总评失败（章节分析已保留）')`, { timeoutMs: 12000, label: '总评失败状态卡' });
+    await sleep(220);
+    const cardText = await textOf('.guidance-card.summary-failed-card');
+    assert(cardText.includes('不需要重新分析章节') && cardText.includes('重试总评') && cardText.includes('立即总评'), `总评失败卡文案/按钮缺失：${cardText.slice(0, 260)}`);
+    const headText = await textOf('.book-head');
+    assert(headText.includes('已分析') && headText.includes('3 章'), `书页头部应保留已分析状态与章节数：${headText.slice(0, 160)}`);
+    assert(await ev(`(() => { const b = document.querySelector('.book-head [data-book-action="summarize"]'); return Boolean(b) && !b.disabled; })()`), '总评失败后书页头部「立即总评」应保持可用');
+    const runLine = await textOf('.bh-run');
+    assert(runLine.includes('立即总评') && runLine.includes('失败') && !runLine.includes('已取消') && !runLine.includes('逐章分析'), `上次运行摘要应为本轮失败总评：${runLine}`);
+    const chSummary = await textOf('.ch-summary-card');
+    assert(chSummary.includes('上次总评失败') && chSummary.includes('不需要重新分析章节') && !chSummary.includes('总评已是最新'), `章节进度说明应与失败卡一致（不能再显示总评已是最新）：${chSummary.slice(0, 260)}`);
+    assert((await ev(`document.querySelectorAll('.ch-row').length`)) === 3 && (await ev(`document.querySelectorAll('.ch-row .tag.ok').length`)) >= 3, '章节列表与已分析状态应保留');
+    const aFail = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(aFail.profileAvailable === true && aFail.profileStale === false, '总评失败不应清掉旧档案或错误标 stale');
+    assert(aFail.chapterProgress.done === 3 && aFail.canSummarize === true, '章节进度应保留且仍可立即总评');
+    assert(aFail.lastRun.mode === 'summarize' && aFail.lastRun.status === 'failed' && aFail.lastRun.taskId === aFail.latestTask?.id, `lastRun 应为当前失败总评：${JSON.stringify(aFail.lastRun)}`);
+    assert(aFail.lastRun.usage.calls === 2 && aFail.lastRun.usage.retries === 1, `失败总评用量应计入两轮：${JSON.stringify(aFail.lastRun.usage)}`);
+    assert(aFail.lastError?.code === 'ANALYSIS_FAILED' && aFail.lastError?.mode === 'summarize', 'lastError 应记录总评失败');
+    assert((state.tasteState.chapterReduceCalls || 0) === reduceBefore + 2, '首轮+预算兜底共 2 次 reduce 调用');
+    assert((state.tasteState.chapterCalls || 0) === chCallsBefore, '总评失败/重试不应重跑章节抽取');
+    // 关闭前一步残留的 toast，避免失败状态截图被旧“总评完成”提示干扰（失败 toast 随后会重新弹出/关闭均可）
+    await ev(`(() => { document.querySelectorAll('.toast .toast-x').forEach((b) => b.click()); return true; })()`);
+    await sleep(200);
+    await shot('book-summary-failed.png');
+    // 失败卡里的「重试总评」→ 应重试总评（不是逐章/整本分析）
+    await click('.summary-failed-card [data-book-action="summarize"]');
+    await page.waitForExpression(`!document.querySelector('.analysis-card') && !document.querySelector('.summary-failed-card') && document.querySelector('.ch-summary-card')?.innerText.includes('总评已是最新')`, { timeoutMs: 15000, label: '重试总评成功' });
+    await sleep(220);
+    const aOk = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(aOk.lastError === null && aOk.profileStale === false && aOk.lastRun.status === 'completed' && aOk.lastRun.taskId === aOk.latestTask?.id, '重试总评后状态应恢复最新');
+    assert(aOk.lastRun.usage.calls === 1, '重试总评只应 1 次调用');
+    assert((state.tasteState.chapterReduceCalls || 0) === reduceBefore + 3, '重试总评 reduce +1');
+    assert((state.tasteState.chapterCalls || 0) === chCallsBefore, '重试总评不应重跑章节抽取');
+    const runLine2 = await textOf('.bh-run');
+    assert(runLine2.includes('完成') && !runLine2.includes('失败'), `重试成功后上次运行应为完成：${runLine2}`);
+    return { summary: '总评失败：lastRun=summarize·failed、2 次调用/retries 1、章节 3/3 与旧档案保留、头部立即总评可用、失败卡「重试总评」→ 1 次调用成功且不重跑章节' };
+  });
+
   await step('单书页：原书章节试读（懒加载正文前段）', async () => {
     if (!(await exists('.report-side .chapter-toggle'))) { await click('[data-book-tab="report"]'); await page.waitForExpression(`document.querySelector('.report-side .chapter-toggle')`, { timeoutMs: 5000, label: '回到口味报告 tab' }); }
     const n = await ev(`document.querySelectorAll('.chapter-toggle').length`);
@@ -1568,6 +1612,16 @@ try {
         if (name === 'taste') await page.waitForExpression(`document.querySelector('.taste-hero') && !document.querySelector('.pref-exs .spinner')`, { timeoutMs: 9000, label: '口味页截图就绪' });
         await sleep(260);
         await shot(`${theme}-${name}.png`);
+        // v0.2.1：设置页「提供商通道 → 测试连接」成功结果截图（mock 上游）
+        if (name === 'settings') {
+          const chId = await ev(`document.querySelector('.channel-card')?.dataset.channelId`);
+          if (chId) {
+            await click(`.channel-card[data-channel-id="${chId}"] [data-set-action="test-channel"]`);
+            await page.waitForExpression(`(() => { const c = document.querySelector('.channel-card[data-channel-id="${chId}"]'); return c && !c.querySelector('[data-set-action="test-channel"] .spinner') && c.querySelector('.channel-test-out .test-result.ok') && !c.querySelector('.channel-test-out .test-result.bad'); })()`, { timeoutMs: 10000, label: '设置页测试连接截图就绪' });
+            await sleep(220);
+            await shot(`${theme}-settings-channel-test.png`);
+          }
+        }
         // 本次分析选项（临时模型/思考档）截图（在单书页）
         if (name === 'report') {
           await click('.book-head [data-book-action="toggle-analysis-options"]');

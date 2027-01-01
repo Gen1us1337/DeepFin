@@ -178,7 +178,7 @@ export async function renderBook(container, ctx) {
   const id = ctx.route.id;
   let state = {
     loading: true, error: '', notFound: false, book: null, profile: null, chapters: [], analysis: null,
-    task: null, cancelling: false, startError: '', lastOutcome: null, showOriginal: false, openChapters: new Set(), previews: {},
+    task: null, cancelling: false, startError: '', startErrorAction: '', lastOutcome: null, showOriginal: false, openChapters: new Set(), previews: {},
     modelSettings: null, analysisOptionsOpen: false,
     analysisOverride: { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } },
     // v0.2.0 阶段 2
@@ -389,6 +389,8 @@ export async function renderBook(container, ctx) {
     const counts = cl.counts || prog;
     const stale = Boolean(state.analysis?.profileStale);
     const p = state.profile;
+    // v0.2.1：总评失败但旧档案仍在时，不能继续显示“总评已是最新”——章节标签页需与失败卡一致地提示上次总评失败。
+    const lastSummaryFailed = !running && state.analysis?.lastRun?.mode === 'summarize' && state.analysis.lastRun.status === 'failed';
     const pct = prog.need > 0 ? Math.round((prog.done / prog.need) * 100) : 0;
     const filters = [['all', `全部 ${counts.total ?? prog.total}`], ['done', `已分析 ${counts.done ?? 0}`], ['pending', `未分析 ${(counts.pending ?? 0) + (counts.analyzing ?? 0)}`], ['failed', `失败 ${counts.failed ?? 0}`]];
     const listBody = cl.loading && cl.items.length === 0
@@ -402,7 +404,7 @@ export async function renderBook(container, ctx) {
         <div class="grow">
           <div class="row gap-8 wrap"><b>逐章分析进度</b><span class="tag ${prog.allDone ? 'ok' : (prog.anyDone ? 'accent' : '')}">已完成 ${prog.done} / ${prog.need} 章</span>${prog.failed ? `<span class="tag danger">失败 ${prog.failed}</span>` : ''}${prog.skipped ? `<span class="tag">空章 ${prog.skipped}</span>` : ''}${prog.pending + prog.analyzing ? `<span class="tag">未完成 ${prog.pending + prog.analyzing}</span>` : ''}</div>
           <div class="progress u-mt8"><i data-book-progress="${pct}"></i></div>
-          <div class="note-meta">${p ? (stale ? `总评已过期：当前报告基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章，章节分析有更新，点「立即总评」重算。` : `总评已是最新（基于 ${p.stats?.basedOnChapters ?? '—'} / ${p.stats?.totalChapters ?? prog.total} 章）。`) : (prog.anyDone ? `尚未总评：已完成 ${prog.done} 章，可点「立即总评」生成口味报告。` : '尚未开始：逐章分析会把每章结果单独保存为检查点；取消或关闭后可从已完成处继续。')}${prog.allDone ? ' 全部章节已完成：可「重新开始」或对单章重新分析。' : ''}</div>
+          <div class="note-meta">${lastSummaryFailed ? `上次总评失败：${p ? `当前报告仍是基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章的旧版本，` : ''}已完成的 ${prog.done} 章逐章分析检查点完整保留，不需要重新分析章节；点「立即总评」重试总评。` : p ? (stale ? `总评已过期：当前报告基于 ${state.analysis?.basedOnChapters ?? p.stats?.basedOnChapters ?? '—'} 章，章节分析有更新，点「立即总评」重算。` : `总评已是最新（基于 ${p.stats?.basedOnChapters ?? '—'} / ${p.stats?.totalChapters ?? prog.total} 章）。`) : (prog.anyDone ? `尚未总评：已完成 ${prog.done} 章，可点「立即总评」生成口味报告。` : '尚未开始：逐章分析会把每章结果单独保存为检查点；取消或关闭后可从已完成处继续。')}${prog.allDone ? ' 全部章节已完成：可「重新开始」或对单章重新分析。' : ''}</div>
         </div>
         <div class="row wrap gap-6 ch-sum-actions">
           ${prog.anyDone ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} sm ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} ${stale ? '立即总评 · 有更新' : '立即总评'}</button>` : ''}
@@ -720,30 +722,44 @@ export async function renderBook(container, ctx) {
         <div class="modal-note">正在调用真实模型解读这本书；可随时取消。取消会保留已完成章节的检查点（不写半成品总档案），之后可「继续分析」只补未完成章节。</div>
       </section>`;
     }
+    // v0.2.1：总评失败/取消的状态与重试语义——章节检查点保留，重试应重试「总评」而不是整本/逐章分析。
+    const lastRun = state.analysis?.lastRun || null;
+    const outcomeMode = state.lastOutcome?.mode || null;
+    const summaryOutcome = Boolean(
+      state.startErrorAction === 'summarize'
+      || (state.lastOutcome && outcomeMode === 'summarize')
+      || (!state.lastOutcome && lastRun?.mode === 'summarize' && (lastRun.status === 'failed' || lastRun.status === 'cancelled')),
+    );
     const errSource = state.startError
-      ? { code: state.startError.code, message: state.startError.message, title: '无法开始分析' }
+      ? { code: state.startError.code, message: state.startError.message, title: state.startErrorAction === 'summarize' ? '无法开始总评' : '无法开始分析', action: state.startErrorAction === 'summarize' ? 'summarize' : 'analyze', summarize: state.startErrorAction === 'summarize' }
       : (state.lastOutcome && state.lastOutcome.status === 'failed'
-        ? { code: state.lastOutcome.error?.code, message: state.lastOutcome.error?.message, title: '分析失败' }
+        ? { code: state.lastOutcome.error?.code, message: state.lastOutcome.error?.message, title: summaryOutcome ? '总评失败（章节分析已保留）' : '分析失败', action: summaryOutcome ? 'summarize' : 'analyze', summarize: summaryOutcome }
         : state.lastOutcome && state.lastOutcome.status === 'cancelled'
-          ? { code: 'TASK_CANCELLED', message: '已取消本次分析：已完成的章节检查点会保留，可点「继续分析」从断点继续。', title: '分析已取消' }
-          : (!state.analysis?.running && state.analysis?.lastError
-            ? { code: state.analysis.lastError.code, message: state.analysis.lastError.message, title: '上次分析失败' }
-            : null));
+          ? { code: 'TASK_CANCELLED', message: summaryOutcome ? '已取消本次总评：章节分析检查点已保留，可重新点「立即总评」重试。' : '已取消本次分析：已完成的章节检查点会保留，可点「继续分析」从断点继续。', title: summaryOutcome ? '总评已取消' : '分析已取消', action: summaryOutcome ? 'summarize' : 'analyze', summarize: summaryOutcome }
+          : (!state.analysis?.running && !state.lastOutcome && lastRun?.mode === 'summarize' && lastRun.status === 'cancelled'
+            ? { code: 'TASK_CANCELLED', message: '上次总评已取消：章节分析检查点已保留，可重新点「立即总评」重试。', title: '总评已取消', action: 'summarize', summarize: true }
+            : (!state.analysis?.running && state.analysis?.lastError
+              ? { code: state.analysis.lastError.code, message: state.analysis.lastError.message, title: (lastRun?.mode === 'summarize' && lastRun.status === 'failed') ? '总评失败（章节分析已保留）' : '上次分析失败', action: (lastRun?.mode === 'summarize' && lastRun.status === 'failed') ? 'summarize' : 'analyze', summarize: (lastRun?.mode === 'summarize' && lastRun.status === 'failed') }
+              : null)));
     if (!errSource) return '';
+    const progNow = progress();
     if (errSource.code === 'TASK_CANCELLED') {
-      const prog = progress();
-      return `<section class="card outcome-card"><div class="row gap-10"><span class="stat-ic">${icon('info')}</span><div class="grow"><b>分析已取消</b><div class="muted small">${esc(errSource.message)}${prog.done ? ` 目前已完成 ${prog.done} 章。` : ''}</div></div><button type="button" class="btn secondary sm" data-book-action="analyze">${icon('play')} ${prog.anyDone ? '继续分析' : '重新分析'}</button></div></section>`;
+      const isSum = errSource.action === 'summarize';
+      return `<section class="card outcome-card"><div class="row gap-10"><span class="stat-ic">${icon('info')}</span><div class="grow"><b>${isSum ? '总评已取消' : '分析已取消'}</b><div class="muted small">${esc(errSource.message)}${progNow.done ? ` 目前已完成 ${progNow.done} 章。` : ''}</div></div><button type="button" class="btn secondary sm" data-book-action="${isSum ? 'summarize' : 'analyze'}">${icon(isSum ? 'refresh' : 'play')} ${isSum ? '立即总评' : (progNow.anyDone ? '继续分析' : '重新分析')}</button></div></section>`;
     }
     const guide = isModelConfigError({ code: errSource.code }) || errSource.code === 'MODEL_AUTH_FAILED';
-    return `<section class="card guidance-card" role="alert">
+    const isSummary = Boolean(errSource.summarize || errSource.action === 'summarize');
+    return `<section class="card guidance-card summary-failed-card" role="alert">
       <div class="row gap-10 top"><span class="stat-ic warn">${icon('info')}</span><div class="grow">
         <b>${esc(errSource.title)}</b>
         <div class="muted">${esc(errorText({ code: errSource.code, message: errSource.message }))}</div>
-        ${guide ? `<div class="modal-note">请先在「设置 → 模型与思考」配置通道、Key 并按任务分配模型（默认自动），保存并测试连接成功后再回来分析。也可到「参考书库 → 载入示例数据」查看示例报告（不调用模型）。</div>` : ''}
+        ${isSummary ? `<div class="modal-note">${progNow.done ? `已完成的 ${progNow.done} 章逐章分析结果完整保留，<strong>不需要重新分析章节</strong>；失败的只是总评。` : '章节分析结果已保留；失败的只是总评。'}可点「重试总评 / 立即总评」重试；若仍失败，请检查模型配置（设置 → 模型与思考 → 口味分析·汇总/总评）或稍后再试。</div>` : ''}
+        ${guide ? `<div class="modal-note">请先在「设置 → 模型与思考」配置通道、Key 并按任务分配模型（默认自动），保存并测试连接成功后再回来${isSummary ? '总评' : '分析'}。也可到「参考书库 → 载入示例数据」查看示例报告（不调用模型）。</div>` : ''}
         <div class="row wrap u-mt8">
           ${guide ? `<a class="btn primary sm" href="#/settings">${icon('sliders')} 去设置配置模型</a>` : ''}
-          <button type="button" class="btn secondary sm" data-book-action="analyze">${icon('refresh')} 重试</button>
-          ${progress().anyDone ? `<button type="button" class="btn ghost sm" data-book-action="summarize">${icon('check')} 立即总评</button>` : ''}
+          ${isSummary
+            ? `<button type="button" class="btn primary sm" data-book-action="summarize">${icon('refresh')} 重试总评</button>${progNow.anyDone ? `<button type="button" class="btn secondary sm" data-book-action="summarize">${icon('check')} 立即总评</button>` : ''}`
+            : `<button type="button" class="btn secondary sm" data-book-action="analyze">${icon('refresh')} 重试</button>${progNow.anyDone ? `<button type="button" class="btn ghost sm" data-book-action="summarize">${icon('check')} 立即总评</button>` : ''}`}
         </div>
       </div></div>
     </section>`;
@@ -810,6 +826,12 @@ export async function renderBook(container, ctx) {
     const canSummarize = prog.anyDone;
     const statusTag = running ? '<span class="tag accent">分析中</span>' : (p ? `<span class="tag ok">${icon('check')} 已分析</span>` : (prog.anyDone ? `<span class="tag warn">${icon('clock')} 已完成 ${prog.done}/${prog.need} 章</span>` : '<span class="tag warn">待分析</span>'));
     const staleBadge = p && stale ? '<span class="tag warn">总评过期</span>' : '';
+    // v0.2.1：上次运行摘要使用中文状态并带上失败原因，避免残留/英文状态造成误读（后端 lastRun 已如实记录 summarize）。
+    const lr = state.analysis?.lastRun || null;
+    const lrModeLabel = lr ? ({ chapter: '逐章分析', whole: '整本分析', summarize: '立即总评' }[lr.mode] || lr.mode || '分析') : '';
+    const lrStatusLabel = lr ? ({ completed: '完成', partial: '部分完成', cancelled: '已取消', failed: '失败', interrupted: '已中断' }[lr.status] || lr.status || '') : '';
+    const lrErrMsg = lr && lr.status === 'failed' ? (lr.error?.message || state.analysis?.lastError?.message || '') : '';
+    const lastRunHtml = lr ? `<div class="bh-run tiny muted">上次运行：${esc(lrModeLabel)} · ${esc(lrStatusLabel)} · ${Number(lr.usage?.calls) || 0} 次调用 · 输入 ${fmtNum(Number(lr.usage?.promptTokens) || 0)} / 输出 ${fmtNum(Number(lr.usage?.completionTokens) || 0)} tokens${lr.usage?.embeddingCalls ? ` · 向量 ${lr.usage.embeddingCalls} 次` : ''} · 用时 ${(Math.max(0, Number(lr.durationMs) || 0) / 1000).toFixed(1)} 秒${lrErrMsg ? ` · 原因：${esc(clip(lrErrMsg, 90))}` : ''}</div>` : '';
     return `<div class="page report-page">
       <a class="back-link" href="#/library">${icon('arrow-left')} 返回参考书库</a>
       <section class="card book-head">
@@ -819,7 +841,7 @@ export async function renderBook(container, ctx) {
           <h1 class="bh-title">${esc(b.title || '未命名')}</h1>
           <div class="bh-meta"><span>${esc(b.author || '佚名')}</span><span class="sep">·</span><span>${fmtWords(b.charCount || 0)}</span><span class="sep">·</span><span>${b.chapterCount || 0} 章</span>${Number(b.imageCount) > 0 ? `<span class="sep">·</span><span>${Number(b.imageCount)} 张原书插图（仅预览/阅读显示，口味分析只用文字）</span>` : ''}${b.formatName ? `<span class="sep">·</span><span>${esc(b.formatName)}</span>` : ''}</div>
           <div class="bh-time">${icon('clock')} ${b.analysis?.lastAnalyzedAt ? `上次总评：${esc(fmtDateTime(b.analysis.lastAnalyzedAt))}（${esc(timeAgo(b.analysis.lastAnalyzedAt))}）` : '还没有总评 · 逐章分析全部完成后会自动总评，也可分析任意几章后点「立即总评」'}</div>
-          ${state.analysis?.lastRun ? `<div class="bh-run tiny muted">上次运行：${{ chapter: '逐章分析', whole: '整本分析', summarize: '立即总评' }[state.analysis.lastRun.mode] || state.analysis.lastRun.mode || '分析'} · ${esc(state.analysis.lastRun.status || '')} · ${Number(state.analysis.lastRun.usage?.calls) || 0} 次调用 · 输入 ${fmtNum(Number(state.analysis.lastRun.usage?.promptTokens) || 0)} / 输出 ${fmtNum(Number(state.analysis.lastRun.usage?.completionTokens) || 0)} tokens${state.analysis.lastRun.usage?.embeddingCalls ? ` · 向量 ${state.analysis.lastRun.usage.embeddingCalls} 次` : ''} · 用时 ${(Math.max(0, Number(state.analysis.lastRun.durationMs) || 0) / 1000).toFixed(1)} 秒</div>` : ''}
+          ${lastRunHtml}
         </div>
         <div class="bh-actions">
           <div class="row wrap gap-6 bh-primary-row">
@@ -1102,7 +1124,7 @@ export async function renderBook(container, ctx) {
     const doneTaskId = t.id || t.taskId || state.task?.id || null;
     const kwBatch = kwState.batch && doneTaskId && kwState.batch.taskId === doneTaskId ? kwState.batch : null;
     state.cancelling = false;
-    state.lastOutcome = { status: t.status, error: t.error || null };
+    state.lastOutcome = { status: t.status, error: t.error || null, mode: t.meta?.mode || state.task?.meta?.mode || null };
     const res = t.result || null;
     if (kwBatch) {
       kwBatch.status = t.status === 'completed' ? 'done' : (t.status === 'cancelled' ? 'cancelled' : 'failed');
@@ -1120,8 +1142,11 @@ export async function renderBook(container, ctx) {
       } else if (res?.profile) toast(res.mode === 'chapter' ? `总评完成（基于 ${res.basedOnChapters ?? '—'} 章），口味报告已更新` : '分析完成，口味报告已更新', 'success');
       else if (res && res.mode === 'chapter') toast(res.incomplete ? `本次完成 ${res.analyzed ?? 0} 章；还有未完成章节，可继续分析或先「立即总评」` : `逐章分析完成`, res.incomplete ? 'info' : 'success');
       else toast('任务已完成', 'success');
-    } else if (t.status === 'cancelled') toast('已取消分析（已完成的章节检查点会保留）', 'info');
-    else if (t.status === 'failed') toast(errorText({ code: t.error?.code, message: t.error?.message }), 'error');
+    } else if (t.status === 'cancelled') toast((t.meta?.mode === 'summarize' ? '已取消总评（章节检查点会保留，可重新点「立即总评」）' : '已取消分析（已完成的章节检查点会保留）'), 'info');
+    else if (t.status === 'failed') {
+      const failMsg = errorText({ code: t.error?.code, message: t.error?.message });
+      toast(t.meta?.mode === 'summarize' ? `总评失败（章节分析已保留，可重试总评）：${failMsg}` : failMsg, 'error');
+    }
     state.task = { ...t, id: t.id || state.task?.id || t.taskId };
     state.details = {};
     await reloadData(false);
@@ -1135,7 +1160,7 @@ export async function renderBook(container, ctx) {
     if (!taskId) return;
     closeSub();
     state.task = { ...task, id: taskId };
-    state.startError = ''; state.lastOutcome = null; state.cancelling = false;
+    state.startError = ''; state.startErrorAction = ''; state.lastOutcome = null; state.cancelling = false;
     paint();
     taskSub = subscribeTask(taskId, {
       onTask(t) {
@@ -1159,7 +1184,7 @@ export async function renderBook(container, ctx) {
     if (isRunning()) return;
     const mode = effectiveMode();
     const prog = progress();
-    state.startError = ''; state.lastOutcome = null;
+    state.startError = ''; state.startErrorAction = ''; state.lastOutcome = null;
     const payload = { mode };
     let reset = false;
     if (mode === 'chapter') {
@@ -1183,6 +1208,7 @@ export async function renderBook(container, ctx) {
     } catch (err) {
       if (err?.code === 'ANALYSIS_IN_PROGRESS') { toast('这本书已经在分析中，正在接管进度…', 'info'); await reloadData(false); return; }
       if (err?.code === 'ANALYSIS_NOTHING_TO_DO') { toast('所有章节都已分析完成；如需重做请用「重新开始」，或对单章重新分析', 'info'); await reloadData(false); return; }
+      state.startErrorAction = 'analyze';
       state.startError = { code: err?.code, message: err?.message || String(err) };
       paint(); toast(errorText(err), 'error');
     }
@@ -1190,7 +1216,7 @@ export async function renderBook(container, ctx) {
 
   const startSummarize = async () => {
     if (isRunning()) return;
-    state.startError = ''; state.lastOutcome = null;
+    state.startError = ''; state.startErrorAction = ''; state.lastOutcome = null;
     const override = buildAnalysisOverride();
     kw().batch = null;
     try {
@@ -1199,6 +1225,7 @@ export async function renderBook(container, ctx) {
       toast('已开始立即总评：用已完成章节重新汇总口味报告', 'info');
     } catch (err) {
       if (err?.code === 'ANALYSIS_IN_PROGRESS') { toast('这本书已经在分析中，正在接管进度…', 'info'); await reloadData(false); return; }
+      state.startErrorAction = 'summarize';
       state.startError = { code: err?.code, message: err?.message || String(err) };
       paint(); toast(errorText(err), 'error');
     }
@@ -1206,7 +1233,7 @@ export async function renderBook(container, ctx) {
 
   const analyzeOne = async (index) => {
     if (isRunning()) return;
-    state.startError = ''; state.lastOutcome = null;
+    state.startError = ''; state.startErrorAction = ''; state.lastOutcome = null;
     const override = buildAnalysisOverride();
     const payload = override?.map ? { override: { map: override.map } } : {};
     try {

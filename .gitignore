@@ -29,6 +29,7 @@ tests/smoke/last-release-image.*
 tests/smoke/last-release-export.*
 tests/smoke/last-chapter-analysis-result.json
 tests/smoke/last-keywords-result.json
+tests/smoke/last-summarize-result.json
 docs/screenshots/_fail.png
 docs/screenshots/_desktop-fail.png
 docs/screenshots/_desktop-dev-fail.png

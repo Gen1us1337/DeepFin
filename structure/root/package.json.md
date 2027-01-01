@@ -76,3 +76,10 @@ npm run smoke:real
 ## v0.2.0 阶段 3 增补
 - `scripts` 新增 `"smoke:keywords": "node tests/smoke/real-keywords-suggest.mjs"`（关键词找情节真实冒烟：本地关键词检索 0 模型调用 + 1 次 deepseek-flash AI 关键词建议；不计入 `npm test`）。
 - `version` 仍为 `0.2.0`；本轮执行 `npm.cmd run build:win` 生成 v0.2.0 的便携版 `DeepFin-0.2.0-portable.exe`、安装包 `DeepFin-Setup-0.2.0.exe` 与启动器 `dist/知鱼 DeepFin.exe`（`dist/` 不入库）。`npm test` 脚本不变（现有 123 个用例）。`build`/devDependencies 未改。
+
+---
+
+## v0.2.1 增补
+- `version: "0.2.1"`；`package-lock.json` 顶层与根包版本同步为 `0.2.1`；`scripts.launcher/DeepFinLauncher.cs` 程序集/文件版本更新为 `0.2.1.0`；`public/js/pages/settings.js` 版本兜底常量同步为 `'0.2.1'`。
+- 自动化用例由 123 增至 **127**（`tests/chapter-analysis-v2.test.mjs` 13→16、`tests/models.test.mjs` 6→7；`tests/api.test.mjs`/`tests/projects-api.test.mjs` 版本断言改为 0.2.1）；`scripts` 无新增 npm 脚本（真实总评诊断脚本直接 `node tests/smoke/real-summarize-book.mjs --data <副本目录> --book <id> [--update-global] [--max-calls N]` 运行，不进 `npm test`）。
+- 本轮按 `DESKTOP.md §12.2` 流程（本地 Electron 分发 + `scripts/build-launcher.mjs`）重新打包 v0.2.1，产物与 SHA256 见 `docs/RELEASE_NOTES_v0.2.1.md`；不推 GitHub、不建 Release。

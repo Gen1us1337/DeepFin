@@ -77,3 +77,13 @@ $ node tests/ui/desktop-smoke.mjs
 - **截图**：`docs/screenshots/` 桌面 exe 截图 4 → **5** 张（新增 `desktop-exe-book-keywords.png`）；全目录共 54 张（43 浏览器 + 5 桌面 exe + 6 开发 Electron 窗口）。
 - 结果文件：`tests/smoke/last-desktop-result.json`（gitignore）。运行记录与 SHA256 见 `docs/DESKTOP.md §12`。
 - 限制：NSIS 安装包未做自动化安装验证；`desktop-dev.mjs` 未重跑；本地构建用 `node_modules/electron/dist` 绕过 Electron 下载卡住（见 `docs/DESKTOP.md §12.2`）。
+
+---
+
+## v0.2.1 增补（最终 v0.2.1 exe 实测，副本目录）
+- 做法：把 `dist\知鱼 DeepFin.exe`（FileVersion 0.2.1.0）与 `dist\DeepFin-0.2.1-portable.exe` 复制到 `tests\.tmp\desktop-exe-v021\`，执行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v021\知鱼 DeepFin.exe"`；不直接运行 `dist` 启动器、不写用户 `dist\data`（数据目录为副本 `tests\.tmp\desktop-exe-v021\data`）。
+- 结果（2027-01-01）：**9/9 步通过，45.3s**（启动/解压发现窗口 26,114ms）；`ok=true`、`pageErrors={jsErrors:[],consoleErrors:[],cspViolations:[]}`；结果 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 步骤结果：① 启动 launcher→portable→Electron CDP 26.1s；② 标题「知鱼 DeepFin」、preload 只读、无 `window.require/process`、圆角（`#titlebar` 顶 12px / `.app` 底 12px）+ 3 窗口按钮；③ `packaged=true`/`portableMode=true`、仅 `127.0.0.1:8787`、数据/ userData 均在副本目录；④ 真实导入 `sample-book`（3 章）落盘；⑤ 单书页三 tab + 关键词「林晚」本地检索 3 章命中/高亮/勾选 1 条、未调用模型；⑥ 设置页 2 通道卡片/16 任务/14 思考滑条/分析与文笔/密钥框为空、API 基地址一致；⑦ 示例数据→新建作品→创作台渲染且 `projects/` 落盘；⑧ 画图工坊 15 预设/无画图模型引导/禁用生成；⑨ `window.close()` → exit 0 → 端口 8787 释放。
+- 截图：`desktop-exe-{library,book-keywords,settings,studio,art}.png` 5 张更新为最终 v0.2.1 exe；`docs/screenshots/` 共 57 张（46 浏览器 + 5 exe + 6 开发 Electron 窗口）。
+- 清理/数据安全：脚本清理自建副本 data/.deepfin-runtime（`Test-Path` 均 False）；原 `dist\data` 无 `profile.json`、`meta.analysis.lastRun=chapter/cancelled`、meta.json mtime 09:48:37 未变（未被写入）；旧 0.2.0 exe 已清理；无 `_desktop-fail.png`。
+- 限制：未重跑 `desktop-dev.mjs`；NSIS 包未自动化安装/卸载验证；`desktop-smoke` 不连接真实模型；未重跑 `smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords`。

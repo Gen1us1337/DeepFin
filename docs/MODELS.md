@@ -259,3 +259,24 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 - `usage` 仅本次调用的 token 统计，不写入历史用量（不是后台任务）；`retries:1` 为 LLMAdapter 对网络/5xx/429/超时的内部重试，不额外计分析级重试。
 - `temperature 0.4`、`maxTokens 900` 固定；候选不能超过 20 个；不自动把候选加入关键词区（由用户勾选/编辑后加入）。
 - 提示词不读正文，所以不能知道书中角色名/专有名词（除非出现在书名/标签/用户描述中）；可在候选里手动改成书中的实际名字。
+
+---
+
+## 11. v0.2.1：连通测试关闭思考；逐章总评预算与兜底
+
+### 11.1 连通测试（`LLMAdapter.testConnection`）
+- **目的**：确定性/快速验证文本通道“能连通”，不烧脑、不因思考耗尽输出而偶发空内容。
+- 请求：`messages=[{role:'user',content:'请只回复两个字符：OK'}]`、`temperature:0`、`max_tokens:64`、`timeoutMs:20000`、显式 `thinking:'off'`（**覆盖任务/本次 override/草稿通道**）。各提供商映射：DeepSeek 官方/OpenAI/custom → `reasoning_effort:'none'`；OpenRouter → `reasoning:{enabled:false}`；SiliconFlow → `enable_thinking:false`。
+- 成功：返回 `content.trim()` 非空即可（`reply` 截 80 字）；不再依赖精确 `"OK"`；返回 `{ok:true, provider, model, latencyMs, reply, finishReason, thinking:'off', usage}`。
+- 重试：最多 2 次尝试；仅对空内容（`MODEL_BAD_RESPONSE`+`details.emptyContent`）或网络/超时/429/5xx 等 `isRetryableError` 自动重试 1 次（间隔 300ms）；401/403/400 参数错误不重试。
+- 兼容：若上游拒绝思考参数（400/422），`testConnection` 以 `lenientThinkingStrip:true` 先剥离所有思考参数重试一次；非思考型自定义通道不会因多出的 `reasoning_effort` 失败。错误详情保留 `finishReason/truncated/emptyContent/preview/usage`。
+- 路由：`POST /api/v1/channels/test`（`kind:'text'` 或省略 kind）与 `POST /api/v1/models/test`（`kind:'text'`）共用该实现；图片测试仍只列模型、embedding 测试仍走 `/embeddings`。
+- 真实验证（2027-01-01，官方 DeepSeek `deepseek-flash`，用户配置副本）：连续 3 次通过，耗时 820/392/433ms；请求体均 `max_tokens=64, reasoning_effort='none'`；回复 OK，`finish_reason=stop`，每次 usage `prompt 11 / completion 1 / reasoning_tokens 0`（合计输入 33 / 输出 3 tokens）。
+
+### 11.2 逐章总评（`taste.reduce`）预算与兜底
+- 根因：DeepSeek 官方思考型模型的 reasoning tokens 计入 `max_tokens`；272 章书 60 章抽样记录约 39k prompt tokens，旧 `max_tokens=8192` 被 high 思考全部耗尽 → `finish_reason=length`、content 为空 → JSON 解析失败。
+- 新的预算策略：首次 `max_tokens=32768`（尊重 `taste.reduce` 的思考强度/override；整本模式 reduce 同用 32768）；若失败属于预算相关（`finishReason='length'`/`truncated`/空内容/JSON 解析/结构异常），重试使用 `max_tokens=65536` 并以 `override.thinking='off'` 临时关闭思考（DeepSeek → `reasoning_effort:'none'`），不写回设置。至少保留 1 次兜底尝试（`maxAttempts=max(2,1+analysis.maxMapRetries)`）。
+- 输入预算：`buildReduceChapterPayload` 最多 60 章且记录 JSON ≤80,000 字符，按体量自适应均匀抽样；`profile.stats.reduceInputChars`、`reduceBudgetFallbackUsed` 记录；`basedOnChapters` 仍为已完成章节总数（抽样记录数见 `reduceSampledChapters`）。
+- 诊断：`chatJson` 解析失败 details 带 `finishReason/preview/tail/contentLength/truncated/usage`；`_chatOnce` 空内容 details 带 `finishReason/truncated/emptyContent/preview/usage`；最终任务错误 `ANALYSIS_FAILED.details` 透传最后一轮 `causeCode/attempts/basedOn/reduceMaxTokens/budgetFallbackUsed/finishReason/truncated/contentLength/preview/tail/usage`。失败调用若上游已返回 usage 也计入任务用量（`calls/promptTokens/completionTokens`）。
+- 真实结果：修复前 2 次均 `finish_reason=length`、8192 reasoning/content 0；修复后真实总评（272 章副本）首轮 32768/high 被上游返回 `finish_reason=content_filter` 空内容（completion 13,279、reasoning 7,995），自动兜底 65536/off 成功（completion 4,563、content 10,438 字符）；任务 `usage.calls=2/prompt 78,093/completion 17,842/retries 1`。
+- 限制：`max_tokens=32768/65536` 在官方 `deepseek-flash` 实测接受；其它 OpenAI 兼容通道最大输出上限可能更低（会返回 `MODEL_BAD_REQUEST`），本版未做按错误自动下调 `max_tokens` 的通道适配；非思考型通道关闭思考参数后不影响 JSON 输出。上游安全过滤（如 `content_filter`）可能仍返回空内容，本版按空内容触发预算兜底（关闭思考后常可绕过思考触发的过滤），但若输入本身被拒绝，最终仍会明确报错并在 details 保留 finishReason/usage。

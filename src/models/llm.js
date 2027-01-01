@@ -23,6 +23,19 @@ function notConfigured(cfg, taskId = null) {
   );
 }
 
+/** 归一化上游 usage（保留 reasoning tokens 便于诊断输出预算问题）。 */
+function normalizeUsage(usage) {
+  const u = usage || {};
+  const out = {
+    promptTokens: u.prompt_tokens ?? null,
+    completionTokens: u.completion_tokens ?? null,
+    totalTokens: u.total_tokens ?? null,
+  };
+  const rt = u.completion_tokens_details?.reasoning_tokens;
+  if (rt !== undefined && rt !== null) out.reasoningTokens = rt;
+  return out;
+}
+
 /** 兼容旧 thinking:false（等价 off）与字符串档位。 */
 export function normalizeThinkingValue(v) {
   if (v === false) return 'off';
@@ -156,19 +169,27 @@ export class LLMAdapter {
     const data = parseUpstreamJson(res.text, { apiKey: cfg.apiKey, label });
     const choice = data?.choices?.[0];
     const content = choice?.message?.content;
-    if (typeof content !== 'string' || content.length === 0) {
+    const usage = data.usage || {};
+    const normalizedUsage = normalizeUsage(usage);
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      const finishReason = choice?.finish_reason ?? null;
       throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, `${label}返回内容为空或结构异常`, {
         status: 502,
-        details: { finishReason: choice?.finish_reason ?? null, preview: sanitizeUpstreamText(res.text, { apiKey: cfg.apiKey, max: 200 }) },
+        details: {
+          finishReason,
+          truncated: finishReason === 'length',
+          emptyContent: true,
+          preview: sanitizeUpstreamText(res.text, { apiKey: cfg.apiKey, max: 200 }),
+          usage: normalizedUsage,
+        },
       });
     }
-    const usage = data.usage || {};
     return {
       content,
       reasoningContent: typeof choice.message.reasoning_content === 'string' ? choice.message.reasoning_content : '',
       model: data.model || model,
       finishReason: choice.finish_reason ?? null,
-      usage: { promptTokens: usage.prompt_tokens ?? null, completionTokens: usage.completion_tokens ?? null, totalTokens: usage.total_tokens ?? null },
+      usage: normalizedUsage,
       raw: { id: data.id ?? null, created: data.created ?? null },
       latencyMs: res.latencyMs,
     };
@@ -184,7 +205,7 @@ export class LLMAdapter {
     return isAppError(err) && err.code === ErrorCodes.MODEL_BAD_REQUEST;
   }
 
-  async _chatResolved(req, { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型' } = {}) {
+  async _chatResolved(req, { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', lenientThinkingStrip = false } = {}) {
     const cfg = this._requireResolved(req);
     const useModel = req.cfg.model;
     const baseParams = thinkingRequestParams(cfg.provider, req.thinking);
@@ -205,8 +226,9 @@ export class LLMAdapter {
           this.logger?.warn?.('上游不支持 response_format，改为普通输出后重试');
           continue;
         }
-        // 上游不支持该思考强度参数：剥离后按 auto（不传）重试一次
-        if (!thinkingRetried && Object.keys(currentParams).length > 0 && (this._isBadRequest(err) || err?.details?.upstreamStatus === 422) && this._looksLikeUnknownThinkingParam(err)) {
+        // 上游不支持该思考强度参数：剥离后按 auto（不传）重试一次。
+        // lenientThinkingStrip（连接测试用）：任何 400/422 都先剥离思考参数重试一次，避免非思考型通道因未知参数被误判为不可用。
+        if (!thinkingRetried && Object.keys(currentParams).length > 0 && (this._isBadRequest(err) || err?.details?.upstreamStatus === 422) && (lenientThinkingStrip || this._looksLikeUnknownThinkingParam(err))) {
           thinkingRetried = true; useParams = {};
           this.logger?.warn?.('上游不支持当前思考强度参数，已忽略该参数重试一次', { provider: cfg.provider, level: req.thinking });
           continue;
@@ -234,9 +256,9 @@ export class LLMAdapter {
    * @returns {Promise<{content:string, reasoningContent:string, model:string, finishReason:string|null, usage:object, latencyMs:number, raw:object, taskId:string|null, channelId:string|null, thinking:string}>}
    */
   async chat(opts = {}) {
-    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型' } = opts;
+    const { messages, temperature = 0.2, maxTokens, responseFormat, timeoutMs = 120000, retries = 1, signal, label = '文本模型', lenientThinkingStrip = false } = opts;
     const req = this._resolveRequest(opts);
-    const out = await this._chatResolved(req, { messages, temperature, maxTokens, responseFormat, timeoutMs, retries, signal, label });
+    const out = await this._chatResolved(req, { messages, temperature, maxTokens, responseFormat, timeoutMs, retries, signal, label, lenientThinkingStrip });
     return { ...out, taskId: req.taskId || null, channelId: req.channelId || null, thinking: req.thinking };
   }
 
@@ -246,17 +268,35 @@ export class LLMAdapter {
    */
   async chatJson(opts = {}) {
     const res = await this.chat({ temperature: 0.2, ...opts, responseFormat: 'json_object' });
+    const content = String(res.content || '');
+    const truncated = res.finishReason === 'length';
     let data;
     try {
-      data = parseJsonLoose(res.content);
+      data = parseJsonLoose(content);
     } catch (err) {
-      throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, `模型返回的 JSON 无法解析：${err?.message || err}`, {
-        status: 502,
-        details: { preview: String(res.content || '').slice(0, 200) },
-      });
+      throw new AppError(
+        ErrorCodes.MODEL_BAD_RESPONSE,
+        truncated
+          ? `模型返回的 JSON 被截断（finish_reason=length：输出预算不足或思考过程耗尽了 max_tokens）：${err?.message || err}`
+          : `模型返回的 JSON 无法解析：${err?.message || err}`,
+        {
+          status: 502,
+          details: {
+            preview: content.slice(0, 200),
+            tail: content.slice(-200),
+            contentLength: content.length,
+            finishReason: res.finishReason ?? null,
+            truncated,
+            usage: res.usage || null,
+          },
+        },
+      );
     }
     if (data === null || typeof data !== 'object') {
-      throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型返回的 JSON 必须是对象或数组', { status: 502 });
+      throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型返回的 JSON 必须是对象或数组', {
+        status: 502,
+        details: { preview: content.slice(0, 200), tail: content.slice(-200), contentLength: content.length, finishReason: res.finishReason ?? null, truncated, usage: res.usage || null },
+      });
     }
     return {
       data, raw: res.content, model: res.model, finishReason: res.finishReason, usage: res.usage, latencyMs: res.latencyMs,
@@ -396,24 +436,55 @@ export class LLMAdapter {
     }
   }
 
-  /** 连通性测试：发一条极短对话。channel 可传入未保存通道（设置页测试草稿）。 */
+  /**
+   * 连通性测试：发一条极短对话。channel 可传入未保存通道（设置页测试草稿）。
+   * - 显式关闭思考（thinking:'off'，各提供商映射为 reasoning_effort:none / reasoning.enabled:false / enable_thinking:false）；
+   *   这是确定性/快速测试，避免思考型模型把 max_tokens 全用在 reasoning 上导致 content 为空。
+   * - maxTokens 64（不再用 16）；非空 content 即视为连通（不要求精确回复 OK）。
+   * - 允许 1 次自动重试：仅对空内容（MODEL_BAD_RESPONSE + emptyContent）或网络/超时/429/5xx 等瞬时错误；
+   *   鉴权/参数错误不重试。lenientThinkingStrip=true：若通道拒绝思考参数（400/422），自动剥离后重试一次（不兼容思考参数的非思考型通道可正常通过）。
+   */
   async testConnection({ model, channel, override, taskId } = {}) {
-    const req = this._resolveRequest({ channel, model, override, taskId, thinking: 'auto' });
+    const req = this._resolveRequest({ channel, model, override, taskId, thinking: 'off' });
     const cfg = this._requireResolved(req);
     const useModel = req.cfg.model;
     const started = Date.now();
-    const res = await this._chatResolved(req, {
-      messages: [{ role: 'user', content: '请只回复两个字符：OK' }],
-      temperature: 0, maxTokens: 16, timeoutMs: 20000, retries: 0, label: '文本模型连通测试',
-    });
-    return {
-      ok: true,
-      provider: cfg.provider,
-      model: res.model || useModel,
-      latencyMs: res.latencyMs ?? (Date.now() - started),
-      reply: res.content.trim().slice(0, 80),
-      usage: res.usage,
-    };
+    const messages = [{ role: 'user', content: '请只回复两个字符：OK' }];
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await this._chatResolved(req, {
+          messages, temperature: 0, maxTokens: 64, timeoutMs: 20000, retries: 0, label: '文本模型连通测试',
+          lenientThinkingStrip: true,
+        });
+        const text = String(res.content || '').trim();
+        if (!text) {
+          throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '文本模型连通测试返回内容为空或结构异常', {
+            status: 502, details: { finishReason: res.finishReason ?? null, emptyContent: true, usage: res.usage || null },
+          });
+        }
+        return {
+          ok: true,
+          provider: cfg.provider,
+          model: res.model || useModel,
+          latencyMs: res.latencyMs ?? (Date.now() - started),
+          reply: text.slice(0, 80),
+          finishReason: res.finishReason ?? null,
+          thinking: 'off',
+          usage: res.usage,
+        };
+      } catch (err) {
+        lastErr = err;
+        const retryable = isRetryableError(err) || (isAppError(err) && err.code === ErrorCodes.MODEL_BAD_RESPONSE && err.details?.emptyContent === true);
+        if (attempt === 0 && retryable) {
+          this.logger?.warn?.('文本模型连通测试遇到瞬时/空内容响应，自动重试一次', { code: err?.code, finishReason: err?.details?.finishReason ?? null });
+          await sleep(300);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
   }
 
   /** 列出可用模型（GET /models）。channel 可传入未保存通道/拉取模型列表草稿（草稿可暂无模型）。 */

@@ -42,3 +42,6 @@ npm.cmd test
 
 ## v0.2.0 阶段 2 增补
 - 两处 '/books/:id/analyze' 调用加 'mode:'whole''（保留人设口吻开关等旧断言）；其余不变并通过。
+
+## v0.2.1 增补
+- 更新检查 User-Agent 正则更新为 `/^DeepFin\/0\.2\.1/`；`currentVersion` 断言（正常/404 两处）改为 `'0.2.1'`；其余断言不变。

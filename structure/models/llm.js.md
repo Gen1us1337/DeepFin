@@ -69,3 +69,16 @@ const t = await llm.testConnection(); // { ok:true, model:'deepseek-flash', repl
 ### 兼容/限制
 - 无 taskId 的旧调用按 chapter.write 任务解析（旧测试 env 迁移后仍指向原模型/Key）；旧的直接字段 `_cfg()` 仅诊断/兼容保留；DeepSeek 官方映射见 docs/MODELS.md §3。
 
+## v0.2.1 增补（总评错误诊断 + 连通测试确定性）
+- **`normalizeUsage(usage)`**（内部）：返回 `{promptTokens, completionTokens, totalTokens}`，若上游有 `completion_tokens_details.reasoning_tokens` 则附 `reasoningTokens`。`_chatOnce`/`chatJson` 返回值与错误 details 统一使用它；不影响原有字段/计数。
+- **`_chatOnce` 空内容错误**：`typeof content !== 'string' || content.trim()===''` 时抛 `MODEL_BAD_RESPONSE`（文案保持“返回内容为空或结构异常”）；`details = {finishReason, truncated: finishReason==='length', emptyContent:true, preview(上游响应脱敏前 200 字), usage(归一化)}`。这使上层能判断输出预算/截断并重试，也保留可排查信息。
+- **`chatJson` JSON 解析失败**：`details = {preview(前 200 字), tail(后 200 字), contentLength, finishReason, truncated, usage}`；当 `finishReason==='length'` 时错误文案为“模型返回的 JSON 被截断（finish_reason=length：输出预算不足或思考过程耗尽了 max_tokens）：…”；非对象 JSON 错误也附同类 details（preview/tail/length/finishReason/truncated/usage）。
+- **`_chatResolved` 新增可选参数 `lenientThinkingStrip=false`；`chat` 透传**：原先只在 400/422 且错误文本匹配 reasoning/thinking/enable_thinking/unknown/unsupported 时剥离思考参数重试；`lenientThinkingStrip=true` 时任何 400/422（当前请求带思考参数）都剥离全部思考参数再试一次（日志 warn）。
+- **`testConnection({model, channel, override, taskId})` 重写**：
+  - 显式 `thinking:'off'`（覆盖任务/override/草稿通道），即 DeepSeek/OpenAI/自定义 → `reasoning_effort:'none'`，OpenRouter → `reasoning:{enabled:false}`，SiliconFlow → `enable_thinking:false`；不会再把 max_tokens 耗在 reasoning 上导致偶发空 content。
+  - `temperature:0`、`maxTokens:64`（旧 16）、`timeoutMs:20000`、`retries:0`（自管最多 2 次尝试）；`lenientThinkingStrip:true`。
+  - 成功判定：返回内容 `trim()` 非空即可（`reply` 截 80 字），**不要求**精确 “OK”；返回 `{ok:true, provider, model, latencyMs, reply, finishReason, thinking:'off', usage}`。
+  - 自动重试一次，仅当：`isRetryableError(err)`（超时/网络/429/5xx）或 `MODEL_BAD_RESPONSE` 且 `details.emptyContent===true`（空内容/长度截断）；两次之间 `sleep(300)`；401/403/400 参数错误/其他错误不重试。若上游对思考参数返回 400/422，由 `_chatResolved` 的 lenient strip 先行剥离重试，因此非思考型自定义通道也能通过。
+  - `/api/v1/channels/test`（`channel` 草稿或 `channelId` + `kind:'text'`）与旧 `/api/v1/models/test`（`kind:'text'`，`services.llm.testConnection`）**共用本实现**；`/models/test` 仅透传可选 `model`。
+- 测试：`tests/models.test.mjs` 既有连通测试断言 `max_tokens=64`/`reasoning_effort='none'`；新增 v0.2.1 用例（首轮空内容 finish=length → 300ms 后重试成功且回复非固定 OK；thinking off 请求体；非思考型自定义通道以通用 400 拒绝思考参数 → lenient 剥离成功后成功；401 不重试）；`tests/model-channels.test.mjs` 既有 API 用例追加 `/models/test` 断言请求体 `max_tokens=64`/`reasoning_effort='none'`。真实 3 次连续测试连接见 docs/RELEASE_NOTES_v0.2.1.md。
+

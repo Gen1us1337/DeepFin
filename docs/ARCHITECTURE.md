@@ -676,3 +676,38 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - **不新增错误码**：沿用 `VALIDATION_ERROR/BOOK_NOT_FOUND/MODEL_*`，减少错误面。
 - 已知限制：仅字面匹配、无同义词/语义检索；`limit` 最大 1000；>1000 命中只返回前 1000 并提示；片段空白压成单空格；标题独有词 IDF 取上限；AI 候选数量/相关性取决于模型输出。
 
+---
+
+## 24. v0.2.1：大书逐章总评预算/兜底、失败状态一致、连通测试确定性
+
+### 24.1 问题与根因（真实复现）
+- 用户 272 章书（111.7 万字）在全部章节 done 后点「立即总评」，旧代码 `_summarize` 把均匀抽样的 60 章记录（JSON 74,936 字符）一次送入 `taste.reduce`：`maxTokens:8192`。用户任务 `taste.reduce` 配置 `deepseek-flash` + `thinking=high`，而 DeepSeek 官方把 reasoning tokens 计入 `max_tokens`。
+- 副本真实复现（`tests/smoke/real-summarize-book.mjs`）：两次调用均 `finish_reason=length`、`prompt_tokens=39059`、`completion_tokens=8192`、`reasoning_tokens=8192`、`contentLen=0`（reasoningLen 13,034/17,898），即输出预算被思考过程全部耗尽、没有任何可解析 JSON；`LLMAdapter` 只给出“返回内容为空或结构异常/JSON 无法解析”，上层按同配置重试第二次仍失败。
+- 状态问题：`_markFailure` 只写 `activeTaskId:null` 与 `lastError`，不更新 `lastRun`/`progress`；`lastRun` 仍是旧取消的逐章任务（`chapter/cancelled`、13 次调用），导致书页同时显示“已完成 272/272 章”“分析失败”“上次运行：逐章分析 · cancelled”的混乱。UI 的失败卡重试按钮仍走 `analyze`，不能重试总评。
+- 设置页测试连接偶发空内容：`testConnection` 以 `thinking:'auto'`、`maxTokens:16` 发“请只回复两个字符：OK”；思考型通道 reasoning 计入 16 tokens 时会被吃光导致 content 为空；未关闭思考、预算过小、不重试。
+
+### 24.2 架构改动（文件/职责）
+- `src/models/llm.js`：
+  - 归一化 usage（保留 `reasoningTokens`）；`_chatOnce` 空内容错误 details 带 `finishReason/truncated/emptyContent/preview/usage`；`chatJson` 解析失败 details 带 `preview/tail/contentLength/finishReason/truncated/usage`，长度截断时错误文案明确。
+  - `_chatResolved` 新可选 `lenientThinkingStrip`（`chat` 透传），连接测试可在 400/422 时无条件剥离思考参数重试一次。
+  - `testConnection`：固定 `thinking:'off'`（各提供商映射关闭思考）、`maxTokens:64`、`temperature:0`、`timeoutMs:20000`、非空 content 即成功、空内容/瞬时错误 1 次自动重试（300ms）、鉴权/参数错误不重试；`/channels/test` 与 `/models/test` 共用。
+- `src/taste/analyzer.js`：
+  - 常量 `REDUCE_MAX_TOKENS=32768`、`REDUCE_RETRY_MAX_TOKENS=65536`、`MAX_REDUCE_RECORD_CHARS=80000`（`MAX_REDUCE_CHAPTERS=60` 保留）。
+  - `buildReduceChapterPayload` 按字符预算自适应均匀抽样（保留首尾/顺序/去重）；`_summarize` 首轮按任务思考强度+32768；预算/截断/空内容/JSON 类失败后以 65536 + `thinking:'off'` 兜底（至少 1 次）；profile.stats 记录 `reduceInputChars`/`reduceBudgetFallbackUsed`；最终失败 `ANALYSIS_FAILED.details` 透传最后一轮 `causeCode/attempts/basedOn/reduceMaxTokens/budgetFallbackUsed/finishReason/truncated/contentLength/preview/tail/usage`。
+  - `_markFailure(bookId, taskId, err, info)` 重写：`lastError` 带 mode/causeCode/finishReason；`lastRun` 写 `status:'failed'`、真实 `taskId/mode`、usage、耗时、chaptersDone/Failed/Total、总评 basedOnChapters、error；progress 更新；不清理章节/旧档案，profileStale 按之前值保留；三个任务入口分别传 mode/usage/startedAt。
+  - `_chatForStage` 在模型已返回 usage 但解析/空内容失败时也计 usage（失败调用计入 calls/tokens）；`_runWhole` reduce 预算同步升为 32768。
+- `public/js/pages/book.js`：`startErrorAction`；`analysisPanelHtml` 识别总评失败/取消（lastOutcome.mode、lastRun、startErrorAction，刷新后同样成立），失败卡「总评失败（章节分析已保留）」+「不需要重新分析章节」+「重试总评/立即总评」均触发 `summarize`；头部 `.bh-run` 中文状态 + 失败原因；toast 区分总评失败/取消。
+- 测试/文档：`tests/chapter-analysis-v2.test.mjs` +3、`tests/models.test.mjs` +1、`tests/model-channels.test.mjs` 增加 `/models/test` 断言；`tests/helpers.mjs` mock `chapterReduceTruncateCount`；`tests/ui/real-ui.mjs` 新增总评失败步骤与设置页测试连接截图；新增真实诊断脚本 `tests/smoke/real-summarize-book.mjs`；结构文档/README/CHANGELOG/RELEASE_NOTES/API 等同步。
+
+### 24.3 数据流（总评失败/兜底）
+1. 用户点「立即总评」→ `startSummarize` 创建 `book_analysis`（meta.mode='summarize'）任务 → `_summarize` 读取 done 章节 → `buildReduceChapterPayload`（≤60 章/≤80k 字符）→ 提示词 `basedOn=done 总数`。
+2. reduce 调用 1：32768 + 任务思考强度；`_chatForStage` 成功计 usage，失败若带 usage 也计。若模型错误属预算类 → 调用 2：65536 + thinking off；成功后 `sanitizeBookProfile` 逐字校验等照旧。
+3. 两次都失败 → `ANALYSIS_FAILED`（带 details）→ 任务 runner catch → `_markFailure` 写 lastError/lastRun(failed summarize)/progress → 书页 reload 后显示失败卡（重试总评仍走 summarize）。
+4. 重试成功 → `_finalizeProfile` 写档案/report/lastRun(completed)/lastError null/profileStale false；章节记录全程不动。
+
+### 24.4 真实验证与限制（2027-01-01）
+- 真实复现：2 次调用均 finish=length、8192 reasoning、content 空。
+- 修复后真实总评（用户数据副本）：任务 completed 78.7s；首轮 32768/high 被上游以 `finish_reason=content_filter` 返回空内容（prompt 39,059 / completion 13,279 / reasoning 7,995），预算兜底轮 65536/none 成功（completion 4,563、content 10,438 字符、endsWithBrace），完整档案（S2=10、S6=4、150 例句已嵌入、全局更新成功）；任务 usage calls=2/prompt 78,093/completion 17,842/retries 1/embedding 5 次 2,983 tokens。
+- 真实连接测试 3 次连续成功（820/392/433ms；每次 prompt 11/completion 1，reasoning_tokens 0，max_tokens 64，reasoning_effort none）。
+- 限制：reduce 质量仍受模型/抽样影响；首轮可能因上游安全过滤（content_filter）或预算返回空内容，需依赖第 2 次兜底（多 1 次调用/耗时，仍计入用量）；真实模型输出非确定；`max_tokens=65536` 在 DeepSeek 官方实测接受，其它通道需自行支持（不支持时返回 `MODEL_BAD_REQUEST`）；旧档案/已分析的 failed 章节不会因总评失败被清除。
+

@@ -3,7 +3,7 @@
 ## 职责
 v0.2.0 阶段 2 逐章分析 v2 的自动化测试（`node --test`，mock 上游、临时数据目录）：分组/进度纯函数、S1/S3/S4/S5 单元、逐章提示词，以及逐章分析 E2E（短章合并回填、自动总评、单章/批量重分析、立即总评、stale、取消保留检查点、续跑、重启后继续、reset、降级/重试、并发、总评阶段取消、任务进度节流）。
 
-## 用例清单（13 个）
+## 用例清单（16 个；v0.2.1 新增 3 个见文末增补）
 1. `buildChapterUnits`：相邻短章合并（≤maxBatchChars）、长章独立、关闭合并、`onlyIndexes` 只在指定章节内合并、空章跳过。
 2. `chapterProgress`：done/failed/analyzing/pending/skipped、`allDone`/`percent`。
 3. S1 `styleMetrics`：确定性、对话占比、句长、人称、标点、比喻、章末钩子（省略/疑问/感叹/动作/陈述）、空文本、`aggregateStyleMetrics` 加权与 hook、`chapters` 计数。
@@ -31,3 +31,9 @@ node --test --test-concurrency=1 tests/chapter-analysis-v2.test.mjs
 - `reset` 后取消测试需等任务进度进入 `extracting` 且 `progress ≥ 6` 再取消（避免读取 reset 前旧列表）。
 - 取消后应 `waitUntil` `status==='pending' && !running && lastRun.status==='cancelled'`（`activeForBook` 在 runner 收尾前即返回 null）。
 - 测试不写入真实 `data/`；`restart` 用例显式删除临时目录。
+
+## v0.2.1 增补（3 个用例，共 16 个）
+- 导入新增：`buildReduceChapterPayload`、`REDUCE_MAX_TOKENS=32768`、`REDUCE_RETRY_MAX_TOKENS=65536`、`MAX_REDUCE_RECORD_CHARS=80000`。
+- 用例 14：`buildReduceChapterPayload` 体量自适应——3 章小书不裁剪；120 章、summary 3,000 字每章 → 抽样 <60 且 JSON ≤80,000 字符、`cappedByBudget=true`、均匀升序、去重、保留首尾章（0/119）、只含 reduce 字段（无 cliche/stats）。
+- 用例 15：首轮预算耗尽兜底——mock `chapterReduceTruncateCount=1`（空 content + finish=length + reasoning_tokens=8192）；`taste.reduce` 设 high；批量分析 3 章后立即总评：2 次 reduce 请求，首轮 `max_tokens=32768/reasoning_effort='high'`，次轮 `max_tokens=65536/reasoning_effort='none'`；task completed、`usage.calls=2/retries=1` 且失败轮 39059 prompt/8192 completion 计入；`profile.stats.reduceBudgetFallbackUsed=true/reduceAttempts=2/reduceInputChars>0/basedOnChapters=3/reduceSampledChapters=3`；S2=10 维、S6、四层齐全；lastError null。
+- 用例 16：总评失败状态与重试——先批量+成功总评生成旧档案 → 单章重分析标 stale → `chapterReduceTruncateCount=2` → 立即总评失败：`task.error.code='ANALYSIS_FAILED'`、details `{causeCode:'MODEL_BAD_RESPONSE', attempts:2, basedOn:3, finishReason:'length', truncated:true, budgetFallbackUsed:true, preview(≤201), usage.completionTokens:8192}`；`analysis.lastRun={taskId:failedTaskId,mode:'summarize',selective:false,status:'failed',usage.calls:2,retries:1,usage.completionTokens:16384,chaptersDone:3,chaptersTotal:3,basedOnChapters:3,error.code:'ANALYSIS_FAILED',error.finishReason:'length'}`；`lastError={code:'ANALYSIS_FAILED',mode:'summarize'}`；旧档案保留（overall 不变、profileAvailable=true）、profileStale 仍 true、章节 done=3、canSummarize=true、book.status='analyzed'；再点立即总评成功：lastError null、profileStale false、lastRun completed 指向新任务、章节仍 3、hasProfile true。

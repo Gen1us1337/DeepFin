@@ -97,3 +97,26 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - '_refreshStyleMetrics(bookId, chapters, {mode, analyzedIndexes})'：仅 'analysis.styleMetrics' 为真时计算缺失章节指标并保存 'styleMetrics.json'，返回 '{overall, digest}'。
 - 依赖新增：'styleMetrics.js'、'clicheWords.js'、'sceneTypes.js'（通过 validate）；prompts 新构建器；'extractPlainText' 已在用。
 - 测试：'tests/chapter-analysis-v2.test.mjs'（13）、'tests/style-enhance.test.mjs'（4）、旧 pipeline/projects-api/studio/frontend-api 用例显式 'mode:'whole''；真实冒烟 'tests/smoke/real-chapter-analysis.mjs'。
+
+---
+
+## v0.2.1 增补（大书总评预算/兜底、失败状态一致、失败调用计用量）
+- **根因（真实复现，用户 272 章书副本）**：`taste.reduce` 配置为 `deepseek-flash` 且 `thinking=high`；60 章抽样记录 JSON 约 74,936 字符 → 39,059 prompt tokens；旧代码 `max_tokens:8192` 而 reasoning tokens 计入 `max_tokens`，两次都 `finish_reason=length`、`completion_tokens=8192` 全被 reasoning 耗尽、`content` 为空（usage 含 `reasoning_tokens:8192`）→ 旧错误“模型返回内容为空或结构异常 / JSON 无法解析”。修复后真实首轮（32768/high）遇到上游 `finish_reason=content_filter` 空内容，自动关闭思考+65536 兜底成功（见 docs/CHANGELOG/RELEASE_NOTES）。
+- **新增导出常量**：
+  - `REDUCE_MAX_TOKENS = 32768`（逐章/整本 reduce 首次/默认输出预算；旧值 8192）。
+  - `REDUCE_RETRY_MAX_TOKENS = 65536`（预算相关失败后的重试预算）。
+  - `MAX_REDUCE_RECORD_CHARS = 80000`（逐章 reduce 章节记录 JSON 字符预算）。
+  - `MAX_REDUCE_CHAPTERS = 60` 保留。
+- **新增 `buildReduceChapterPayload(doneList, {maxChapters=MAX_REDUCE_CHAPTERS, maxChars=MAX_REDUCE_RECORD_CHARS}) -> {selected, chapterResults, inputChars, cappedByBudget}`**（导出供测试/诊断）：`toReduceChapterRecord(r)` 只保留 `index/title/sceneType/summary/plotPoints/characters/plotTypes/style/structure/cautions/quotes/anchor`；从 `min(maxChapters, doneList.length)` 开始用 `selectEvenly` 均匀抽样；若 `JSON.stringify(chapterResults).length > maxChars` 按比例减少抽样数（至少 1 章）直到满足预算；`cappedByBudget` 表示因字符预算少抽了章。272 章/74,936 字符时仍抽 60 章（`reduceInputChars` 记录）。
+- **`_summarize` 重试/预算策略**：`maxAttempts = Math.max(2, 1 + retries)`（即使 `maxMapRetries=0` 至少保留一次预算/关闭思考兜底）；每次尝试 `maxTokens = attempt===0 ? 32768 : 65536`。首轮尊重任务/本次 override 的思考强度；若上一轮 `isBudgetRelatedError(err)`（`details.finishReason==='length'`、`details.truncated===true`，或 `MODEL_BAD_RESPONSE` 消息含“内容为空/JSON/截断/结构异常”），重试以 `override = {...原 override, thinking:'off'}` 关闭思考（DeepSeek 官方映射 `reasoning_effort:'none'`），标记 `reduceBudgetFallbackUsed=true`。
+- **profile.stats 新增**：`reduceInputChars`（送入 reduce 的章节记录 JSON 字符数）、`reduceBudgetFallbackUsed`（布尔）；`reduceSampledChapters`、`reduceAttempts` 保留。用户补充/旧档案/降级/引文校验/S2/S6/例句/全局更新逻辑不变。
+- **失败错误 details 增强**：最终抛 `ANALYSIS_FAILED`（文案“逐章总评失败：…”）时 `details = {causeCode, attempts, basedOn, reduceMaxTokens, budgetFallbackUsed, finishReason?, truncated?, contentLength?, preview?, tail?, usage?}`（从最后一次模型错误 details 透传，preview/tail 为脱敏后前/后 200 字，usage 为归一化 tokens，便于排查预算/截断/空内容）。
+- **`_markFailure(bookId, taskId, err, info={usage, startedAt, mode, selective})` 重写**（v0.2.1 取代上方“同旧版”描述）：
+  - 读 `meta`、章节与 `chapter-analyses` 计算 `progress`；`analysis.activeTaskId=null`；
+  - `lastError = {code, message, at, mode?, causeCode?, finishReason?}`（保留旧 `code/message/at`）；
+  - 若传 `usage`：写 `lastRun = {taskId, mode, selective, status:'failed', startedAt, finishedAt, durationMs, usage:usageSnapshot(usage), chaptersDone?, chaptersFailed?, chaptersTotal?, basedOnChapters?(mode=summarize), error:{code,message,causeCode?,finishReason?}}`，因此总评失败后 `lastRun.mode='summarize'/status='failed'`、`taskId` 指向本次失败任务，不再残留旧的 cancelled/chapter lastRun；
+  - `progress` 仅在 mode 为 chapter/summarize 或上次为 chapter 时更新；`status = hasProfile ? 'analyzed' : 'failed'`；不清理章节、不改旧档案、`profileStale` 按浅合并保留之前值（总评失败本身不改变 overdue 判定）。
+  - 调用方：`startAnalysis` 传 `{usage, startedAt, mode:useMode, selective:false}`；`startChapterAnalysis` 传 `{usage, startedAt, mode:'chapter', selective:true}`；`startSummarize` 传 `{usage, startedAt, mode:'summarize', selective:false}`。
+- **失败调用计用量**：`_chatForStage` 在 catch 中若 `err.details.usage` 存在（`_chatOnce` 空内容/`chatJson` JSON 解析失败等模型已返回 usage 的错误）也 `addLlmUsage(usage,{usage:u})`，使失败任务的 `usage.calls/promptTokens/completionTokens` 包含失败调用（如 2 次空内容失败 → calls=2、completionTokens=16384）。网络/鉴权错误没有 usage 不计。
+- **整本 `_runWhole` reduce** 的 `maxTokens` 也由 8192 提升为 `REDUCE_MAX_TOKENS`（其余逻辑不变）。
+- **测试**：`tests/chapter-analysis-v2.test.mjs` 新增 3 个 v0.2.1 用例（buildReduceChapterPayload 体量自适应；首轮空内容/长度截断 → 32768 high → 65536 thinking off 兜底成功、usage 计失败轮；总评两次失败后 lastRun=summarize/failed、旧档案+profileStale 保留、错误 details 含 finishReason/truncated/preview/usage、重试总评成功）；真实诊断脚本见 `structure/tests/smoke-real-summarize-book.md`。

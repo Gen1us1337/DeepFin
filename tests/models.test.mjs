@@ -212,10 +212,84 @@ test('LLMAdapter：chatStream SSE 增量、[DONE]、错误与回退 JSON 响应�
     const tc = await llm.testConnection();
     assert.equal(tc.ok, true);
     assert.equal(tc.model, 'deepseek-flash');
-    assert.equal(upstream.requests.at(-1).body.max_tokens, 16);
+    assert.equal(tc.thinking, 'off');
+    // v0.2.1：连通测试明确关闭思考（DeepSeek 官方 → reasoning_effort:none）并提高 max_tokens，避免思考耗尽输出导致偶发空内容。
+    assert.equal(upstream.requests.at(-1).body.max_tokens, 64);
+    assert.equal(upstream.requests.at(-1).body.reasoning_effort, 'none');
 
     streamMode = 'models-fail';
     await assert.rejects(() => llm.listModels(), (e) => e.code === 'MODEL_AUTH_FAILED');
+  } finally {
+    if (upstream) await upstream.close();
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('v0.2.1 LLMAdapter.testConnection：关闭思考 + max_tokens 64；空内容/长度截断自动重试一次；非固定回复；非思考型通道剥离思考参数后成功；鉴权错误不重试', async () => {
+  const dir = await makeTempDir('llm-connect');
+  let upstream;
+  try {
+    let phase = 'deepseek';
+    let call = 0;
+    upstream = await startMockUpstream(async (rec) => {
+      if (rec.path !== '/v1/chat/completions') return { status: 404, body: {} };
+      call++;
+      if (phase === 'deepseek') {
+        if (call === 1) return { status: 200, body: chatBody('', { model: rec.body.model, finish: 'length', usage: { prompt_tokens: 11, completion_tokens: 64, total_tokens: 75, completion_tokens_details: { reasoning_tokens: 64 } } }) };
+        return { status: 200, body: chatBody('可以连通（非 OK 固定串）', { model: rec.body.model, finish: 'stop' }) };
+      }
+      if (phase === 'legacy-strip') {
+        if (rec.body.reasoning_effort !== undefined || rec.body.enable_thinking !== undefined) {
+          // 只返回通用 400（不含 reasoning 关键词）：依赖 lenientThinkingStrip 剥离思考参数重试
+          return { status: 400, body: { error: { message: 'invalid request body: unexpected field' } } };
+        }
+        return { status: 200, body: chatBody('连上了', { model: rec.body.model, finish: 'stop' }) };
+      }
+      return { status: 401, body: { error: { message: 'bad key' } } };
+    });
+    const settings = await makeSettings(dir, modelEnv(upstream));
+    const llm = new LLMAdapter({ settings, logger: silentLogger });
+
+    // 1) DeepSeek 官方：显式 thinking off → reasoning_effort:'none'；max_tokens:64；首次空内容 finish=length → 自动重试成功；不依赖固定 'OK'
+    const tc = await llm.testConnection();
+    assert.equal(tc.ok, true);
+    assert.equal(tc.thinking, 'off');
+    assert.equal(tc.reply, '可以连通（非 OK 固定串）');
+    assert.equal(tc.finishReason, 'stop');
+    assert.equal(call, 2, '空内容响应应自动重试 1 次');
+    const reqs = upstream.requests.filter((r) => r.path === '/v1/chat/completions');
+    assert.equal(reqs.length, 2);
+    for (const r of reqs) {
+      assert.equal(r.body.max_tokens, 64);
+      assert.equal(r.body.reasoning_effort, 'none');
+      assert.equal(r.body.messages[0].content, '请只回复两个字符：OK');
+    }
+
+    // 2) 非思考型自定义通道拒绝思考参数（通用 400）→ 剥离参数后重试一次成功；仍不带固定回复判定
+    phase = 'legacy-strip';
+    await sleep(350);
+    const before2 = upstream.requests.length;
+    const tc2 = await llm.testConnection({
+      channel: { id: 'ch_plain', name: '非思考通道', provider: 'custom', baseUrl: upstream.baseUrl, apiKey: 'test-connect-key-123456', models: [{ id: 'plain-model', capabilities: ['text'], thinking: false }] },
+      model: 'plain-model',
+    });
+    assert.equal(tc2.ok, true);
+    assert.equal(tc2.reply, '连上了');
+    assert.equal(tc2.thinking, 'off');
+    const reqs2 = upstream.requests.slice(before2).filter((r) => r.path === '/v1/chat/completions');
+    assert.equal(reqs2.length, 2, '被拒后应剥离思考参数重试一次');
+    assert.equal(reqs2[0].body.reasoning_effort, 'none');
+    assert.equal(reqs2[0].body.max_tokens, 64);
+    assert.equal(reqs2[1].body.reasoning_effort, undefined);
+    assert.equal(reqs2[1].body.enable_thinking, undefined);
+    assert.equal(reqs2[1].body.max_tokens, 64);
+
+    // 3) 鉴权失败不重试（只 1 次请求）
+    phase = 'auth';
+    await sleep(350);
+    const before3 = upstream.requests.length;
+    await assert.rejects(() => llm.testConnection({ channel: { id: 'ch_auth', name: '鉴权失败', provider: 'deepseek', baseUrl: upstream.baseUrl, apiKey: 'test-connect-key-123456', models: [{ id: 'deepseek-flash', capabilities: ['text'] }] }, model: 'deepseek-flash' }), (e) => e.code === 'MODEL_AUTH_FAILED');
+    assert.equal(upstream.requests.slice(before3).filter((r) => r.path === '/v1/chat/completions').length, 1, '鉴权错误不应重试');
   } finally {
     if (upstream) await upstream.close();
     await fsp.rm(dir, { recursive: true, force: true });

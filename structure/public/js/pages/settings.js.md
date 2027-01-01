@@ -73,3 +73,7 @@ api.setToken(token);
 - 阈值输入用 '.an-threshold-input'（CSS 宽 110px，无内联 style，满足 CSP 'style-src 'self''）。
 - 其它分区（模型与思考、人设与口吻、外观、自动更新、连接、关于）逻辑不变；任务列表现 16 行（style.fit 在「口味分析」组），文本思考滑条 14 个。
 - 测试：'tests/ui/real-ui.mjs'（设置页 16 任务断言 + 新「分析与文笔」步骤：默认方式切换、并发 2↔3、阈值 1800↔1500、开关不丢阈值、S1/S5 开关、词表 4 词↔恢复默认 99 词；S5 保持开启供后续章节视图验证）。
+
+## v0.2.1 增补
+- 版本兜底常量由 `'0.2.0'` 改为 `'0.2.1'`（`health?.version || appMeta?.version || '0.2.1'`）；设置页布局/通道卡片/测试连接渲染逻辑不变。
+- 通道测试后端 `LLMAdapter.testConnection` 改为关闭思考 + `max_tokens=64` + 空内容重试 1 次；设置页仍在通道卡片显示“文本连接成功（模型 · N ms）”。E2E 截图循环新增 `{light,dark}-settings-channel-test.png`（点击首个通道卡片测试连接成功后的结果）；`tests/ui/real-ui.mjs` 既有通道测试步骤（文本/生图/向量、草稿测试）继续通过。

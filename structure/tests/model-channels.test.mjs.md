@@ -26,3 +26,7 @@ v0.2.0 阶段 1 自动化测试（5 个 `node:test` 用例，全 mock 上游，�
 
 ## v0.2.0 阶段 2 增补
 - 模型目录任务数断言由 15 改为 16，并断言存在 'style.fit'（capability text）；其余通过。
+
+## v0.2.1 增补
+- API 用例末尾（主题读写前）新增：`POST /api/v1/models/test {kind:'text'}` 返回 200/ok=true，并在上游请求中断言该请求与设置页通道测试同实现——`max_tokens===64`、`reasoning_effort==='none'`（custom provider thinking off 映射）。
+- `/channels/test` 的 mock 上游不校验新思考参数；实测 `testConnection` 发送关闭思考参数后 mock 返回 OK，原有 text/image/embedding 三项测试与草稿 `__KEEP__`/缺 Key 断言不变。

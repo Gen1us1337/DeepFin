@@ -109,3 +109,18 @@ await copyWithToast(q.text, '原文例句已复制');
 - 结果最多显示后端 `limit`（默认 100、最大 1000）；前端默认先显示前 50，可展开全部；超过 1000 章不自动分页，由后端 `RESULTS_TRUNCATED` 提示。
 - 排除词语义为过滤含该词的章节（标题/正文）；`minDistinct` 按正文或标题命中的不同关键词数（`matchedDistinct`）；相对分以全书最大 raw 为基准，过滤后最高可见分可能 <100。
 - 不改动既有分析/报告/编辑流程；新增选择器见 `tests/ui/real-ui.mjs` 关键词步骤与 `tests/ui/desktop-smoke.mjs`。
+
+---
+
+## v0.2.1 增补（总评失败/取消状态一致与“重试总评”）
+- **state 新增 `startErrorAction: ''`**：标记发起失败的是 `'analyze'` 还是 `'summarize'`；`startAnalysis`/`startSummarize`/`analyzeOne` 开始时清空，catch 时分别设 `'analyze'`/`'summarize'`；`attachTask` 清空。
+- **`analysisPanelHtml()` 重写错误/取消来源判定**：
+  - 计算 `summaryOutcome`：`startErrorAction==='summarize'`、或 `lastOutcome.mode==='summarize'`、或无 `lastOutcome` 且 `analysis.lastRun.mode==='summarize'` 且状态为 `failed`/`cancelled`（页面刷新后仍能识别）。
+  - `errSource` 增加 `action:'summarize'|'analyze'` 与 `summarize` 标记；标题：总评失败为「总评失败（章节分析已保留）」，发起失败为「无法开始总评」，取消为「总评已取消」；总评上下文的重试按钮为 `data-book-action="summarize"`（主按钮「重试总评」+ 次要「立即总评」），不再错误触发逐章/整本 `analyze`；逐章/整本失败保持原「重试」(analyze)。错误卡 class 增加 `summary-failed-card`。
+  - 总评失败说明明确“已完成的 N 章逐章分析结果完整保留，**不需要重新分析章节**；失败的只是总评。可点「重试总评 / 立即总评」重试；若仍失败请检查模型配置（设置 → 模型与思考 → 口味分析·汇总/总评）或稍后再试。”；模型配置类错误（`isModelConfigError`/`MODEL_AUTH_FAILED`）仍展示「去设置配置模型」。
+  - 取消卡：总评取消显示「总评已取消」+「立即总评」(summarize)，文案说明检查点保留；逐章/整本取消仍为「分析已取消」+「继续分析/重新分析」(analyze)。刷新后若 `lastRun` 为 summarize·cancelled 也显示该卡。
+- **头部上次运行摘要（`.bh-run`）中文化**：`lastRun.status` 映射 `completed/partial/cancelled/failed/interrupted → 完成/部分完成/已取消/失败/已中断`；mode 仍映射 `chapter/whole/summarize → 逐章分析/整本分析/立即总评`；失败时追加“· 原因：{error.message 或 analysis.lastError.message 截 90 字}”。不再直接显示英文 `failed/cancelled`（后端 lastRun 修正后，总评失败显示「上次运行：立即总评 · 失败 · 2 次调用 · … · 原因：逐章总评失败…」）。
+- **章节分析 tab 进度说明（`.ch-summary-card .note-meta`）与失败卡一致**：`chaptersTabHtml()` 新增 `lastSummaryFailed = !running && analysis.lastRun?.mode==='summarize' && status==='failed'`；为真时不再显示“总评已是最新”，改为“上次总评失败：当前报告仍是基于 N 章的旧版本（有旧档案时），已完成的 N 章逐章分析检查点完整保留，不需要重新分析章节；点「立即总评」重试总评。”；重试成功后 lastRun 变为 completed 且恢复“总评已是最新”。E2E 失败状态步骤同时断言 `.ch-summary-card` 含“上次总评失败/不需要重新分析章节”且不含“总评已是最新”。
+- **`handleTaskDone(t)`**：`state.lastOutcome = {status, error, mode: t.meta?.mode || state.task?.meta?.mode || null}`；失败 toast：总评失败追加“（章节分析已保留，可重试总评）”；取消 toast 区分总评/分析。
+- **刷新/旧状态一致性**：总评失败后 reloadData 得到的 `analysis.lastError`+`lastRun(summarize,failed)` 也能渲染失败卡；`analysis.profileStale` 由后端保留，不因总评失败误标；`profileAvailable` 存在时头部仍为「已分析」tag（`statusTag` 逻辑未改），章节进度数显示在失败说明/章节 tab。
+- **E2E**：`tests/ui/real-ui.mjs` 新增「总评失败状态（v0.2.1）」步骤（mock 两次空内容/`finish_reason=length` → 断言失败卡文案/头部「立即总评 · 失败 · 2 次调用」/旧档案与章节进度保留/`lastRun.mode=summarize,status=failed,taskId=latestTask.id,usage.calls=2,retries=1`/`lastError.mode=summarize` → 截图 `book-summary-failed.png` → 点失败卡「重试总评」→ 仅 +1 次 reduce 成功、不重跑章节、状态恢复）；截图循环新增设置页通道测试成功截图 `${theme}-settings-channel-test.png`。

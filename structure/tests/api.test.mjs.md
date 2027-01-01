@@ -31,3 +31,6 @@ const sse = await readSse(`${ctx.base}/api/v1/tasks/${taskId}/events`, { until: 
 ### 增补（v0.2.0）
 - 健康检查版本断言更新为 `0.2.0`（package.json 升版）；其余断言不变。新增模型/通道相关 API 测试在 `tests/model-channels.test.mjs`（见对应文档）。
 
+## v0.2.1 增补
+- 健康检查 `health.body.data.version` 断言更新为 `0.2.1`（`package.json` 升版）；其余断言不变。
+

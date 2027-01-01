@@ -19,6 +19,15 @@ import { chapterRef } from './chunker.js';
 export const MAX_REDUCE_BLOCKS = 24;
 /** 逐章总评最多送入 reduce 的章节数（更多时均匀抽样，控制 token）。 */
 export const MAX_REDUCE_CHAPTERS = 60;
+/**
+ * 逐章总评默认/兜底输出预算（v0.2.1）：
+ * - 思考型模型（如 DeepSeek flash thinking=high）的 reasoning tokens 计入 max_tokens；旧值 8192 会被思考耗尽导致 content 为空/finish_reason=length。
+ * - 首次尝试用 32768；若仍因预算/截断/空内容失败，重试改用 65536 并关闭思考（thinking:'off'）保证输出完整 JSON。
+ */
+export const REDUCE_MAX_TOKENS = 32768;
+export const REDUCE_RETRY_MAX_TOKENS = 65536;
+/** 逐章总评送入 reduce 的章节记录 JSON 字符预算（按体量自适应抽样；默认 60 章，记录过大时减少抽样章数）。 */
+export const MAX_REDUCE_RECORD_CHARS = 80000;
 /** 整本模式：判定为“继续也无意义”的致命错误码（直接终止整个分析任务）。 */
 const FATAL_CODES = new Set([ErrorCodes.MODEL_NOT_CONFIGURED, ErrorCodes.MODEL_AUTH_FAILED, ErrorCodes.MODEL_RATE_LIMITED]);
 /** 逐章模式：鉴权/未配置为致命错误；限流与上游错误仅影响该批并退避重试（LLMAdapter 内置重试）。 */
@@ -30,6 +39,46 @@ function selectEvenly(list, max) {
   const out = [];
   for (let i = 0; i < max; i++) out.push(list[Math.round((i * (list.length - 1)) / (max - 1))]);
   return out;
+}
+
+/** 把章节分析记录裁剪为逐章 reduce 提示词所需的字段（去掉 cliche/stats/attempts 等无关负载）。 */
+function toReduceChapterRecord(r) {
+  return {
+    index: r.index, title: r.title || '', sceneType: r.result.sceneType, summary: r.result.summary,
+    plotPoints: r.result.plotPoints, characters: r.result.characters, plotTypes: r.result.plotTypes,
+    style: r.result.style, structure: r.result.structure, cautions: r.result.cautions, quotes: r.result.quotes, anchor: r.result.anchor,
+  };
+}
+
+/**
+ * 逐章总评的自适应抽样：最多 maxChapters 章，且章节记录 JSON 不超过 maxChars 字符（按体量减少采样，避免超出上下文/输出预算）。
+ * @returns {{selected:object[], chapterResults:object[], inputChars:number, cappedByBudget:boolean}}
+ */
+export function buildReduceChapterPayload(doneList, { maxChapters = MAX_REDUCE_CHAPTERS, maxChars = MAX_REDUCE_RECORD_CHARS } = {}) {
+  const list = Array.isArray(doneList) ? doneList : [];
+  const total = list.length;
+  if (total === 0) return { selected: [], chapterResults: [], inputChars: 0, cappedByBudget: false };
+  const normalCount = Math.min(maxChapters, total);
+  let count = normalCount;
+  let selected = [];
+  let chapterResults = [];
+  let inputChars = 0;
+  for (;;) {
+    selected = selectEvenly(list, count);
+    chapterResults = selected.map(toReduceChapterRecord);
+    inputChars = JSON.stringify(chapterResults).length;
+    if (inputChars <= maxChars || count <= 1) break;
+    const next = Math.max(1, Math.min(count - 1, Math.floor(count * maxChars / inputChars)));
+    count = next;
+  }
+  return { selected, chapterResults, inputChars, cappedByBudget: selected.length < normalCount };
+}
+
+/** 判断错误是否可能与输出预算/思考 token 耗尽/截断有关（用于决定重试时关闭思考并提高预算）。 */
+function isBudgetRelatedError(err) {
+  const d = err?.details || {};
+  if (d.finishReason === 'length' || d.truncated === true) return true;
+  return isAppError(err) && err.code === ErrorCodes.MODEL_BAD_RESPONSE && /内容为空|JSON|截断|结构异常/.test(String(err?.message || ''));
 }
 
 function compareCandidate(a, b) {
@@ -263,7 +312,7 @@ export class BookAnalyzer {
             await this._markCancelled(bookId, ctrl.taskId, { usage, startedAt, mode: useMode }).catch((e) => this.logger?.warn?.('记录分析取消状态出错', { message: e?.message }));
             throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
           }
-          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录分析失败状态出错', { message: e?.message }));
+          await this._markFailure(bookId, ctrl.taskId, err, { usage, startedAt, mode: useMode, selective: false }).catch((e) => this.logger?.warn?.('记录分析失败状态出错', { message: e?.message }));
           throw err;
         }
       });
@@ -309,7 +358,7 @@ export class BookAnalyzer {
             await this._markCancelled(bookId, ctrl.taskId, { usage, startedAt, mode: 'chapter', selective: true }).catch((e) => this.logger?.warn?.('记录章节分析取消状态出错', { message: e?.message }));
             throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
           }
-          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录章节分析失败状态出错', { message: e?.message }));
+          await this._markFailure(bookId, ctrl.taskId, err, { usage, startedAt, mode: 'chapter', selective: true }).catch((e) => this.logger?.warn?.('记录章节分析失败状态出错', { message: e?.message }));
           throw err;
         }
       });
@@ -354,7 +403,7 @@ export class BookAnalyzer {
             await this._markCancelled(bookId, ctrl.taskId, { usage, startedAt, mode: 'summarize' }).catch((e) => this.logger?.warn?.('记录总评取消状态出错', { message: e?.message }));
             throw new AppError(ErrorCodes.TASK_CANCELLED, '分析已取消', { status: 499 });
           }
-          await this._markFailure(bookId, ctrl.taskId, err).catch((e) => this.logger?.warn?.('记录总评失败状态出错', { message: e?.message }));
+          await this._markFailure(bookId, ctrl.taskId, err, { usage, startedAt, mode: 'summarize', selective: false }).catch((e) => this.logger?.warn?.('记录总评失败状态出错', { message: e?.message }));
           throw err;
         }
       });
@@ -396,21 +445,74 @@ export class BookAnalyzer {
     await this.bookStore.updateMeta(bookId, { status: hasProfile ? 'analyzed' : 'pending', analysis });
   }
 
-  async _markFailure(bookId, taskId, err) {
+  /**
+   * 任务失败收尾（v0.2.1）：如实写 lastError、lastRun（mode/status:'failed'/用量/耗时/失败原因）与章节进度；
+   * 不清理章节检查点、不改写旧档案（profileStale 保持之前逻辑）；旧 code 顶层的错误信息仍保留。
+   * @param {string} bookId
+   * @param {string} taskId
+   * @param {any} err
+   * @param {{usage?:object, startedAt?:number, mode?:string, selective?:boolean}} [info]
+   */
+  async _markFailure(bookId, taskId, err, info = {}) {
     let hasProfile = false;
     try { hasProfile = Boolean(await this.bookStore.getProfile(bookId)); } catch { hasProfile = false; }
+    let meta = null;
+    try { meta = await this.bookStore.getMeta(bookId); } catch { meta = null; }
+    const prev = meta?.analysis || {};
+    const mode = info.mode || prev.lastMode || prev.mode || 'whole';
+    let progress = null;
+    let doneCount = null;
+    if (info.mode === 'chapter' || info.mode === 'summarize' || prev.lastMode === 'chapter' || prev.mode === 'chapter') {
+      try {
+        const chapters = await this._plainChapters(bookId);
+        const analyses = await this.bookStore.getChapterAnalyses(bookId);
+        progress = chapterProgress(chapters, analyses);
+        doneCount = progress.done;
+      } catch { progress = null; }
+    }
+    const nowIso = this.now().toISOString();
     const code = isAppError(err) ? err.code : ErrorCodes.ANALYSIS_FAILED;
     const message = String(err?.message || err || '分析失败');
-    await this.bookStore.updateMeta(bookId, {
-      status: hasProfile ? 'analyzed' : 'failed',
-      analysis: { activeTaskId: null, lastError: { code, message, at: this.now().toISOString() } },
-    });
+    const causeCode = err?.details?.causeCode || null;
+    const finishReason = err?.details?.finishReason ?? null;
+    const analysis = {
+      activeTaskId: null,
+      lastError: {
+        code, message, at: nowIso,
+        ...(info.mode ? { mode: info.mode } : {}),
+        ...(causeCode ? { causeCode } : {}),
+        ...(finishReason ? { finishReason } : {}),
+      },
+    };
+    if (progress && (info.mode === 'chapter' || info.mode === 'summarize')) {
+      analysis.progress = { done: progress.done, failed: progress.failed, pending: progress.pending, total: progress.total, need: progress.need, percent: progress.percent };
+    }
+    if (info.usage) {
+      analysis.lastRun = {
+        taskId, mode, selective: Boolean(info.selective), status: 'failed',
+        startedAt: Number.isFinite(info.startedAt) ? new Date(info.startedAt).toISOString() : null,
+        finishedAt: nowIso,
+        durationMs: Number.isFinite(info.startedAt) ? Math.max(0, Date.now() - info.startedAt) : null,
+        usage: usageSnapshot(info.usage),
+        ...(progress ? { chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total } : {}),
+        ...(mode === 'summarize' && doneCount != null ? { basedOnChapters: doneCount } : {}),
+        error: { code, message, ...(causeCode ? { causeCode } : {}), ...(finishReason ? { finishReason } : {}) },
+      };
+    }
+    await this.bookStore.updateMeta(bookId, { status: hasProfile ? 'analyzed' : 'failed', analysis });
   }
 
   async _chatForStage(messages, { maxTokens, taskId, override, temperature, label, signal, usage }) {
-    const res = await this.llm.chatJson({ messages, taskId, override: override || null, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
-    addLlmUsage(usage, res);
-    return res;
+    try {
+      const res = await this.llm.chatJson({ messages, taskId, override: override || null, temperature, maxTokens, timeoutMs: 180000, retries: 1, signal });
+      addLlmUsage(usage, res);
+      return res;
+    } catch (err) {
+      // v0.2.1：模型已返回 usage 但内容为空/JSON 无法解析时，也把这次调用计入用量（否则失败任务的 lastRun 少计调用与 tokens）。
+      const u = err?.details?.usage;
+      if (u && (u.promptTokens !== undefined || u.completionTokens !== undefined)) addLlmUsage(usage, { usage: u });
+      throw err;
+    }
   }
 
   /** S1：计算并保存逐章文笔指标（仅开启时）；返回 {overall, digest}（无指标返回 {overall:null,digest:''}）。 */
@@ -541,7 +643,7 @@ export class BookAnalyzer {
       reduceAttempts++;
       if (attempt > 0) { totals.reduceAttempts++; usage.retries++; }
       try {
-        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal, usage });
+        const res = await this._chatForStage(reduceMessages, { maxTokens: REDUCE_MAX_TOKENS, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal, usage });
         const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || null, blockCount: successes.length });
         cleaned.model = res.model || null;
         if (compareCandidate(cleaned, reduceBest)) reduceBest = cleaned;
@@ -810,7 +912,8 @@ export class BookAnalyzer {
     const cfg = this.settings.getEffective();
     const an = cfg.analysis;
     const retries = Math.max(0, Math.min(3, Number(an.maxMapRetries ?? 1)));
-    const maxAttempts = 1 + retries;
+    // v0.2.1：逐章总评至少保留 1 次“预算/关闭思考”兜底尝试（即使 maxMapRetries=0），避免思考型模型耗尽 max_tokens 后直接失败。
+    const maxAttempts = Math.max(2, 1 + retries);
     const temperature = Number.isFinite(an.temperature) ? an.temperature : 0.2;
     const nowIso = () => this.now().toISOString();
 
@@ -836,24 +939,35 @@ export class BookAnalyzer {
     const existingGlobal = await this.globalTaste.injectionProfile();
     const existingProfileText = formatExistingProfile(existingGlobal);
     const supplement = String(meta.analysis?.supplement || '').trim();
-    const selected = selectEvenly(doneList, MAX_REDUCE_CHAPTERS);
-    if (doneList.length > selected.length) warningsAll.push(`已分析章节较多（${doneList.length} 章），总评时均匀抽取了 ${selected.length} 章送入 reduce 提示词`);
-    const chapterResults = selected.map((r) => ({
-      index: r.index, title: r.title || '', sceneType: r.result.sceneType, summary: r.result.summary,
-      plotPoints: r.result.plotPoints, characters: r.result.characters, plotTypes: r.result.plotTypes,
-      style: r.result.style, structure: r.result.structure, cautions: r.result.cautions, quotes: r.result.quotes, anchor: r.result.anchor,
-    }));
+    // v0.2.1：按章节记录体量自适应抽样（最多 60 章 / JSON ≤80,000 字符），避免一次性把超大记录塞给 reduce。
+    const reducePayload = buildReduceChapterPayload(doneList, { maxChapters: MAX_REDUCE_CHAPTERS, maxChars: MAX_REDUCE_RECORD_CHARS });
+    const selected = reducePayload.selected;
+    if (doneList.length > selected.length) {
+      warningsAll.push(reducePayload.cappedByBudget
+        ? `已分析章节较多（${doneList.length} 章，章节记录体量较大），总评按字符预算（≤${MAX_REDUCE_RECORD_CHARS} 字符）均匀抽取了 ${selected.length} 章送入 reduce 提示词`
+        : `已分析章节较多（${doneList.length} 章），总评时均匀抽取了 ${selected.length} 章送入 reduce 提示词`);
+    }
+    const chapterResults = reducePayload.chapterResults;
     const reduceMessages = buildChapterReduceMessages({
       bookTitle: meta.title, chapterResults, basedOn: doneList.length, totalChapters: allChapters.length,
       existingProfile: existingProfileText, userSupplement: supplement, metricsDigest: metricsInfo.digest,
     });
-    let reduceBest = null; let reduceLastErr = null; let reduceAttempts = 0;
+    let reduceBest = null; let reduceLastErr = null; let reduceAttempts = 0; let reduceBudgetFallbackUsed = false;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       reduceAttempts++;
       if (attempt > 0) usage.retries++;
       checkAborted();
+      // 首次：按任务思考强度 + 32k 输出预算（DeepSeek flash high 的 reasoning 计入 max_tokens，8k 会被全部耗尽）。
+      // 若上一次失败与预算/截断/空内容/JSON 解析相关：重试关闭思考（thinking:'off'）+ 64k 预算，保证能输出完整 JSON。
+      const budgetRelated = attempt > 0 && isBudgetRelatedError(reduceLastErr);
+      const attemptMaxTokens = attempt === 0 ? REDUCE_MAX_TOKENS : REDUCE_RETRY_MAX_TOKENS;
+      let attemptOverride = override.reduce || null;
+      if (budgetRelated) {
+        attemptOverride = { ...(attemptOverride || {}), thinking: 'off' };
+        reduceBudgetFallbackUsed = true;
+      }
       try {
-        const res = await this._chatForStage(reduceMessages, { maxTokens: 8192, taskId: 'taste.reduce', override: override.reduce || null, temperature, signal, usage });
+        const res = await this._chatForStage(reduceMessages, { maxTokens: attemptMaxTokens, taskId: 'taste.reduce', override: attemptOverride, temperature, signal, usage });
         const cleaned = sanitizeBookProfile(res.data, { bookTitle: meta.title, validator, userSupplement: supplement, model: res.model || null, blockCount: doneList.length });
         cleaned.model = res.model || null;
         if (compareCandidate(cleaned, reduceBest)) reduceBest = cleaned;
@@ -862,12 +976,28 @@ export class BookAnalyzer {
         checkAborted();
         reduceLastErr = err;
         if (isAppError(err) && FATAL_CODES.has(err.code)) throw err;
-        this.logger?.warn?.('逐章总评失败/无效，准备重试', { bookId, attempt: attempt + 1, code: err?.code, message: err?.message });
+        this.logger?.warn?.('逐章总评失败/无效，准备重试', {
+          bookId, attempt: attempt + 1, code: err?.code, message: err?.message,
+          finishReason: err?.details?.finishReason ?? null, maxTokens: attemptMaxTokens, thinkingOffFallback: budgetRelated,
+        });
       }
     }
     if (!reduceBest) {
       const code = reduceLastErr?.code || ErrorCodes.MODEL_BAD_RESPONSE;
-      throw new AppError(ErrorCodes.ANALYSIS_FAILED, `逐章总评失败：${reduceLastErr?.message || '模型未返回有效结果'}`, { status: 502, details: { causeCode: code, attempts: reduceAttempts, basedOn: doneList.length } });
+      const lastDetails = reduceLastErr?.details || {};
+      const causeDetails = {};
+      // 保留可排查细节（finishReason、是否截断、前 200 字/尾部、长度、usage）到 errors.details；模型原文预览已由 LLMAdapter 脱敏。
+      for (const k of ['finishReason', 'truncated', 'contentLength', 'preview', 'tail', 'usage']) {
+        if (lastDetails[k] !== undefined) causeDetails[k] = lastDetails[k];
+      }
+      throw new AppError(ErrorCodes.ANALYSIS_FAILED, `逐章总评失败：${reduceLastErr?.message || '模型未返回有效结果'}`, {
+        status: 502,
+        details: {
+          causeCode: code, attempts: reduceAttempts, basedOn: doneList.length,
+          reduceMaxTokens: reduceBudgetFallbackUsed ? REDUCE_RETRY_MAX_TOKENS : REDUCE_MAX_TOKENS,
+          budgetFallbackUsed: reduceBudgetFallbackUsed, ...causeDetails,
+        },
+      });
     }
     checkAborted();
 
@@ -893,6 +1023,7 @@ export class BookAnalyzer {
       user_supplement_applied: Boolean(reduceBest.profile.user_supplement_applied), userSupplement: supplement,
       stats: {
         mode: 'chapter', basedOnChapters: doneList.length, totalChapters: allChapters.length, reduceSampledChapters: selected.length,
+        reduceInputChars: reducePayload.inputChars, reduceBudgetFallbackUsed,
         chaptersFailed: progress.failed, chaptersDegraded: degradedChapters, chapterQuotesKept, chapterQuotesDropped,
         quotesTotal: reduceBest.stats.quotesTotal || 0, quotesKept: reduceBest.stats.quotesKept || 0, quotesDropped: reduceBest.stats.quotesDropped || 0,
         entriesTotal: reduceBest.stats.entriesTotal || 0, entriesKept: reduceBest.stats.entriesKept || 0, entriesDropped: reduceBest.stats.entriesDropped || 0,

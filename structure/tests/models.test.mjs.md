@@ -1,7 +1,7 @@
 # tests/models.test.mjs
 
 ## 职责 / 覆盖范围
-模型适配层测试（6 个用例，全部使用本地 mock 上游 `startMockUpstream`，不连外网）：
+模型适配层测试（7 个用例，全部使用本地 mock 上游 `startMockUpstream`，不连外网）：
 - `LLMAdapter`：未配置 `MODEL_NOT_CONFIGURED`；`chat` 请求格式/响应解析/用量/鉴权头；`chatJson` 对代码围栏 JSON 的容错、`response_format` 传递、上游不支持时自动去参数重试、非 JSON/空内容 `MODEL_BAD_RESPONSE`；错误归一化（401→AUTH、429→RATE_LIMITED、400→BAD_REQUEST、500 重试 1 次后成功、60ms 超时→TIMEOUT、连接拒绝→NETWORK、脱敏不含密钥）；`chatStream` SSE 增量/完成/JSON 非 SSE 回退/401/流内 error 事件；`listModels`/`testConnection`。
 - `EmbeddingAdapter`：分批（batchSize 2）、乱序 index 按 index 归位、维度不一致 `MODEL_BAD_RESPONSE`、鉴权头、`provider='local'` 与缺 key → `EMBEDDING_NOT_CONFIGURED`、空数组、空串校验、`testConnection`。
 - `ImageAdapter`：b64_json 与 URL 下载保存本地（PNG 字节一致）、`image_size`/`X-Enable-Watermark: 0`/`negative_prompt`/`seed`/`batch_size` 请求体校验、备用模型回退与 `fallbackUsed`、坏数据/400 失败、参数校验、`listModels`/`testConnection`（仅列模型不发图）、未配置错误。
@@ -28,3 +28,10 @@ await llm.testConnection(); // { ok:true, model:'deepseek-flash', reply:'OK', �
 
 ## 限制 / 备注
 mock 上游不验证真实 OpenAI 兼容性细节（字段/流格式按 DeepSeek/OpenAI 文档编写）；真实连通性由 `tests/smoke/real-api.mjs` 验证（文本与 embedding；画图仅未真实调用）。超时/重试测试用真实短定时器（400ms 退避），总耗时约 1s。
+
+## v0.2.1 增补
+- 既有 `LLMAdapter.chatStream…testConnection` 用例断言：`tc.thinking==='off'`、请求体 `max_tokens===64`、`reasoning_effort==='none'`（旧 16/无思考参数）。
+- 新增用例「v0.2.1 LLMAdapter.testConnection：关闭思考 + max_tokens 64；空内容/长度截断自动重试一次；非固定回复；非思考型通道剥离思考参数后成功；鉴权错误不重试」：
+  1. DeepSeek 官方（mock）：首次空 content + finish=length + usage reasoning_tokens=64 → 300ms 后自动重试成功；返回非固定串“可以连通（非 OK 固定串）”，`reply` 原样（非“OK”也成功）、`thinking:'off'`、`finishReason:'stop'`；2 次请求均 `max_tokens=64`、`reasoning_effort='none'`、消息为「请只回复两个字符：OK」。
+  2. 非思考型自定义通道：请求只要带 `reasoning_effort`/`enable_thinking` 就返回通用 400（错误文本不含 reasoning 关键字，验证 `lenientThinkingStrip`）→ 剥离参数后第 2 次成功；首请求 `reasoning_effort='none'`，次请求无思考参数；`reply='连上了'`。
+  3. 401：直接 `MODEL_AUTH_FAILED`，仅 1 次请求不重试。

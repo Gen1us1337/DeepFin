@@ -399,3 +399,51 @@ node tests/ui/desktop-smoke.mjs  # 6 步打包 exe 自测（~40s）
 - 重新打包 v0.2.0 后运行 `npm.cmd run smoke:desktop`（详见 `docs/DESKTOP.md §12` 与 `structure/tests/ui/desktop-smoke.mjs.md`）：在真实 exe 中校验圆角自绘标题栏、单书页关键词 tab 本地检索（无模型 Key 也可用）、设置页新布局（通道/16 任务/分析与文笔）、退出释放端口。
 - 构建注意：若环境通过本机代理访问外网，electron-builder 下载/解包可能受代理影响；本机验证时清除 `HTTP(S)_PROXY` 后直连构建正常。若构建被手动中断，`%TEMP%\eb-dl-*.lock.lock` 残留锁会让下一次构建等待约 10 分钟；确认无构建进程后删除该锁再重跑（或等待 stale）。`ELECTRON_RUN_AS_NODE=1` 需清除，避免 Electron 退化为 Node。
 
+---
+
+## 20. v0.2.1：缺陷修复的测试、真实验收与发布核查
+
+### 20.1 自动化测试（mock，不花钱）
+```powershell
+npm.cmd test                                      # 127 用例（原 123 + chapter-analysis 3 + models 1）
+node --test tests/chapter-analysis-v2.test.mjs    # 16 用例（含 v0.2.1 预算兜底/失败状态/自适应抽样）
+node --test tests/models.test.mjs tests/model-channels.test.mjs  # 连接测试/路由共用
+```
+- `tests/helpers.mjs`：`chapterReduceTruncateCount` 模拟上游 `finish_reason=length` + 空 content + `usage.completion_tokens_details.reasoning_tokens=8192`（失败轮也带 usage）。
+- `tests/chapter-analysis-v2.test.mjs` 新增 3 用例：① `buildReduceChapterPayload` 体量自适应（120 章大记录减少抽样且 ≤80,000 字符）；② 1 次截断 → 首轮 32768/high、次轮 65536/none 兜底成功、`usage.calls=2/retries=1` 且失败轮 usage 计入、`profile.stats.reduceBudgetFallbackUsed=true`；③ 2 次截断 → 总评失败 `lastRun={mode:'summarize',status:'failed',usage:{calls:2,retries:1,completionTokens:16384},taskId:最新失败任务}`、`lastError.mode='summarize'`、旧档案与 `profileStale=true` 保留、错误 details 含 finishReason/truncated/budgetFallbackUsed/preview/usage、错误 preview ≤201 字；重试总评成功清除失败状态。
+- `tests/models.test.mjs` 新增 1 用例：`testConnection` 首轮空内容 finish=length → 300ms 后重试成功且回复非固定 OK；请求体 `max_tokens=64`/`reasoning_effort='none'`；非思考型自定义通道用不含 reasoning 关键词的通用 400 拒绝思考参数 → lenient 剥离后成功；401 仅 1 次请求不重试。`tests/model-channels.test.mjs` 追加 `/api/v1/models/test` 请求使用相同实现（`max_tokens=64`/`reasoning_effort='none'`）。
+- 版本断言：`tests/api.test.mjs` 的 health.version、`tests/projects-api.test.mjs` 的 User-Agent/currentVersion 更新为 0.2.1（`tests/creation.test.mjs` 中的 0.1.0/0.2.0 夹具保留）。
+- 期望：`127/127` 通过。
+
+### 20.2 真实总评诊断/验收（会调用真实模型、产生费用）
+```powershell
+# 1) 复制用户数据副本（绝不清/不改原始 data）
+Copy-Item -Recurse -Force 'dist\data' 'tests\.tmp\verify-v021\data'
+# 2) 运行真实总评（--update-global 同时验证 03 全局更新；--max-calls 为文本调用硬上限）
+node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --book b_mybtm5dr_3006d504ca --update-global --max-calls 5
+```
+- 脚本安全：拒绝 `--data` 指向 `dist/data` 或 `data/`；包装真实 fetch 仅记录脱敏元数据（模型/max_tokens/思考参数/finishReason/usage/contentLength/head/tail/endsWithBrace），不打印密钥/全文；结果写 gitignored `tests/smoke/last-summarize-result.json`。
+- 修复前复现（`tests/.tmp/repro-v021/data`，`--max-calls 2`，无 `--update-global`）：2 次 `finish_reason=length`、`max_tokens=8192`、`prompt_tokens=39059`、`completion_tokens=8192`、`reasoning_tokens=8192`、`contentLen=0`；任务 failed（约 57.6s），错误文案“文本模型返回内容为空或结构异常”，details `{causeCode:'MODEL_BAD_RESPONSE',attempts:2,basedOn:272}`。
+- 修复后验收（全新副本 `tests/.tmp/verify-v021/data`，`--update-global --max-calls 5`）：任务 `t_mycclcm4_82991c271a2b` completed，78.7s；首轮 32768/high → 上游 `finish_reason=content_filter`/content 空（prompt 39,059 / completion 13,279 / reasoning 7,995），自动切 65536/none → stop、completion 4,563、contentLen 10,438、endsWithBrace；`task.result.usage={calls:2,promptTokens:78093,completionTokens:17842,retries:1,embeddingCalls:5,embeddingTokens:2983}`；例句 150/150 已嵌入（5 批，2,983 prompt tokens）；全局 updated（books=1）；档案四层 6/4/5/1、plot_type_profiles 5、S2 10 维、S6 4 项、styleMetrics true；`reduceSampledChapters=60/reduceInputChars=74940/reduceBudgetFallbackUsed=true/reduceAttempts=2`；quotesKept 66/76、entriesKept 35/38、chaptersDegraded 8；lastError null、profileStale false。详见 `structure/tests/smoke-real-summarize-book.md`。
+- 文本调用总计（本轮，含诊断）：修复前复现 2 次 + max_tokens 探测 3 次（16384/32768/65536，各 11/1 tokens，thinking off）+ 修复后真实总评 5 次（2 次 reduce：39,059/13,279、39,034/4,563；2 次人设口吻/说明类 4k：579/122、581/111；1 次全局 03：2,605/1,090）+ 测试连接真实 3 次（各 11/1）；embedding 5 批共 2,983 prompt tokens。所有真实调用均在用户数据副本或独立小探针上，原始 `dist/data` 未被写入。
+
+### 20.3 真实测试连接（官方 DeepSeek，3 次）
+- 使用副本 `tests/.tmp/repro-v021/data` 的已保存通道配置（不打印 Key），启动服务后连续 `POST /api/v1/channels/test {channelId:'ch_text',kind:'text'}` 3 次：HTTP 200、ok=true、reply=OK、model=deepseek-flash、thinking=off、finishReason=stop、usage `{promptTokens:11, completionTokens:1, totalTokens:12, reasoningTokens:0}`；耗时 820/392/433ms；上游请求体均 `max_tokens=64`、`reasoning_effort:'none'`、reasoning_tokens=0。
+- 复跑方法：在副本上启动 `createApp({dataDir:副本})`，包装 `app.services.llm.fetchImpl` 仅记录请求体的 `max_tokens` 与 `reasoning_effort`，循环 3 次调用上述 API（不打印 Key/正文）。
+
+### 20.4 浏览器 E2E（mock）
+- `node tests/ui/real-ui.mjs`：**39/39 步通过，206.7s**；截图循环 45 张 + 步骤内 `book-summary-failed.png` 1 张 = **46 张浏览器截图**；运行期 JS 异常 0 / console.error 0 / CSP 违规 0。
+- 新步骤验证：总评两次失败 → `.summary-failed-card` 文案/「重试总评」按钮（`data-book-action="summarize"`）+ 头部「立即总评 · 失败 · 2 次调用」+ `.ch-summary-card` 显示「上次总评失败/不需要重新分析章节」且不含“总评已是最新”/旧档案与 3 章进度保留/`lastRun.mode='summarize'`、status failed、taskId=latestTask、usage.calls=2、retries=1/`lastError.mode='summarize'`/章节调用不增加 → 关闭残留 toast 后截图 → 点「重试总评」→ reduce +1 成功、lastError null、不重跑章节。
+- 设置页截图循环新增 `{light,dark}-settings-channel-test.png`：点击首个通道卡片「测试连接」，等待 `.channel-test-out .test-result.ok`。
+- 最终 `docs/screenshots/` 共 57 张 = 46 张浏览器截图 + 5 张最终 exe 桌面实测（同名更新）+ 6 张开发模式 Electron 窗口截图（`desktop-window-*`，历史保留）；`_fail.png` 已清理。
+
+### 20.4b 桌面最终 exe（v0.2.1，副本目录，不写用户 dist\data）
+- 复制 `dist\知鱼 DeepFin.exe`（0.2.1.0）与 `dist\DeepFin-0.2.1-portable.exe` 到 `tests\.tmp\desktop-exe-v021\`；执行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v021\知鱼 DeepFin.exe"`。
+- 结果：**9/9 步通过，45.3s**（启动/解压窗口 26,114ms）；`ok=true`；`pageErrors` JS 0 / console.error 0 / CSP 0；数据目录为副本 `tests\.tmp\desktop-exe-v021\data`（`packaged=true, portableMode=true`），仅监听 127.0.0.1:8787；步骤覆盖圆角标题栏+3 窗口按钮、真实导入 TXT、单书页三 tab + 关键词本地检索（无模型 Key）、设置页新布局（2 通道卡片/16 任务/14 滑条/分析与文笔）、创作台、画图工坊、关闭退出（exit 0）与端口释放。5 张 `desktop-exe-*.png` 已更新；测试自建 data/.deepfin-runtime 清理（Test-Path False）；原 `dist\data` 未写入（无 profile，lastRun=chapter/cancelled，meta mtime 09:48:37 未变）。
+- 限制：未重跑 `desktop-dev.mjs`；NSIS 未自动化安装验证；`desktop-smoke` 不连真实模型；`smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords` 未重跑。
+
+### 20.5 发布前检查 / 已知限制
+- 版本：`package.json` 0.2.1、`package-lock.json` 根版本 0.2.1、启动器程序集/文件版本 0.2.1.0、`public/js/pages/settings.js` 兜底版本 0.2.1；健康检查与更新检查 User-Agent/currentVersion 断言同步。
+- 不推 GitHub、不建 Release；`dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*` 不入库；提交前做 `git status`、staged 路径与全历史密钥扫描（不打印真实值）。
+- 已知限制：真实总评首轮可能被上游安全过滤/预算问题返回空内容，需第 2 次兜底（多 1 次模型调用与耗时）；`max_tokens=65536` 依赖通道支持；`maxMapRetries=0` 时仍保留一次预算兜底（与旧“0 重试”语义略有差异）；连接测试固定关闭思考，不能用于测试通道“思考模式输出质量”；NSIS 安装包仍未自动化安装验证；`smoke:release` 等历史真实冒烟未重跑。
+

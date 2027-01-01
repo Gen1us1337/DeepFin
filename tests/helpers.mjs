@@ -506,6 +506,17 @@ export function createTasteMockHandler({ state = {} } = {}) {
       state.lastChapterReducePrompts = state.lastChapterReducePrompts || [];
       state.lastChapterReducePrompts.push({ sys, user });
       if (state.chapterReduceFailCount > 0) { state.chapterReduceFailCount--; return { status: 500, body: { error: { message: 'mock chapter reduce failure' } } }; }
+      // v0.2.1：模拟思考型模型耗尽输出预算（finish_reason=length、content 为空、usage 含 reasoning_tokens）——用于测试预算兜底与失败状态。
+      if (state.chapterReduceTruncateCount > 0) {
+        state.chapterReduceTruncateCount--;
+        return {
+          status: 200,
+          body: chatBody('', {
+            model, finish: 'length',
+            usage: { prompt_tokens: 39059, completion_tokens: 8192, total_tokens: 47251, completion_tokens_details: { reasoning_tokens: 8192 } },
+          }),
+        };
+      }
       const start = user.indexOf('逐章分析记录（JSON 数组）：\n');
       const end = user.indexOf('\n\n请汇总成单书口味报告');
       let records = [];

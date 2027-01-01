@@ -303,3 +303,42 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 - 首次运行时桌面自测在“页面加载”步骤失败：断言 `.app` 的 `borderTopLeftRadius` 应 >0，但实际 CSS 是标题栏顶部 12px + `.app` 底部 12px（`.app` 顶部为 0）；属测试断言错误，已改为分别检查标题栏顶部与根容器底部圆角并复跑 9/9。失败截图 `_desktop-fail.png` 已删除；首次失败遗留的测试数据（`dist\data`、`dist\.deepfin-runtime`）已手动清理。
 - 截图（`docs/screenshots/` 共 **54 张**）：桌面 exe 5 张 `desktop-exe-{library,book-keywords,settings,studio,art}.png` 均为最终 v0.2.0 exe 实测且已更新；浏览器截图 43 张（v0.2.0 最终 `real-ui.mjs` 生成）；开发模式 Electron 窗口截图 6 张（`desktop-window-*`，阶段 1，v0.2.0 窗口代码未变）。
 - 未做：NSIS 安装包的静默安装/卸载自动化验证（沿用 v0.1.0 未验证记录）；`desktop-dev.mjs` 本轮未重跑；真实 `smoke:release`/`smoke:art`/`smoke:chapter` 本轮未重跑。
+
+---
+
+## 13. v0.2.1 缺陷修复版最终打包与桌面 exe 实测（2027-01-01）
+
+### 13.1 构建
+- 版本：`package.json`/`package-lock.json` 0.2.1；启动器源码 `DeepFinLauncher.cs` 程序集/文件版本 0.2.1.0；`settings.js` 版本兜底 '0.2.1'。Electron 33.4.11、Node v26.15.1、本机 Windows Server 2019 build 17763。
+- 构建前停止上一次被取消的构建（失败状态文案修正：章节进度说明不再显示“总评已是最新”），清理残留 `%TEMP%\eb-dl-*.lock.lock` 与不完整的 0.2.1 nsis 中间产物；清理代理与 `ELECTRON_RUN_AS_NODE` 后执行：
+  1. `node scripts/make-icon.mjs`
+  2. `node node_modules/electron-builder/cli.js --win nsis portable --x64 --config.electronDist=node_modules/electron/dist`
+  3. `node scripts/build-launcher.mjs`
+- 构建产物时间：安装包 10:20:26、便携版 10:26:34、启动器 10:26:37；`latest.yml` 更新为 `version: 0.2.1`、`path: DeepFin-Setup-0.2.1.exe`、size 87,868,485。旧 `DeepFin-0.2.0-portable.exe`、`DeepFin-Setup-0.2.0.exe`、其 `.blockmap` 已清理；`dist\data`（用户真实数据）与 `dist\.deepfin-runtime` 未删除/未覆盖。
+- 最终产物：
+
+| 文件（`dist\`） | 字节数 | SHA256（小写） | 版本/说明 |
+|---|---|---|---|
+| `DeepFin-0.2.1-portable.exe` | 80,480,096 | `0919b8c1b4c5859f7e4f3f9740846406cc7d1569e5db5867e8f5ef52874ea0ff` | 免安装便携版（单文件，数据在 exe 同目录 `data\`） |
+| `DeepFin-Setup-0.2.1.exe` | 87,868,485 | `16c9da49aacf31983b219b49f6c1165e7b1ee9384bad4db999ec5fb19e596216` | NSIS 安装包（非一键、当前用户/可选目录；数据 `%APPDATA%\DeepFin\data`） |
+| `知鱼 DeepFin.exe` | 14,336 | `94ba49642bff6fb3ff0452d1aa853c1692c470147c9f0999aed122d3e971c96f` | 启动器，FileVersion/ProductVersion 0.2.1.0，说明“知鱼 DeepFin”；旧内核自动关沙箱 |
+
+- 三个 exe 均未签名；`dist\` 不入库；本地只做 commit，未推 GitHub、未建 Release。
+
+### 13.2 桌面 exe 自测（最终 v0.2.1 exe，副本目录，**不写用户 `dist\data`**）
+- 安全做法：新建 `tests\.tmp\desktop-exe-v021\`，把 `dist\知鱼 DeepFin.exe` 与 `dist\DeepFin-0.2.1-portable.exe` 复制进去；运行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v021\知鱼 DeepFin.exe"`。启动器在该副本目录启动、数据目录为 `tests\.tmp\desktop-exe-v021\data`（不是 `dist\data`）。
+- 结果：**9/9 步通过，45.3s**（启动 .exe 并发现独立桌面窗口 26,114ms）；`ok=true`、`pageErrors={jsErrors:[],consoleErrors:[],cspViolations:[]}`；结果文件 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 步骤明细：
+  1. 启动 `知鱼 DeepFin.exe`（0.2.1.0）→ 启动器/便携版 → Electron 独立桌面窗口（CDP，26.1s）✔
+  2. 页面加载：`document.title="知鱼 DeepFin"`、preload 只读标志存在、未暴露 `window.require/process`；圆角（`#titlebar` 顶部 12px / `.app` 底部 12px）+ 自绘标题栏 3 个窗口按钮；JS/CSP 错误 0 ✔
+  3. 运行信息：`packaged=true`、`portableMode=true`、后端 `http://127.0.0.1:8787`（仅 127.0.0.1）、数据目录 `tests\.tmp\desktop-exe-v021\data`、userData 副本目录内 `.deepfin-runtime` ✔
+  4. 真实导入 TXT `sample-book`（3 章）→ 书库书卡 + 副本 `data/books/<id>/meta.json` 落盘；截图 `desktop-exe-library.png` 更新 ✔
+  5. 单书页三 tab →「关键词找情节」本地检索「林晚」→ 3 章命中、高亮片段、勾选 1 条 → 已选 1 章；未调用模型（无 Key 也可用）；截图 `desktop-exe-book-keywords.png` 更新 ✔
+  6. 设置页：通道卡片（DeepSeek 官方 / 硅基流动，未配置 Key 状态）、16 任务行/14 个思考滑条、分析与文笔/词表、人设/外观/更新/应用间通信/关于；`#apiBaseUrl` 与动态端口一致、密码框为空；截图 `desktop-exe-settings.png` 更新 ✔
+  7. 示例数据 → 新建作品 → 创作台（标题/模式/章节目录/对话/右栏 tabs/导出）；`projects/` 落盘；截图 `desktop-exe-studio.png` 更新 ✔
+  8. 画图工坊：侧栏 6 项、15 预设、作品自动选中、人物空态/自由创作可输入、无画图模型引导且按钮禁用；截图 `desktop-exe-art.png` 更新 ✔
+  9. 关闭窗口 → 应用进程 exit 0 → 端口 8787 释放（连接失败）；测试自建的副本 `data`/`.deepfin-runtime` 已清理（`Test-Path` 均 False）✔
+- 测试后核对：原 `dist\data` 仍无 `profile.json`，`meta.analysis.lastRun=mode:'chapter', status:'cancelled'`，`meta.json` mtime 仍为 09:48:37（与修复前一致）；原 `dist\data` 未被写入。`docs/screenshots/` 共 57 张（46 浏览器 + 5 最终 exe 截图已更新 + 6 开发 Electron 窗口）；无 `_fail.png`/`_desktop-fail.png` 残留。
+
+### 13.3 限制
+- 本轮未重跑 `desktop-dev.mjs`（窗口壳代码未变）；NSIS 安装包未做自动化安装/卸载验证（沿用 v0.1.0 记录）；`smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords` 未重跑；便携版首次解压约 26s；exe 未签名；旧内核（<19041）必须经启动器启动。真实 272 章总评/连接测试在副本验证，桌面 exe 本身未连接真实模型（保持无 Key 安全自测）。

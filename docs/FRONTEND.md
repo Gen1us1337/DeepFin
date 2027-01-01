@@ -323,3 +323,24 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 ### 13.4 截图
 - 新增 `docs/screenshots/{light,dark}-book-keywords.png`（关键词 tab：chips、检索按钮、提示、结果摘要、分析栏、第一条结果与高亮片段）；由 `tests/ui/real-ui.mjs` 截图循环自动生成。
 
+---
+
+## 14. v0.2.1：总评失败/取消状态一致与设置页测试连接
+
+### 14.1 单书页总评失败状态
+- 状态字段：`state.startErrorAction`（`''|'analyze'|'summarize'`）区分“无法开始”的来源；`state.lastOutcome` 在任务结束时记录 `{status, error, mode}`（`mode` 取自 task.meta.mode）；`attachTask`/`startAnalysis`/`startSummarize`/`analyzeOne` 开始时清空/重置。
+- 判定总评上下文：`startErrorAction==='summarize'`，或 `lastOutcome.mode==='summarize'`，或页面刷新后无 `lastOutcome` 且 `analysis.lastRun.mode==='summarize'` 且 status 为 `failed|cancelled`。总评失败卡 class `.guidance-card.summary-failed-card`，标题「总评失败（章节分析已保留）」；文案明确“已完成的 N 章逐章分析结果完整保留，**不需要重新分析章节**；失败的只是总评。可点「重试总评 / 立即总评」重试；若仍失败，请检查模型配置（设置 → 模型与思考 → 口味分析·汇总/总评）或稍后再试。”。
+- 按钮语义：总评失败卡主按钮「重试总评」+ 次要「立即总评」，两者 `data-book-action="summarize"`；逐章/整本失败卡仍为「重试」(`analyze`) +「立即总评」。总评取消卡标题「总评已取消」+「立即总评」(`summarize`)；逐章/整本取消仍为「分析已取消」+「继续分析/重新分析」(`analyze`)；刷新后若 `lastRun=summarize·cancelled` 也显示总评取消卡。
+- 头部上次运行 `.bh-run`：状态映射中文（完成/部分完成/已取消/失败/已中断）；mode `立即总评/逐章分析/整本分析`；失败时追加“· 原因：…（截 90 字）”。失败卡出现时不再残留“上次运行：逐章分析 · cancelled”。
+- 书页头部状态 tag 仍随后端：旧档案存在时显示「已分析」，失败说明里给“已完成 N 章”；章节 tab 的进度条仍显示 `已完成 3/3 章`，旧档案在总评失败期间保留且 `profileStale` 不因失败误标。若 `analysis.lastRun` 为 `mode:'summarize' && status:'failed'` 且当前无运行任务，章节 tab 的 `.note-meta` 改为“上次总评失败：当前报告仍是基于 N 章的旧版本（有旧档案时），已完成的 N 章逐章分析检查点完整保留，不需要重新分析章节；点「立即总评」重试总评。”，不再显示“总评已是最新”；重试成功后恢复“总评已是最新”。
+- Toast：总评失败“总评失败（章节分析已保留，可重试总评）：…”；总评取消“已取消总评（章节检查点会保留，可重新点「立即总评」）”。
+
+### 14.2 设置页「测试连接」反馈
+- 未改动通道卡片布局；`POST /channels/test` 的文本结果现在来自关闭思考（`reasoning_effort:none`）+ `max_tokens:64` 的确定性短测试，空内容/瞬时失败自动重试 1 次（约 +300ms），成功仍显示“文本连接成功（模型 · N ms）”，失败显示服务端错误信息（用户可重试）。
+- 旧「模型 API」折叠区的测试按钮（`/models/test`）与通道卡片测试共用实现，同样行为。
+
+### 14.3 E2E 与截图
+- `tests/ui/real-ui.mjs` 总步数 38 → **39**；新增步骤「单书页 · 总评失败状态（v0.2.1）」：mock `chapterReduceTruncateCount=2` → 点 `.ch-summary-card [data-book-action="summarize"]` → 等 `.summary-failed-card` → 断言文案/头部「立即总评 · 失败 · 2 次调用」/旧档案与 3 章进度保留/`lastRun={mode:'summarize',status:'failed',taskId:latestTask.id,usage.calls:2,retries:1}`/`lastError.mode='summarize'`/章节调用不增加 → 截图 `book-summary-failed.png` → 点失败卡「重试总评」→ 总评成功（reduce +1、不重跑章节、`lastRun.status='completed'`、`lastError=null`）。
+- 截图循环在设置页额外点击首个通道卡片「测试连接」并等待 `.channel-test-out .test-result.ok` → 新增 `{light,dark}-settings-channel-test.png`。
+- 最终一轮（v0.2.1）：**39/39 步通过**，206.7s；截图循环 45 张 + 步骤内失败状态截图 1 张 = **46 张浏览器截图**；运行期 JS 异常 0 / console.error 0 / CSP 违规 0。`docs/screenshots/` 共 **57 张** = 46 张浏览器截图 + 5 张最终 exe 实测（同名更新）+ 6 张开发模式 Electron 窗口截图（旧图保留）。
+

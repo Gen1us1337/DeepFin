@@ -90,3 +90,10 @@ const up = await startMockUpstream(handler);
 - `createTasteMockHandler` 初始 state 新增：`keywordSuggestCalls=0`、`lastKeywordSuggestPrompts=[]`（`{sys,user}` 列表）；可外部预设 `keywordSuggestFail`（返回 500）、`keywordSuggestKeywords`（自定义候选数组）、`keywordSuggestBadJson`（返回非 JSON 文本，触发 `MODEL_BAD_RESPONSE`）。
 - 新分支（位于 OK 握手之后、style.fit 之前）：`sys.includes('检索策略助手')` → `keywordSuggestCalls++`、记录 prompt；`keywordSuggestFail` → 500；`keywordSuggestBadJson` → 纯文本；否则返回 10 个默认候选：当众(3)/对峙(3)/难堪(2)/醋意(2)/冷笑(2)/沉默(2)/修罗场(3)/打脸(2)/目光(1)/转身(1)（带 `reason`），用 `chatBody(JSON.stringify({keywords}))` 包装。
 - `createCreativeMockHandler` 内嵌的 taste mock 仍挂在 `state.tasteState`，其 `keywordSuggestCalls/lastKeywordSuggestPrompts` 供浏览器 E2E 断言。旧分支与计数不变。
+
+---
+
+## v0.2.1 增补（mock 上游：逐章总评输出预算耗尽）
+- `createTasteMockHandler({state})` 的逐章总评分支在 `chapterReduceFailCount` 之后新增 `state.chapterReduceTruncateCount`：>0 时递减并返回 HTTP 200 `chatBody('', {model, finish:'length', usage:{prompt_tokens:39059, completion_tokens:8192, total_tokens:47251, completion_tokens_details:{reasoning_tokens:8192}}})`，模拟思考型模型耗尽 `max_tokens` 后 content 为空/截断且 usage 含 reasoning_tokens。
+- 用途：`tests/chapter-analysis-v2.test.mjs` v0.2.1 用例（1 次截断→32768/high 失败→65536/none 兜底成功；2 次截断→总评失败 lastRun/错误 details/状态一致，随后重试成功）；`tests/ui/real-ui.mjs` 总评失败状态步骤。
+- 其余 mock 行为/字段不变。
