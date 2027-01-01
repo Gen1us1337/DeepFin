@@ -235,7 +235,7 @@ try {
     assert(layout.taskRows === 16 && layout.sliders >= 14, `任务分配应渲染 16 个任务与文本思考滑条（实际 ${layout.taskRows} 行 / ${layout.sliders} 滑条）`);
     assert(layout.tasksText.includes('AI 关键词建议') && !layout.tasksText.includes('预留'), '任务列表应显示「AI 关键词建议」（不再是预留）');
     assert(layout.channelCards > 0 || layout.channelEmpty, '提供商通道卡片或空状态应渲染');
-    assert(layout.cliche && layout.analysisText.includes('默认分析方式') && layout.analysisText.includes('短章合并') && layout.analysisText.includes('AI 腔 / 套路词表'), '分析与文笔分区不完整');
+    assert(layout.cliche && layout.analysisText.includes('默认分析方式') && layout.analysisText.includes('分批发送') && layout.analysisText.includes('精简固定上下文') && layout.analysisText.includes('AI 腔 / 套路词表'), '分析与文笔分区不完整');
     assert(layout.legacyKeys.every((v) => v === '') && layout.mainKeyInputs.every((v) => v === ''), '页面不应回显任何明文密钥');
     await page.evaluate(`(() => { const m = document.getElementById('main'); if (m) m.scrollTop = 0; window.scrollTo(0, 0); return true; })()`);
     await sleep(250);

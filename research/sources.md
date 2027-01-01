@@ -63,12 +63,41 @@
 | 34 | Microsoft Learn：混合检索与 RRF | 官方文档 | https://learn.microsoft.com/training/modules/design-implement-intelligent-search-with-sql/06-implement-hybrid-search-ranking | RRF = 1/(k+rank)，k 通常 60，融合不同量纲排序 | 高（微软官方）；用于未来向量+关键词融合 |
 | 35 | 结构化文档检索与 passage retrieval（Moffat 等） | 论文/博士论文 | https://theses.hal.science/tel-00511981v1/preview/these-popovici-08.pdf | passage retrieval 的目标与做法（划分段落、按段排序） | 中高（博士论文）；英文 |
 
+## F. 成本 / 缓存 / 上下文工程（笔记 06，2027-01-01 核验）
+
+| # | 标题 | 类型 | URL | 要点 | 可信度 / 局限 |
+|---|---|---|---|---|---|
+| 36 | DeepSeek 模型 & 价格（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ | Flash/Pro 现行价目：命中 0.04/0.02、未命中 2/1、输出 8/4（高峰/空闲，元/百万 tokens；Pro 为 0.30/0.15、9/4.5、27/13.5）；高峰＝北京时间工作日 9–12、14–18，其余空闲半价；1M 上下文、384K 输出；思考默认开 | 高（官方）；价格随时调整，落地前复查 |
+| 37 | DeepSeek 上下文硬盘缓存（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/guides/kv_cache/ | 默认开启；只匹配「缓存前缀单元」；落盘时机＝请求边界/公共前缀检测/固定 token 间隔；官方 A+B→A+C 例子（第 3 次才命中 A）；`prompt_cache_hit_tokens`/`miss`；best-effort、秒级构建、数小时到数天清理 | 高（官方，英文同源页抓取核对）；无公开命中率保证/TTL 数值 |
+| 38 | DeepSeek 思考模式（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/ | 思考默认开、effort 默认 high；`none` 关闭；minimal→low、medium/xhigh→high、ultra→max；思考模式忽略 temperature 等；无 tools 时 reasoning_content 不回传也不拼上下文 | 高（官方） |
+| 39 | DeepSeek Chat Completions API 参考（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/ | usage：`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、`prompt_tokens_details.cached_tokens`、`completion_tokens_details.reasoning_tokens`、`safety_tokens`；`prompt_tokens=hit+miss`；`max_tokens` 未设默认 8K（非思考）/64K（思考）/128K（max）；`finish_reason` 枚举；JSON 模式注意事项 | 高（官方） |
+| 40 | DeepSeek Messages API 参考（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/api/create-message/ | `output_tokens` 开启思考时包含思考 token；`thinking_tokens` 已包含在 `output_tokens`；`cache_read_input_tokens`；`cache_creation_input_tokens` 固定 0（服务端自动管理缓存） | 高（官方） |
+| 41 | DeepSeek Token 用量计算（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/ | 1 个中文字符≈0.6 token、1 个英文字符≈0.3 token；实际以 usage 为准；官方离线 tokenizer 压缩包（`https://cdn.deepseek.com/api-docs/deepseek_v4_tokenizer.zip`） | 高（官方） |
+| 42 | DeepSeek JSON Output（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/guides/json_mode/ | `response_format={'type':'json_object'}`；prompt 必须含 json 字样与格式样例；合理设 max_tokens 防截断；非 JSON 内容会被替换为空格、content 可能为空且 finish_reason 仍可能为 stop | 高（官方） |
+| 43 | DeepSeek 对话前缀续写（Beta）（中文） | 官方文档 | https://api-docs.deepseek.com/zh-cn/guides/chat_prefix_completion/ | 最后一条消息 role=assistant 且 `prefix:true`，`base_url` 用 `https://api.deepseek.com/beta`；可接续已生成文本；样例配合 `stop` 避免多余解释 | 高（官方）；Beta 接口 |
+| 44 | OpenAI Prompt caching | 官方文档 | https://developers.openai.com/api/docs/guides/prompt-caching | 自动前缀缓存；GPT-5.6+ 最小 1024 tokens；缓存输入最高省 95%；GPT-5.6+ 写入 1.25×（默认 30min）/2.5×（12h）；`usage.input_tokens_details.cached_tokens`；更早模型 in_memory 约 5–10 分钟不活动（最长 1h）/24h 保留 | 高（官方）；价格按模型不同，只作机制对照 |
+| 45 | OpenAI Prompt Caching 201 | 官方 Cookbook | https://developers.openai.com/cookbook/examples/prompt_caching_201/ | 稳定前缀是收益最高的优化：指令、工具定义、schema 放前，易变内容放后；时间戳别放 system 前部（移到 metadata）；工具/schema 顺序也计入前缀；Codex 用「只追加不改旧」保前缀；用 cached_tokens 度量 | 高（官方 Cookbook，面向 GPT-5.6 之前模型） |
+| 46 | OpenAI Structured Outputs | 官方文档 | https://developers.openai.com/api/docs/guides/structured-outputs/ | `json_schema`+`strict` 约束遵守 schema；JSON mode 只保证合法 JSON；仍要处理 refusal、截断、schema 无关输入下的幻觉；结构化输出≠永远正确 | 高（官方） |
+| 47 | OpenAI Batch API FAQ | 官方支持 | https://help.openai.com/en/articles/9197833-batch-api-faq | Batch API 24 小时内处理，价格 50% 折扣；单批最多 5 万请求/200MB | 高（官方支持）；与 DeepSeek 无直接关系，仅作对照 |
+| 48 | Anthropic 定价（中文） | 官方文档 | https://platform.claude.com/docs/zh-CN/about-claude/pricing | 提示缓存：5 分钟写入 1.25×、1 小时写入 2×；读取 0.1×（Opus 5.6/5.5、Sonnet 5.6/5.5 为 0.05×，Fable 5.2/Mythos 5.2 为 0.025×）；Batch API 输入输出 50% 折扣；5 分钟缓存一次读取即回本 | 高（官方）；美元计价、模型多，只引用乘数 |
+| 49 | Anthropic 提示缓存（中文） | 官方文档 | https://platform.claude.com/docs/zh-CN/build-with-claude/prompt-caching | 显式 `cache_control` 断点（最多 4 个）；前缀按 tools→system→messages 逐字节匹配；最小可缓存长度 512–4,096（按模型）；低于最小值静默不缓存；读取免费刷新 5 分钟；回溯窗口 20 块 | 高（官方） |
+| 50 | Anthropic 优化成本与智能（中文） | 官方文档 | https://platform.claude.com/docs/zh-CN/about-claude/models/optimizing-for-cost-and-intelligence | 40 轮任务把第 1 轮重发 40 次→成本近似平方；真实流量中位 84% 输入读缓存、前 10% ≥94%；无缓存成本是有缓存的 1.7–7.3×；低于 ~80% 查破坏缓存因素；批处理 50% | 高（官方）；数据为 Anthropic 自家流量/基准 |
+| 51 | Anthropic Effort（中文） | 官方文档 | https://platform.claude.com/docs/zh-CN/build-with-claude/effort | effort 影响所有输出 token（含思考与工具调用）；low 用于简单/高吞吐；medium 推荐多数任务；max 在结构化输出等任务上可能过度思考；要显式设置并评测 | 高（官方）；Anthropic 参数，仅作方向对照 |
+| 52 | Anthropic · Effective context engineering for AI agents | 工程博客 | https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents | context rot（上下文越长召回越弱）；compaction 保留决策/未决问题/细节，过度压缩丢细节；structured note-taking；sub-agent 只回传 1–2k tokens 摘要 | 中高（厂商工程博客，2025-09） |
+| 53 | Anthropic · Contextual Retrieval | 工程博客 | https://www.anthropic.com/news/contextual-retrieval | 给 chunk 前加 50–100 token 上下文；失败检索降 35%（embeddings）、49%（+BM25）、67%（+rerank）；chunk 数 5/10/20 中 20 最好但更多信息可能干扰；prompt caching 下约 $1.02/百万文档 tokens | 中高（厂商工程博客，2024-09，英文）；成本为示例假设 |
+| 54 | Manus · Context Engineering for AI Agents | 工程博客 | https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus | KV-cache 命中率是生产级 agent 最重要指标（影响成本与延迟）；前缀稳定、append-only、确定性序列化、别在 system 前放时间戳；文件系统作可恢复上下文；todo 复述抗 lost-in-middle | 中高（从业者工程博客，2025-07）；数据为其工作负载 |
+| 55 | Batch Prompting: Efficient Inference with Large Language Model APIs（EMNLP 2023 Industry） | 论文 | https://aclanthology.org/2023.emnlp-industry.74/ | 批量推理降低 token/时间；6 样本/批最多约 5×（Codex，10 数据集），效果更好或相当；受批量大小与任务复杂度影响，长输入上下文下退化更明显 | 高（同行评审）；英文问答/推理任务，非长篇小说抽取 |
+| 56 | Batch Prompting Suppresses Overthinking（arXiv:2511.04108） | 论文（预印本） | https://arxiv.org/abs/2511.04108 | 13 基准（DeepSeek-R1、o1）：批量（最多 15）平均 reasoning tokens 2,950→710（约 4.5×），输出 851→127，准确率 75.0→78.2%；含结构化抽取任务 | 中（预印本 2025-11，未见同行评审）；同质问答批量、R1/o1，迁移到 V4.1-Flash 长章抽取未验证 |
+| 57 | LLMLingua（EMNLP 2023） | 论文 | https://aclanthology.org/2023.emnlp-main.825/ | 粗到细 prompt 压缩（预算控制器+token 级迭代），4 个数据集上最高 20× 压缩且性能损失很小 | 高（同行评审）；有损、面向通用提示，不适合逐字引文/原文 |
+| 58 | Lost in the Middle（TACL 2023，arXiv:2307.03172） | 论文 | https://arxiv.org/abs/2307.03172 | 多文档 QA/键值检索：相关信息在开头或结尾最好，位于中间显著退化（U 形）；长上下文模型亦然 | 高（TACL；经 arXiv 摘要与 Stanford 海报）；英文任务 |
+
 ---
 
 ## 核对说明
 
 - **已 web_fetch 核对**：#12 novelist（PyPI 页，获取了完整功能/架构/质量边界描述）。
 - **E 节（#25–35，信息检索）**：均来自 web_search 返回的可访问链接，未逐一全文 fetch；引用只取「公式/参数/通识性结论」层面（如 BM25 公式、k1/b 默认值、RRF 公式），这些是教科书级事实，可交叉印证。
+- **F 节（#36–58，成本/缓存/上下文工程，笔记 06）**：2027-01-01 逐条通过 web_fetch / Exa 抓取官方页面、论文摘要或原文段落核对（#37 抓的是英文同源页、中文 URL 经搜索摘要核对；#50/#51 抓取的是页面相关段落而非全文）；价格与规则以 DeepSeek 官方中文页当日显示为准，官方可能调整，落地前请复查。
 - **其余为 web_search 返回的可访问链接**，未逐一全文 fetch；引用时只取其「要点」层面的通识性结论，未整段复制原文。
 - **标注「经 unslop 索引，未单独核对」的条目**（#23、#24）：其链接来自 #22 的引用目录，未单独打开原文，请在落地时按需回溯原始 Substack。
 - **可信度分层**：论文 > 官方文档 > 开源项目 > 从业者文章。网文类来源（#10、#11、#17、#18）偏实战经验，结论需结合本项目验证。

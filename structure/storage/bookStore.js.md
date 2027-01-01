@@ -64,3 +64,13 @@ await store.getProfile(id);                      // null 或档案对象
 - 'getChapterAnalyses(id) -> {schemaVersion:1, bookId, updatedAt, chapters:{}}'（文件不存在/损坏返回空结构；不抛错）；'saveChapterAnalyses(id, data)'（补 schemaVersion/bookId，'writeJson'）——checkpoint 读写。
 - 'getStyleMetrics(id) -> object|null'；'saveStyleMetrics(id, data)'（补 'schemaVersion:1, bookId'）。
 - 其他方法（create/updateMeta/getProfile/saveExtractions 等）语义不变；并发写由调用方（analyzer 的 persistChain）串行化。
+
+## v0.3.0 增补（机械拆章 chapters/ 与 per-book 会话）
+- 常量/字段：CHAPTERS_DIR='chapters'、CHAPTER_INDEX_FILE='index.json'；使用 src/books/chapterFiles.js 的 chapterFileName/buildChapterFileManifest/safeChapterBasename。
+- _chapterPlainText(chapter)：extractPlainText(content) 后过滤 TXT 导入的 [插图：…]/[插图]/[图：…] 占位行，折叠空行、trim；批次发送读取的就是这些纯文本 txt。
+- create(meta/chapters) 写入 chapters.json 后立即写 chapters/第NNN章-标题.txt（UTF-8）+ chapters/index.json（{schemaVersion,updatedAt,files:[{index,file,title,chars}]}），并写初始 analysis-session.json（newSession, rollingSummary=''、batchesCount=0、revision=0）。失败不阻断导入（记日志）。
+- ensureChapterSplitFiles(bookId)（幂等，不调 AI）：若 chapters/ 或 index/文件缺失/不一致，按当前章节重建缺失文件并返回 manifest；旧书首次 GET 书/章节或首次分析前自动补拆分，失败不阻塞；读写走 safeChapterBasename 防路径穿越。getChapterFileManifest(bookId) 返回清单（含补拆分）。
+- readChapterTextFile(bookId, index)：优先读对应 txt（校验安全 basename）；失败回退 chapters.json 纯文本；供 analyzer._plainChapters 与测试使用。
+- updateChapter(bookId, index, {title?, content?})：更新章节（标题/正文/charCount/updatedAt），重写对应 txt；标题改动时清理旧文件、使用新文件名并更新 index.json；renameChapter 委托 updateChapter；writeChapterFiles 批量同步 manifest（删除不再对应章节的旧 txt）。写入持 book:<id> 锁。
+- getAnalysisSession(bookId)/saveAnalysisSession(bookId, patch)：读写 analysis-session.json（合并已有字段并更新 updatedAt）；供 analyzer 会话与 GET /books/:id/analysis-session。删除书时整个目录一起删。
+- 相关测试：tests/token-saving.test.mjs（命名/安全/导入生成/重命名/正文更新/删除后幂等补拆分）、tests/books.test.mjs。

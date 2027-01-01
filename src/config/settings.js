@@ -295,7 +295,18 @@ export function sanitizeSettingsPatch(patch) {
           else if (k === 'defaultMode') {
             if (!ENUMS['analysis.defaultMode'].includes(v)) throw invalid('analysis.defaultMode', `可选值：${ENUMS['analysis.defaultMode'].join(' / ')}`);
             secOut.defaultMode = v;
+          } else if (k === 'batch') {
+            if (!isPlainObject(v)) throw invalid('analysis.batch', '必须是对象');
+            const bm = {};
+            for (const [bk, bv] of Object.entries(v)) {
+              if (bk === 'enabled') bm.enabled = checkBool(bv, 'analysis.batch.enabled');
+              else if (bk === 'maxChapters') bm.maxChapters = checkInt(bv, 'analysis.batch.maxChapters', 1, 10);
+              else if (bk === 'maxChars') bm.maxChars = checkInt(bv, 'analysis.batch.maxChars', 3000, 20000);
+              else throw invalid(`analysis.batch.${bk}`, '未知设置项');
+            }
+            secOut.batch = bm;
           } else if (k === 'shortMerge') {
+            // v0.2.0 旧字段（兼容读取/提交）：在 update / _composeEffective 中迁移为 analysis.batch。
             if (!isPlainObject(v)) throw invalid('analysis.shortMerge', '必须是对象');
             const sm = {};
             for (const [sk, sv] of Object.entries(v)) {
@@ -305,7 +316,9 @@ export function sanitizeSettingsPatch(patch) {
               else throw invalid(`analysis.shortMerge.${sk}`, '未知设置项');
             }
             secOut.shortMerge = sm;
-          } else if (k === 'concurrency') secOut.concurrency = checkInt(v, 'analysis.concurrency', 1, 4);
+          } else if (k === 'slimContext') secOut.slimContext = checkBool(v, 'analysis.slimContext');
+          else if (k === 'lenientQuoteDegrade') secOut.lenientQuoteDegrade = checkBool(v, 'analysis.lenientQuoteDegrade');
+          else if (k === 'concurrency') secOut.concurrency = checkInt(v, 'analysis.concurrency', 1, 4);
           else if (k === 'styleMetrics') secOut.styleMetrics = checkBool(v, 'analysis.styleMetrics');
           else if (k === 'styleFit') secOut.styleFit = checkBool(v, 'analysis.styleFit');
           else if (k === 'clicheWords') {
@@ -404,6 +417,14 @@ export class SettingsStore {
   /** 组合生效设置并在旧数据上注入迁移后的 channels（不写盘，不泄露）。 */
   _composeEffective(saved) {
     const eff = deepMerge(deepMerge(this.defaults, this.base), saved);
+    // v0.3.0：旧 analysis.shortMerge 自动迁移为通用 analysis.batch（无 batch 时由旧字段推导 enabled；maxChars 保留并夹取 3000–20000，maxChapters 默认 4）
+    if (eff.analysis) {
+      const legacy = saved?.analysis?.shortMerge;
+      if (isPlainObject(legacy) && !isPlainObject(saved?.analysis?.batch)) {
+        eff.analysis.batch = { enabled: legacy.enabled !== false, maxChapters: 4, maxChars: Math.max(3000, Math.min(20000, Number(legacy.maxBatchChars) || 9000)) };
+      }
+      delete eff.analysis.shortMerge;
+    }
     const hasSavedChannels = Array.isArray(saved?.channels);
     let migrated = false;
     if (!hasSavedChannels && (!Array.isArray(eff.channels) || eff.channels.length === 0)) {
@@ -414,6 +435,10 @@ export class SettingsStore {
     // 兼容旧/部分 taskModels：补齐缺失任务为默认（自动）
     for (const taskId of Object.keys(this.defaults.taskModels || {})) {
       if (!isPlainObject(eff.taskModels[taskId])) eff.taskModels[taskId] = cloneSettings(this.defaults.taskModels[taskId]);
+    }
+    // v0.3.0 升级迁移：旧保存配置里的 taste.map.thinking 统一设为 off（用户确认过；仅首次迁移，之后尊重用户修改；其余任务保持已保存值/默认）
+    if (saved?.migrations?.v030 !== true && isPlainObject(saved?.taskModels) && eff.taskModels['taste.map']) {
+      eff.taskModels['taste.map'].thinking = 'off';
     }
     // 旧 imageModel.fallbackModel 在迁移时保留为 image.generate 的备用生图模型
     if (migrated && !saved?.taskModels && eff.taskModels['image.generate'] && !eff.taskModels['image.generate'].fallbackModel) {
@@ -452,10 +477,7 @@ export class SettingsStore {
     if (r.chunkOverlapChars >= r.chunkTargetChars) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'retrieval.chunkOverlapChars 必须小于 chunkTargetChars', { status: 400 });
     }
-    const sm = effective.analysis?.shortMerge;
-    if (sm && sm.threshold > sm.maxBatchChars) {
-      throw new AppError(ErrorCodes.VALIDATION_ERROR, 'analysis.shortMerge.threshold 不能大于 maxBatchChars', { status: 400, details: { field: 'analysis.shortMerge.threshold' } });
-    }
+    // v0.3.0：analysis.batch 的 maxChapters/maxChars 范围在 sanitize 校验；这里不再限制旧 shortMerge。
     if (effective.apiToken.enabled && !(typeof effective.apiToken.token === 'string' && effective.apiToken.token.length >= 8)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, '启用 API Token 前请先设置至少 8 位的 token', { status: 400, details: { field: 'apiToken.token' } });
     }
@@ -525,12 +547,29 @@ export class SettingsStore {
             if (value === KEEP) continue; // 不改 saved，也不清除 env 层
             nextSaved[section][key] = value; // "" 表示显式清空
           } else if (section === 'analysis' && key === 'shortMerge' && isPlainObject(value)) {
-            // 嵌套对象部分更新：保留未提交的 threshold / maxBatchChars（切换 enabled 不应把自定义阈值重置为默认）
+            // v0.3.0：旧 shortMerge 提交迁移为 batch（若同时给了 batch 则以 batch 为准；只保留 enabled 与 maxChars 语义）。
+            if (!isPlainObject(secPatch.batch)) {
+              const prevBatch = isPlainObject(nextSaved[section].batch) ? nextSaved[section].batch : { enabled: true, maxChapters: 4, maxChars: 9000 };
+              const nextBatch = { ...prevBatch };
+              if (typeof value.enabled === 'boolean') nextBatch.enabled = value.enabled;
+              if (Number.isFinite(Number(value.maxBatchChars))) nextBatch.maxChars = Math.max(3000, Math.min(20000, Math.round(Number(value.maxBatchChars))));
+              nextSaved[section].batch = nextBatch;
+            }
+          } else if (section === 'analysis' && key === 'batch' && isPlainObject(value)) {
+            // 嵌套对象部分更新：保留未提交的 enabled / maxChapters / maxChars
             nextSaved[section][key] = { ...(isPlainObject(nextSaved[section]?.[key]) ? nextSaved[section][key] : {}), ...value };
           } else {
             nextSaved[section][key] = value;
           }
         }
+      }
+      // v0.3.0 设置版本迁移标记：首次保存时把旧 saved.taskModels 的 taste.map.thinking 迁移为 off（若本次显式改了它则尊重本次提交）。
+      if (nextSaved.migrations?.v030 !== true) {
+        if (isPlainObject(nextSaved.taskModels)) {
+          const explicitMap = isPlainObject(clean.taskModels) && isPlainObject(clean.taskModels['taste.map']) && clean.taskModels['taste.map'].thinking !== undefined;
+          if (!explicitMap) nextSaved.taskModels['taste.map'] = { ...(isPlainObject(nextSaved.taskModels['taste.map']) ? nextSaved.taskModels['taste.map'] : {}), thinking: 'off' };
+        }
+        nextSaved.migrations = { ...(isPlainObject(nextSaved.migrations) ? nextSaved.migrations : {}), v030: true };
       }
       const effective = this._composeEffective(nextSaved);
       this._crossValidate(effective);

@@ -50,13 +50,15 @@ export const DEFAULT_SETTINGS = Object.freeze({
     temperature: 0.2,
     maxMapRetries: 1,
     updateGlobalByDefault: true,
-    // v0.2.0 阶段 2：逐章分析（默认）/ 整本分析；短章合并；并发；S1/S5 开关；S4 套路词表
+    // v0.3.0：逐章分析（默认）/ 整本分析；分批发送（替代旧短章合并）；并发；S1/S5 开关；S4 套路词表
     defaultMode: 'chapter', // chapter | whole
-    shortMerge: { enabled: true, threshold: 1500, maxBatchChars: 6000 },
+    batch: { enabled: true, maxChapters: 4, maxChars: 9000 }, // 分批发送：每批最多 4 章 / 9000 字（maxChapters=1 等价逐章）
     concurrency: 3, // 1~4
     styleMetrics: true, // S1 文笔硬指标（纯本地）
     styleFit: false, // S5 文风贴合度自评（style.fit 任务）
     clicheWords: [...DEFAULT_CLICHE_WORDS],
+    slimContext: true, // v0.3.0：精简固定上下文（减少每章重复发送；省 token）
+    lenientQuoteDegrade: true, // v0.3.0：引文校验失败本地降级（不因引文坏而重试整章；默认开）
   },
   // 创作引擎：章节写完后是否自动跑一致性自检 / 更新故事圣经与滚动摘要
   creation: {

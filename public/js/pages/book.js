@@ -2,7 +2,7 @@
  * 单书页（#/book/<id>）— v0.2.0 阶段 2
  * - 顶部三个 tab：「口味报告」「章节分析」「关键词找情节」（#keywordRankingMount：确定性关键词检索 + AI 关键词建议 + 勾选章节批量分析）；
  * - 头部操作区：主按钮（开始分析 / 继续分析 / 重新开始 按状态切换）+ 分析方式下拉（逐章分析（默认）/ 整本分析）
- *   + 分析选项小弹出（短章合并开关与阈值、并发数、本次分析模型覆盖 map/reduce、S1/S5 快捷开关）；
+ *   + 分析选项小弹出（分批发送开关/每批最多章数与字数、精简固定上下文、引文降级、并发数、本次分析模型覆盖 map/reduce、S1/S5 快捷开关、估算）；
  *   进行中显示「取消分析」；≥1 章已完成逐章分析时显示「立即总评」（总评缺失或过期时高亮）；
  * - 章节分析 tab：进度摘要、筛选（全部/已分析/未分析/失败）+ 搜索、章节列表（分批加载，每页 100 章）、
  *   单章分析/重新分析、展开详情（要点/人物/情节类型/文笔/结构/引文证据/套路词命中）；
@@ -179,7 +179,7 @@ export async function renderBook(container, ctx) {
   let state = {
     loading: true, error: '', notFound: false, book: null, profile: null, chapters: [], analysis: null,
     task: null, cancelling: false, startError: '', startErrorAction: '', lastOutcome: null, showOriginal: false, openChapters: new Set(), previews: {},
-    modelSettings: null, analysisOptionsOpen: false,
+    modelSettings: null, analysisOptionsOpen: false, pricing: null, analysisSession: null,
     analysisOverride: { map: { channelId: null, model: null, thinking: 'auto' }, reduce: { channelId: null, model: null, thinking: 'auto' } },
     // v0.2.0 阶段 2
     tab: 'auto', mode: null, modeTouched: false,
@@ -224,11 +224,46 @@ export async function renderBook(container, ctx) {
     }
     return Object.keys(out).length ? out : null;
   };
+  // v0.3.0：价目/用量/预估（仅官方 DeepSeek deepseek-flash 估算费用；其它通道只显示 tokens）。
+  const anPricingEligible = () => Boolean(state.pricing?.analysis?.['taste.map']?.eligible || state.pricing?.analysis?.['taste.reduce']?.eligible);
+  const fmtYuanBook = (v) => { const n = Math.max(0, Number(v) || 0); return n >= 1 ? `¥${n.toFixed(2)}` : n >= 0.01 ? `¥${n.toFixed(3)}` : `¥${n.toFixed(4)}`; };
+  const pricePeriodHintHtml = () => {
+    if (!state.pricing || !anPricingEligible()) return '';
+    const p = state.pricing.period === 'peak' ? 'peak' : 'offpeak';
+    return `<span class="tiny muted price-hint" data-price-period="${p}">当前北京时间：${p === 'peak' ? '高峰时段（价格较高）' : '空闲时段（约为高峰价一半）'}</span>`;
+  };
+  const preRunEstimateHtml = () => {
+    const prog = progress();
+    const pending = Math.max(0, (Number(prog.pending) || 0) + (Number(prog.analyzing) || 0));
+    if (pending === 0) return `<span class="tiny muted analysis-estimate" data-analysis-estimate>预计剩余 0 章（已完成全部可分析章节）</span>${pricePeriodHintHtml()}`;
+    const totalCh = Math.max(1, Number(state.book?.chapterCount) || Number(prog.total) || 1);
+    const avgChars = Math.max(1, (Number(state.book?.charCount) || 0) / totalCh);
+    const lr = state.analysis?.lastRun;
+    let avgIn; let avgOut;
+    if (lr?.usage && lr.mode === 'chapter' && Number(lr.usage.chaptersDone) > 0 && Number(lr.usage.promptTokens) > 0) { avgIn = Number(lr.usage.promptTokens) / Number(lr.usage.chaptersDone); avgOut = Number(lr.usage.completionTokens) / Number(lr.usage.chaptersDone); }
+    else { avgIn = avgChars * 0.9 + 450; avgOut = 420; }
+    const inputTokens = Math.round(pending * avgIn); const outputTokens = Math.round(pending * avgOut); const totalTokens = inputTokens + outputTokens;
+    let cost = '';
+    const prices = state.pricing?.prices?.[state.pricing.period === 'peak' ? 'peak' : 'offpeak'];
+    if (anPricingEligible() && prices) {
+      const amt = (inputTokens * Number(prices.cacheMiss || 0) + outputTokens * Number(prices.output || 0)) / 1e6;
+      cost = ` · ≈ ${fmtYuanBook(amt)}（估算，${state.pricing.period === 'peak' ? '高峰价' : '空闲价'}）`;
+    }
+    return `<span class="tiny muted analysis-estimate" data-analysis-estimate>预计剩余 ${pending} 章：约 ${(totalTokens / 10000).toFixed(1)} 万 tokens${cost}（估算，以实际用量/账单为准）</span>${pricePeriodHintHtml()}`;
+  };
+  const usageSummaryText = () => {
+    const u = state.analysis?.lastRun?.usage; if (!u) return '';
+    const prompt = Number(u.promptTokens) || 0; const hit = Number(u.cacheHitTokens) || 0; const miss = Number(u.cacheMissTokens) || prompt;
+    const comp = Number(u.completionTokens) || 0; const reasoning = Number(u.reasoningTokens) || 0;
+    const hitRate = prompt > 0 ? Math.round((hit / prompt) * 100) : 0;
+    const cost = u.costEstimate ? ` · ≈ ${u.costEstimate.amountText || fmtYuanBook(u.costEstimate.amount)}（${u.costEstimate.periodLabel || ''}，估算）` : '';
+    return `输入 ${fmtNum(prompt)}（缓存命中 ${fmtNum(hit)} / 未命中 ${fmtNum(miss)}，命中率 ${hitRate}%） · 输出 ${fmtNum(comp)}（其中推理 ${fmtNum(reasoning)}）${cost}`;
+  };
   const analysisOverridePanelHtml = () => {
     if (!state.analysisOptionsOpen) return '';
     const models = anCapModels('text');
     const an = anSettings();
-    const sm = an.shortMerge || {};
+    const batch = an.batch || {};
     const row = (part, title, hint) => {
       const o = state.analysisOverride[part];
       const sel = o.channelId && o.model ? `${o.channelId}|${o.model}` : '';
@@ -246,13 +281,17 @@ export async function renderBook(container, ctx) {
       </div>`;
     };
     return `<div class="analysis-override-panel" aria-label="本次分析选项">
-      <div class="row between wrap gap-8"><b class="small">${icon('sliders')} 分析选项 <span class="tiny muted">短章合并/并发保存为默认设置；模型覆盖仅本次分析有效，开始后恢复默认</span></b>${buildAnalysisOverride() ? '<span class="tag accent">本次模型已自定义</span>' : '<span class="tag">本次模型默认</span>'}</div>
+      <div class="row between wrap gap-8"><b class="small">${icon('sliders')} 分析选项 <span class="tiny muted">分批发送/精简上下文/引文降级/并发保存为默认设置；模型覆盖仅本次分析有效，开始后恢复默认</span></b>${buildAnalysisOverride() ? '<span class="tag accent">本次模型已自定义</span>' : '<span class="tag">本次模型默认</span>'}</div>
       <div class="an-opt-grid">
-        <label class="an-opt-check"><input type="checkbox" data-an-merge-enabled ${sm.enabled !== false ? 'checked' : ''}> <span>短章合并</span><span class="tiny muted">相邻短章（≤阈值）合并为一批，一次调用后按章回填</span></label>
-        <label class="an-opt-num"><span class="tiny muted">短章阈值（字）</span><input class="input sm" type="number" min="200" max="10000" step="100" data-an-threshold value="${Number(sm.threshold) || 1500}" aria-label="短章合并阈值"></label>
+        <label class="an-opt-check"><input type="checkbox" data-an-batch-enabled ${batch.enabled !== false ? 'checked' : ''}> <span>分批发送</span><span class="tiny muted">相邻章节按上限合并成一个请求，固定 JSON 按 index 本地回填；关闭或 1 章 = 逐章发送</span></label>
+        <label class="an-opt-num"><span class="tiny muted">每批最多章数</span><input class="input sm" type="number" min="1" max="10" step="1" data-an-batch-chapters value="${Number(batch.maxChapters) || 4}" aria-label="每批最多章数"></label>
+        <label class="an-opt-num"><span class="tiny muted">每批最多字数</span><input class="input sm" type="number" min="3000" max="20000" step="500" data-an-batch-chars value="${Number(batch.maxChars) || 9000}" aria-label="每批最多字数"></label>
         <label class="an-opt-num"><span class="tiny muted">并发数</span><select class="input sm" data-an-concurrency aria-label="逐章分析并发数">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(an.concurrency) === n ? 'selected' : ''}>${n}${n === 3 ? '（默认）' : ''}</option>`).join('')}</select></label>
+        <label class="an-opt-check"><input type="checkbox" data-an-slim-context ${an.slimContext !== false ? 'checked' : ''}> <span>精简固定上下文</span><span class="tiny muted">压缩每章重复发送的画像/补充/硬指标（省 token，默认开）</span></label>
+        <label class="an-opt-check"><input type="checkbox" data-an-lenient-quote ${an.lenientQuoteDegrade !== false ? 'checked' : ''}> <span>引文校验失败本地降级</span><span class="tiny muted">坏引文只丢弃并标 degraded，不因引文重试整章（默认开）</span></label>
         <button type="button" class="btn secondary sm" data-book-action="save-analysis-options" ${state.optionsBusy ? 'disabled' : ''}>${state.optionsBusy ? '<span class="spinner sm"></span> 保存中…' : `${icon('check')} 保存为默认选项`}</button>
       </div>
+      <div class="an-estimate-row u-mt8" data-analysis-estimate-row>${preRunEstimateHtml()}</div>
       <div class="an-quick-row tiny muted">
         <span>文笔增强快捷开关：</span>
         <button type="button" class="chip-toggle ${an.styleMetrics !== false ? 'on' : ''}" data-book-action="quick-toggle-s1" aria-pressed="${an.styleMetrics !== false}">S1 文笔硬指标：${an.styleMetrics !== false ? '开' : '关'}</button>
@@ -831,7 +870,7 @@ export async function renderBook(container, ctx) {
     const lrModeLabel = lr ? ({ chapter: '逐章分析', whole: '整本分析', summarize: '立即总评' }[lr.mode] || lr.mode || '分析') : '';
     const lrStatusLabel = lr ? ({ completed: '完成', partial: '部分完成', cancelled: '已取消', failed: '失败', interrupted: '已中断' }[lr.status] || lr.status || '') : '';
     const lrErrMsg = lr && lr.status === 'failed' ? (lr.error?.message || state.analysis?.lastError?.message || '') : '';
-    const lastRunHtml = lr ? `<div class="bh-run tiny muted">上次运行：${esc(lrModeLabel)} · ${esc(lrStatusLabel)} · ${Number(lr.usage?.calls) || 0} 次调用 · 输入 ${fmtNum(Number(lr.usage?.promptTokens) || 0)} / 输出 ${fmtNum(Number(lr.usage?.completionTokens) || 0)} tokens${lr.usage?.embeddingCalls ? ` · 向量 ${lr.usage.embeddingCalls} 次` : ''} · 用时 ${(Math.max(0, Number(lr.durationMs) || 0) / 1000).toFixed(1)} 秒${lrErrMsg ? ` · 原因：${esc(clip(lrErrMsg, 90))}` : ''}</div>` : '';
+    const lastRunHtml = lr ? `<div class="bh-run tiny muted">本次用量：${esc(lrModeLabel)} · ${esc(lrStatusLabel)} · ${Number(lr.usage?.calls) || 0} 次调用 · ${usageSummaryText()}${lr.usage?.embeddingCalls ? ` · 向量 ${lr.usage.embeddingCalls} 次` : ''} · 用时 ${(Math.max(0, Number(lr.durationMs) || 0) / 1000).toFixed(1)} 秒${lrErrMsg ? ` · 原因：${esc(clip(lrErrMsg, 90))}` : ''} · 会话 ${state.analysisSession?.batchesCount || 0} 批 / rev ${state.analysisSession?.revision ?? 0}${state.analysisSession?.rollingSummary ? ` · ${esc(clip(state.analysisSession.rollingSummary, 60))}` : ''}</div>` : '';
     return `<div class="page report-page">
       <a class="back-link" href="#/library">${icon('arrow-left')} 返回参考书库</a>
       <section class="card book-head">
@@ -848,6 +887,7 @@ export async function renderBook(container, ctx) {
             <button type="button" class="btn primary lg" data-book-action="analyze" ${mainBtn.disabled ? 'disabled' : ''}>${icon('sparkles')} ${esc(mainBtn.label)}</button>
             ${canSummarize ? `<button type="button" class="btn ${(!p || stale) ? 'primary' : 'secondary'} lg ${(!p || stale) ? 'is-stale' : ''}" data-book-action="summarize" ${running ? 'disabled' : ''}>${icon('check')} ${stale ? '立即总评 · 有更新' : '立即总评'}</button>` : ''}
           </div>
+          <div class="row wrap gap-10 u-mt6"><span class="tiny muted" data-book-price-estimate>${preRunEstimateHtml()}</span></div>
           <div class="row wrap gap-6">
             <label class="bh-mode"><span class="tiny muted">分析方式</span><select class="input sm" data-book-mode aria-label="分析方式" ${running ? 'disabled' : ''}><option value="chapter" ${mode === 'chapter' ? 'selected' : ''}>逐章分析（默认）</option><option value="whole" ${mode === 'whole' ? 'selected' : ''}>整本分析</option></select></label>
             <button type="button" class="btn ghost sm" data-book-action="toggle-analysis-options" aria-expanded="${state.analysisOptionsOpen}" ${running ? 'disabled' : ''}>${icon('sliders')} 分析选项${buildAnalysisOverride() ? ' · 已自定义' : ''}</button>
@@ -927,15 +967,19 @@ export async function renderBook(container, ctx) {
     try {
       const detail = await api.get(`/books/${encodeURIComponent(id)}`);
       state.book = detail.book;
-      const [profileData, chaptersData, analysisData, settingsData] = await Promise.all([
+      const [profileData, chaptersData, analysisData, settingsData, pricingData, sessionData] = await Promise.all([
         detail.hasProfile ? api.get(`/books/${encodeURIComponent(id)}/profile`).catch((err) => { if (err?.status === 404) return null; throw err; }) : Promise.resolve(null),
         api.get(`/books/${encodeURIComponent(id)}/chapters?limit=500`).catch(() => ({ items: [] })),
         api.get(`/books/${encodeURIComponent(id)}/analysis`),
         api.get('/settings').catch(() => null),
+        api.get('/pricing').catch(() => null),
+        api.get(`/books/${encodeURIComponent(id)}/analysis-session`).catch(() => null),
       ]);
       state.profile = profileData?.profile || null;
       state.chapters = chaptersData?.items || [];
       state.analysis = analysisData || null;
+      state.pricing = pricingData || null;
+      state.analysisSession = sessionData?.session || null;
       if (settingsData?.settings) {
         state.modelSettings = settingsData.settings;
         if (!state.modeTouched) state.mode = settingsData.settings.analysis?.defaultMode === 'whole' ? 'whole' : 'chapter';
@@ -1256,17 +1300,20 @@ export async function renderBook(container, ctx) {
 
   const saveAnalysisOptions = async () => {
     if (state.optionsBusy) return;
-    const an = anSettings();
-    const enabled = Boolean(container.querySelector('[data-an-merge-enabled]')?.checked);
-    const threshold = Number(container.querySelector('[data-an-threshold]')?.value);
+    const enabled = Boolean(container.querySelector('[data-an-batch-enabled]')?.checked);
+    const maxChapters = Number(container.querySelector('[data-an-batch-chapters]')?.value);
+    const maxChars = Number(container.querySelector('[data-an-batch-chars]')?.value);
     const concurrency = Number(container.querySelector('[data-an-concurrency]')?.value);
-    if (!Number.isInteger(threshold) || threshold < 200 || threshold > 10000) { toast('短章阈值必须是 200~10000 的整数', 'warn'); return; }
-    const maxBatchChars = Math.max(threshold, Number(an.shortMerge?.maxBatchChars) || 6000);
+    const slimContext = Boolean(container.querySelector('[data-an-slim-context]')?.checked);
+    const lenientQuoteDegrade = Boolean(container.querySelector('[data-an-lenient-quote]')?.checked);
+    if (!Number.isInteger(maxChapters) || maxChapters < 1 || maxChapters > 10) { toast('每批最多章数必须是 1~10 的整数', 'warn'); return; }
+    if (!Number.isInteger(maxChars) || maxChars < 3000 || maxChars > 20000) { toast('每批最多字数必须是 3000~20000 的整数', 'warn'); return; }
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) { toast('并发数必须是 1~4 的整数', 'warn'); return; }
     state.optionsBusy = true; paint();
     try {
-      const data = await api.put('/settings', { analysis: { shortMerge: { enabled, threshold, maxBatchChars }, concurrency } });
+      const data = await api.put('/settings', { analysis: { batch: { enabled, maxChapters, maxChars }, concurrency, slimContext, lenientQuoteDegrade } });
       state.modelSettings = data.settings;
-      toast('分析选项已保存为默认（短章合并 / 并发数）', 'success');
+      toast('分析选项已保存为默认（分批发送 / 精简上下文 / 引文降级 / 并发数）', 'success');
     } catch (err) { toast(errorText(err), 'error'); }
     state.optionsBusy = false; paint();
   };

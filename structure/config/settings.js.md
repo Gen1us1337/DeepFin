@@ -74,3 +74,9 @@ await settings.update({ channels: [{ id:'ch_a', name:'DeepSeek', provider:'deeps
 - 'update()'：'section==='analysis' && key==='shortMerge'' 且值为普通对象时改为「与已保存 shortMerge 合并」（切换 enabled 不重置已保存阈值/上限）；其他键保持整体替换语义。响应仍为 'getPublic()'（无明文密钥）。
 - '_composeEffective' 的 'eff.taskModels' 补齐循环自动为新增的 'style.fit' 注入默认 '{channelId:null,model:null,thinking:'auto',fallbackModel:null}'（旧 settings 无需迁移）。
 - 测试：'tests/chapter-analysis-v2.test.mjs'（非法并发/阈值/词条 400，默认值断言）、'tests/settings.test.mjs'、'tests/model-channels.test.mjs'（16 任务）。
+
+## v0.3.0 增补（校验 / 迁移 / 嵌套部分更新）
+- sanitizeSettingsPatch 校验 analysis.batch：enabled bool；maxChapters 整数 1–10；maxChars 整数 3000–20000；未知子键报 VALIDATION_ERROR。仍接受旧 analysis.shortMerge 提交（enabled bool、threshold 200–10000、maxBatchChars 1000–30000）以兼容旧客户端。
+- _composeEffective：默认值 ← env ← saved 合并；若 saved 存在旧 analysis.shortMerge 且无 batch，推导 batch={enabled:旧 enabled, maxChapters:4, maxChars: clamp(旧 maxBatchChars,3000,20000)}；删除 eff.analysis.shortMerge。若 saved.migrations.v030 !== true 且已有 saved.taskModels，则强制 taste.map.thinking='off'（其它任务不动）。
+- update(patch)：旧 shortMerge patch 自动转成 batch patch（保留 enabled 与 maxChars，maxChars 夹取）；batch 支持嵌套部分更新（只改 maxChapters 不丢自定义 maxChars）；首次保存写 migrations.v030=true，并把旧 saved taste.map 设 off；若本次 patch 显式提供 taste.map.thinking 则以用户为准。之后不再强制覆盖 taste.map。
+- _crossValidate 移除旧短章阈值与 maxBatchChars 检查；批次范围由 sanitize 校验。tests/settings.test.mjs 沿用，新增断言在 tests/token-saving.test.mjs、tests/ui/real-ui.mjs、tests/chapter-analysis-v2.test.mjs。

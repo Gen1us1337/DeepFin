@@ -456,6 +456,10 @@ export function createTasteMockHandler({ state = {} } = {}) {
       state.chapterMaxInflight = Math.max(state.chapterMaxInflight || 0, state.chapterInflight);
       try {
         if (state.chapterDelayMs) await sleep(state.chapterDelayMs);
+        const chapterUsage = { prompt_tokens: Number(state.chapterPromptTokens ?? 1200), completion_tokens: Number(state.chapterCompletionTokens ?? 300), total_tokens: Number(state.chapterPromptTokens ?? 1200) + Number(state.chapterCompletionTokens ?? 300), prompt_cache_hit_tokens: Number(state.chapterCacheHitTokens ?? 700), prompt_cache_miss_tokens: Number(state.chapterCacheMissTokens ?? 500), completion_tokens_details: { reasoning_tokens: Number(state.chapterReasoningTokens ?? 0) } };
+        // v0.3.0 mock：content_filter / 空内容 / 缺章（用于重试分流测试）
+        if (state.chapterContentFilterCount > 0) { state.chapterContentFilterCount--; return { status: 200, body: chatBody('', { model, finish: 'content_filter', usage: chapterUsage }) }; }
+        if (state.chapterEmptyCount > 0) { state.chapterEmptyCount--; return { status: 200, body: chatBody('', { model, finish: 'length', usage: chapterUsage }) }; }
         const re = /=== 章节 index=(\d+) \| ([^\n]*?) ===\n([\s\S]*?)\n=== 章节结束 index=\1 ===/g;
         const blocks = [];
         for (const m of user.matchAll(re)) blocks.push({ index: Number(m[1]), label: m[2], text: m[3] });
@@ -466,19 +470,20 @@ export function createTasteMockHandler({ state = {} } = {}) {
             return { status: 500, body: { error: { message: `mock chapter ${b.index} failure` } } };
           }
         }
-        const chapters = blocks.map((b) => {
-          const [q1, q2, q3, q4] = firstSentences(b.text, 4);
+        const chapters = [];
+        for (const b of blocks) {
+          if (state.chapterOmitCounts && state.chapterOmitCounts[b.index] > 0) { state.chapterOmitCounts[b.index]--; continue; }
+          const [q1, q2] = firstSentences(b.text, 2);
           const bad = state.chapterInvalidCounts && state.chapterInvalidCounts[b.index] > 0;
           if (bad) state.chapterInvalidCounts[b.index]--;
           const badText = '这句话并不存在于本章正文之中';
-          const quoteText = (i) => (bad && i === 0 ? badText : [q1, q2, q3, q4][i % 4]);
+          const quoteText = (i) => (bad && i === 0 ? badText : [q1, q2][i % 2] || '本章正文引句');
           const scene = /“|「/.test(b.text) ? '对话' : '氛围';
-          return {
+          chapters.push({
             index: b.index,
-            title: b.label,
-            summary: `第 ${b.index + 1} 章：${String(q1 || '').slice(0, 30)}`,
+            summary: `第 ${b.index + 1} 章：${String(q1 || '').slice(0, 28)}`,
             sceneType: scene,
-            plotPoints: [`事件一：${String(q1 || '').slice(0, 36)}`, `事件二：${String(q2 || '').slice(0, 36)}`, `事件三：${String(q3 || '').slice(0, 36)}`],
+            plotPoints: [`事件一：${String(q1 || '').slice(0, 20)}`, `事件二：${String(q2 || '').slice(0, 20)}`],
             characters: ['林晚', '周叙白'],
             plotTypes: ['克制留白'],
             style: [{ aspect: '句法', observation: '长短句交错，收束干净。' }, { aspect: '修辞', observation: '用物件与光影承载情绪。' }],
@@ -487,14 +492,12 @@ export function createTasteMockHandler({ state = {} } = {}) {
             quotes: [
               { text: quoteText(0), tag: '文笔' },
               { text: quoteText(1), tag: '情节' },
-              { text: quoteText(2), tag: scene },
             ],
             anchor: { text: quoteText(1) },
-          };
-        });
+          });
+        }
         const payload = { chapters };
-        if (state.chapterIncludeExtra === false) payload.chapters = chapters;
-        return { status: 200, body: chatBody(JSON.stringify(payload), { model }) };
+        return { status: 200, body: chatBody(JSON.stringify(payload), { model, usage: chapterUsage }) };
       } finally {
         state.chapterInflight = Math.max(0, (state.chapterInflight || 1) - 1);
       }
@@ -646,8 +649,8 @@ const MOCK_PNG_B64 = fs.existsSync(path.join(ROOT, 'build', 'icon.png'))
   : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
 
 function mockExtract(out) {
-  const m = /用户当前要求：([\s\S]*?)\n\n/.exec(out);
-  return m ? m[1].trim() : '';
+  const all = [...String(out || '').matchAll(/用户当前要求[^：\n]*：([^\n]*)/g)];
+  return all.length ? all[all.length - 1][1].trim() : '';
 }
 
 /**
@@ -748,7 +751,7 @@ export function createCreativeMockHandler({ state = {} } = {}) {
     if (sys.includes('你是一位小说写手')) {
       state.chapterCalls++;
       state.lastChapterPrompts.push({ sys, user });
-      const brief = /本章大纲：([^\n]+)/.exec(user)?.[1] || '';
+      const brief = /本章大纲[^：\n]*：([^\n]+)/.exec(user)?.[1] || '';
       const n = /第\s*(\d+)\s*章/.exec(brief)?.[1] || '1';
       const title = /《([^》]+)》/.exec(brief)?.[1] || '未命名';
       const req = mockExtract(user + '\n\n');
@@ -774,7 +777,9 @@ export function createCreativeMockHandler({ state = {} } = {}) {
       const lenLine = /目标字数：([^\n]+)/.exec(user)?.[1] || '';
       const req = mockExtract(user + '\n');
       const idx = user.indexOf('待处理正文：\n');
-      const endIdx = user.indexOf('\n\n请执行「', idx);
+      const reqIdx = user.indexOf('\n\n用户当前要求', idx);
+      const execIdx = user.indexOf('\n\n请执行「', idx);
+      const endIdx = reqIdx > idx ? reqIdx : execIdx;
       const original = idx >= 0 ? user.slice(idx + '待处理正文：\n'.length, endIdx > idx ? endIdx : undefined).trim() : '';
       const reqNote = req ? `（按要求：${req.replace(/\s+/g, ' ').slice(0, 48)}）` : '';
       if (op === '续写') {
@@ -867,7 +872,7 @@ export function createCreativeMockHandler({ state = {} } = {}) {
     // 对话式创作：咨询回复
     if (sys.includes('创作对话助手')) {
       state.chatReplyCalls++;
-      const msg = /用户消息：\n([\s\S]*?)\n\n请直接回复用户/.exec(user)?.[1]?.trim() || '';
+      const msg = /用户消息[^：\n]*：\n([\s\S]*?)\n\n请直接回复用户/.exec(user)?.[1]?.trim() || '';
       return { status: 200, body: chatBody(`先抓当前章的核心冲突，再用一个具体动作把情绪写出来；不必解释设定。（回应：${msg.slice(0, 60)}）`, { model }) };
     }
 

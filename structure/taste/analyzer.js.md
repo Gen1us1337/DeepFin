@@ -120,3 +120,15 @@ if (final.status === 'failed') final.error.code; // e.g. ANALYSIS_FAILED
 - **失败调用计用量**：`_chatForStage` 在 catch 中若 `err.details.usage` 存在（`_chatOnce` 空内容/`chatJson` JSON 解析失败等模型已返回 usage 的错误）也 `addLlmUsage(usage,{usage:u})`，使失败任务的 `usage.calls/promptTokens/completionTokens` 包含失败调用（如 2 次空内容失败 → calls=2、completionTokens=16384）。网络/鉴权错误没有 usage 不计。
 - **整本 `_runWhole` reduce** 的 `maxTokens` 也由 8192 提升为 `REDUCE_MAX_TOKENS`（其余逻辑不变）。
 - **测试**：`tests/chapter-analysis-v2.test.mjs` 新增 3 个 v0.2.1 用例（buildReduceChapterPayload 体量自适应；首轮空内容/长度截断 → 32768 high → 65536 thinking off 兜底成功、usage 计失败轮；总评两次失败后 lastRun=summarize/failed、旧档案+profileStale 保留、错误 details 含 finishReason/truncated/preview/usage、重试总评成功）；真实诊断脚本见 `structure/tests/smoke-real-summarize-book.md`。
+
+## v0.3.0 增补（分批多章 / 每书会话 / 引文降级 / 精简上下文 / usage 费用）
+- buildChapterUnits(chapters, { batch, onlyIndexes, shortMerge })：新逻辑按 batch 相邻累计组批——达 maxChapters（默认 4）或再加入会超 maxChars（默认 9000）即封批；单章超 maxChars 独立成批不切章；enabled:false 或 maxChapters:1 逐章；onlyIndexes 在指定集合内同规则；空正文章跳过。显式传旧 shortMerge 时保留 v0.2.x 旧语义（仅供旧测试/兼容调用，应用不再传）。
+- _plainChapters(chapters)：先 bookStore.ensureChapterSplitFiles，逐章 readChapterTextFile（失败回退 chapters.json 纯文本）；批次提示词/引文校验使用 txt 纯文本。
+- _runChapterV3（_runChapter 委托；旧实现保留为 _runChapterLegacy）：逐章实际入口。
+  - 配置：retryLimit = lenientQuoteDegrade ? 1 : maxMapRetries；lenientQuoteDegrade=true 时引文/字段校验失败只本地丢弃（degraded=true + stats），首次即接受不触发整章重试；关闭时降级候选按 maxMapRetries 单独重试取最优。
+  - 会话：buildChapterSystemPrompt 生成固定 system → computePrefixFingerprint → prepareSession（reset 支持）→ 保存；worker 共享 latestSession。每批完成（含部分失败章）更新 rollingSummary（buildRollingSummary，≤320 字）与 batchesCount，串行保存。system 不含滚动摘要/统计/时间；slim 时画像截 420、补充截 300。
+  - 请求：每 unit 构造 buildChapterAnalysisMessages（system 固定；user 顺序：滚动摘要→本批章节块→文笔硬指标→输出指令）；每次 callOnce 开头对请求内章节 perAttempts+1（失败也计 attempts）。整批网络/超时/429/5xx/空内容/非法 JSON 重试 1 次（lenient 开）或 retryLimit；预算类失败用 max_tokens=32768 + thinking off 兜底；content_filter 不重试。
+  - 本地回填：固定 JSON {chapters:[{index,...}]} 按 index 精确匹配（重复/非法舍弃；单章允许无 index 唯一对象）；缺失或降级章（lenient 关）仅对这些章单独重试（首轮多章缺章用单章请求，single=true；不重发整批/成功章）；仍失败记 failed/degraded+error（含 finishReason 等 details）；progress.done===0 抛 ANALYSIS_FAILED。batchWith 保留原 unit 分组；返回 session:{prefixFingerprint,rollingSummary,batchesCount,revision}。
+- _summarize / _runWhole：usage.pricing = _pricingFor('taste.reduce'|'taste.map', override)；slim 时精简画像/补充；reduce 读取会话滚动摘要进入 user，成功后把总评摘要写回会话；reduce 的 metricsDigest 留在 user 末尾（不在 system）。
+- usage：newUsage/usageSnapshot/addLlmUsage 新增 reasoningTokens/cacheHitTokens/cacheMissTokens/pricing；usageSnapshot 对官方 DeepSeek flash 附加 costEstimate（基于当前北京时间高峰/空闲与 pricing.js）；lastRun/失败/取消用量均快照带出。profile.promptSources 字段名不变。
+- 相关测试：tests/chapter-analysis-v2.test.mjs（旧 v0.2.1 回归）、tests/token-saving.test.mjs（新功能）、tests/ui/real-ui.mjs。

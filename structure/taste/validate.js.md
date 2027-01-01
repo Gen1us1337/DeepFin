@@ -68,3 +68,8 @@ v('编造的引文');                     // { ok:false, reason:'too_short' }
 - 'sanitizeBookProfile'：新增 'styleScores = cleanStyleScores(raw.style_scores, …)'、'povStyles = cleanPovStyles(raw.pov_styles, …)'，其引文/条目统计合并进 'stats'（使降级判定包含 S2/S6 丢弃）；返回 profile 增加 'styleScores'、'povStyles'（旧输出缺失 → '[]'）。
 - 辅助 'addStats(target, src)'；'normalizeQuoteTag' 内部函数。
 - 测试：'tests/chapter-analysis-v2.test.mjs'、'tests/style-enhance.test.mjs'、旧 'pipeline.test.mjs' validate 用例保持通过。
+
+## v0.3.0 增补（紧凑 schema 收口与 maxLen）
+- sanitizeQuotes(rawQuotes, validator, {maxQuotes, maxLen})：新增 maxLen（>0 时把候选引文截取前 maxLen 字后再走逐字 validator；通过则保留截断后的逐字前缀），tag/来源/长度仍清洗。
+- sanitizeChapterAnalysisResult(raw, {validator, chapterIndex, chapterTitle})：按 v0.3.0 紧凑 schema 收口——summary ≤50；sceneType 归一；plotPoints 取 1–3 条×≤25；characters ≤4（去重/清洗）；plotTypes 1–3×≤12；style 1–2 项（aspect/observation，observation ≤30）；structure 1–2×≤30；cautions 0–2×≤25；quotes 1–2 条×≤30；anchor 可选且 text ≤30。保留 degraded 判定与 stats（quotesDropped 等）；全量清洗函数 sanitizeBookProfile 不变（v0.2.1 大书总评逻辑沿用）。
+- 相关测试：tests/token-saving.test.mjs 覆盖上限；tests/chapter-analysis-v2.test.mjs 原有 validate 测试沿用。

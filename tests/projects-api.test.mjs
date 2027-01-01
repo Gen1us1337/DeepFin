@@ -1356,27 +1356,27 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     if (mode === '404') return { status: 404, ok: false, async json() { return {}; } };
     if (mode === '500') return { status: 500, ok: false, async json() { return {}; } };
     if (mode === 'same') return { status: 200, ok: true, async json() { return { tag_name: 'v0.1.0', name: '0.1.0', body: '修复若干问题', html_url: 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.1.0', published_at: '2026-12-01T00:00:00Z' }; } };
-    return { status: 200, ok: true, async json() { return { tag_name: 'v0.3.0', name: '知鱼 DeepFin 0.3.0', body: '## 更新内容\n- 创作引擎\n- 人物图鉴', html_url: 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.3.0', published_at: '2026-12-20T08:00:00Z' }; } };
+    return { status: 200, ok: true, async json() { return { tag_name: 'v0.4.0', name: '知鱼 DeepFin 0.4.0', body: '## 更新内容\n- 创作引擎\n- 人物图鉴', html_url: 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.4.0', published_at: '2026-12-20T08:00:00Z' }; } };
   };
   const ctx = await startTestApp({ env: { DEEPFIN_UPDATE_RELEASES_URL: UPDATE_URL, DEEPFIN_DISABLE_UPDATE_CHECK: '0' }, fetchImpl: fakeFetch });
   const { api } = ctx;
   try {
     // 启动后非阻塞自动检查一次
     await waitUntil(() => ghCalls.length >= 1, { timeoutMs: 4000, label: 'startup update check' });
-    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.2\.1/);
+    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.3\.0/);
     assert.equal(ghCalls[0].headers.Accept, 'application/vnd.github+json');
     let r = await api('/api/v1/update/check?force=0');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.ok, true);
     let d = r.body.data;
-    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.2.1'); assert.equal(d.latestVersion, '0.3.0'); assert.equal(d.hasUpdate, true);
-    assert.equal(d.releaseName, '知鱼 DeepFin 0.3.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
-    assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.3.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
+    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.3.0'); assert.equal(d.latestVersion, '0.4.0'); assert.equal(d.hasUpdate, true);
+    assert.equal(d.releaseName, '知鱼 DeepFin 0.4.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
+    assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.4.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
     assert.ok(d.checkedAt);
     assert.equal(ghCalls.length, 1, '缓存 24h 内 force=0 不再联网');
     // 缓存文件落盘
     const cached = JSON.parse(await fsp.readFile(path.join(ctx.dataDir, 'update-state.json'), 'utf8'));
-    assert.equal(cached.latestVersion, '0.3.0');
+    assert.equal(cached.latestVersion, '0.4.0');
     // force=1 刷新
     r = await api('/api/v1/update/check?force=1');
     assert.equal(r.status, 200); assert.equal(ghCalls.length, 2);
@@ -1391,7 +1391,7 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     assert.equal(r.status, 200); assert.equal(r.body.ok, true);
     d = r.body.data;
     assert.equal(d.status, 'no_release'); assert.equal(d.hasUpdate, false); assert.equal(d.latestVersion, null);
-    assert.equal(d.currentVersion, '0.2.1'); assert.ok(d.error);
+    assert.equal(d.currentVersion, '0.3.0'); assert.ok(d.error);
     // 离线 → offline
     mode = 'offline';
     r = await api('/api/v1/update/check?force=1');

@@ -124,3 +124,11 @@ await copyWithToast(q.text, '原文例句已复制');
 - **`handleTaskDone(t)`**：`state.lastOutcome = {status, error, mode: t.meta?.mode || state.task?.meta?.mode || null}`；失败 toast：总评失败追加“（章节分析已保留，可重试总评）”；取消 toast 区分总评/分析。
 - **刷新/旧状态一致性**：总评失败后 reloadData 得到的 `analysis.lastError`+`lastRun(summarize,failed)` 也能渲染失败卡；`analysis.profileStale` 由后端保留，不因总评失败误标；`profileAvailable` 存在时头部仍为「已分析」tag（`statusTag` 逻辑未改），章节进度数显示在失败说明/章节 tab。
 - **E2E**：`tests/ui/real-ui.mjs` 新增「总评失败状态（v0.2.1）」步骤（mock 两次空内容/`finish_reason=length` → 断言失败卡文案/头部「立即总评 · 失败 · 2 次调用」/旧档案与章节进度保留/`lastRun.mode=summarize,status=failed,taskId=latestTask.id,usage.calls=2,retries=1`/`lastError.mode=summarize` → 截图 `book-summary-failed.png` → 点失败卡「重试总评」→ 仅 +1 次 reduce 成功、不重跑章节、状态恢复）；截图循环新增设置页通道测试成功截图 `${theme}-settings-channel-test.png`。
+
+## v0.3.0 增补（分批选项 / 用量与费用 / 会话 / 估算）
+- state 新增 pricing（GET /api/v1/pricing）与 analysisSession（GET /books/:id/analysis-session），reloadData 并行刷新。
+- 新辅助：anPricingEligible(定价视图)（当前分析任务是否官方 DeepSeek flash 可估算）、fmtYuanBook、pricePeriodHintHtml（仅 eligible 时显示当前北京时间高峰/空闲与价目提示）、preRunEstimateHtml（按上次运行均值或字数启发式估算剩余批次约 X 万 tokens；eligible 时附 ≈¥ 费用与时段；否则仅 tokens）、usageSummaryText(usage/costEstimate)（输入/缓存命中/未命中/命中率/输出/其中推理 + 费用估算/非官方不估算提示）。
+- 分析选项面板（[data-book-action="toggle-analysis-options"]）：分批发送开关 data-an-batch-enabled + 每批最多章数 data-an-batch-chapters(1–10) + 每批最多字数 data-an-batch-chars(3000–20000)，取代旧短章合并控件；新增精简固定上下文 data-an-slim-context、引文校验失败本地降级 data-an-lenient-quote 开关；估算行 data-analysis-estimate；saveAnalysisOptions PUT analysis:{batch:{enabled,maxChapters,maxChars},concurrency,slimContext,lenientQuoteDegrade}（嵌套部分更新保留其它）。
+- 书页头部按钮下 [data-book-price-estimate] 显示分析前剩余章估算（tokens / 合规时费用与时段提示）；运行完成/失败/取消的 .bh-run 显示“本次用量：<模式> · <状态> · …” + usageSummaryText + 会话批次数/revision/滚动摘要；失败卡片仍清楚区分“章节分析已保留，仅总评失败”。
+- 隐藏面板/空闲估算在轮询任务更新时刷新；模型覆盖仅本次有效逻辑不变；默认 taste.map off 由后端设置驱动。
+- 相关 E2E：tests/ui/real-ui.mjs 断言选项控件/估算/用量缓存字段/会话信息；纯费用估算金额单测在 tests/token-saving.test.mjs（mock 上游非官方 baseUrl 不显示金额）。

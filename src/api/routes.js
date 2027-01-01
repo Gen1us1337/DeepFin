@@ -13,6 +13,9 @@ import { registerCreationRoutes } from './routes.creation.js';
 import {
   TASKS, TASK_GROUPS, MODEL_CAPABILITIES, THINKING_LEVELS, PROVIDER_PRESETS, inferModelCapabilities,
 } from '../models/taskCatalog.js';
+import { pricingCatalog, pricingInfo } from '../models/pricing.js';
+import { resolveTaskModel } from '../models/modelResolver.js';
+import { publicSession } from '../taste/session.js';
 
 const JSON_LIMIT = 256 * 1024;
 const SMALL_JSON_LIMIT = 64 * 1024;
@@ -50,6 +53,20 @@ function registerSystemRoutes(router, services) {
 
   router.get('/api/v1/settings', ({ res }) => {
     sendOk(res, { settings: services.settings.getPublic(), app: appInfo(services) });
+  });
+
+  // v0.3.0：DeepSeek 官方 flash 价目/当前北京时间高峰或空闲 + 当前分析任务是否适用估算（仅官方 DeepSeek deepseek-flash）。
+  router.get('/api/v1/pricing', ({ res }) => {
+    const analysis = {};
+    for (const taskId of ['taste.map', 'taste.reduce', 'taste.global']) {
+      try {
+        const r = resolveTaskModel(services.settings, taskId, null);
+        analysis[taskId] = { taskId, ...pricingInfo({ provider: r.channel?.provider, baseUrl: r.channel?.baseUrl, model: r.model }) };
+      } catch {
+        analysis[taskId] = { taskId, provider: null, model: null, eligible: false, pricingModel: null };
+      }
+    }
+    sendOk(res, pricingCatalog(new Date(), analysis));
   });
 
   router.put('/api/v1/settings', async ({ req, res }) => {
@@ -160,6 +177,8 @@ function registerBookRoutes(router, services) {
 
   router.get('/api/v1/books/:id', async ({ res, params }) => {
     const book = await services.bookStore.getMeta(params.id);
+    // v0.3.0：旧书首次加载自动机械补拆分（幂等、不调模型、失败不阻塞）
+    try { await services.bookStore.ensureChapterSplitFiles(params.id); } catch { /* ignore */ }
     let profile = null;
     try { profile = await services.bookStore.getProfile(params.id); } catch { profile = null; }
     sendOk(res, { book, hasProfile: Boolean(profile), profileSummary: summarizeProfile(profile) });
@@ -217,6 +236,7 @@ function registerBookRoutes(router, services) {
   });
 
   router.get('/api/v1/books/:id/chapters', async ({ res, params, query }) => {
+    try { await services.bookStore.ensureChapterSplitFiles(params.id); } catch { /* ignore */ }
     const limit = queryInt(query, 'limit', 100, { min: 1, max: 500 });
     const offset = queryInt(query, 'offset', 0, { min: 0 });
     const result = await services.bookStore.listChapters(params.id, { limit, offset });
@@ -320,6 +340,14 @@ function registerBookRoutes(router, services) {
       canResume: !progress.allDone && (progress.pending + progress.analyzing + progress.failed) > 0,
       lastRun: meta.analysis?.lastRun || null,
     });
+  });
+
+  // v0.3.0：本书独立分析会话（只读；缓存友好前缀指纹 + 短滚动摘要 + 批次数/版本）
+  router.get('/api/v1/books/:id/analysis-session', async ({ res, params }) => {
+    await services.bookStore.getMeta(params.id);
+    let session = null;
+    try { session = await services.bookStore.getAnalysisSession(params.id); } catch { session = null; }
+    sendOk(res, { bookId: params.id, session: publicSession(session) });
   });
 
   // 逐章分析：章节记录列表（轻量，供单书页「章节分析」tab 的筛选/搜索/分页渲染）

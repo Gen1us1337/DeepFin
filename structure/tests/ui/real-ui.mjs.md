@@ -137,3 +137,10 @@ $ node tests/ui/real-ui.mjs
 - 截图循环（设置页）：在 `shot('${theme}-settings.png')` 后点击首个 `.channel-card` 的 `[data-set-action="test-channel"]`，等待该卡片 `.channel-test-out .test-result.ok` 且无 `.bad`/spinner → 截图 `${theme}-settings-channel-test.png`（亮/暗各 1 张新增）。
 - 版本相关：E2E 设置页每主题截图数由 21 增至 22；浏览器截图总数 43 → **46**（截图循环 45 = 每主题 22 + 首次新建作品亮色 1；步骤内失败截图 1）。
 - 最终一轮结果（v0.2.1，复跑清理 toast 后）：**39/39 步通过，206.7s**；`tests/smoke/last-ui-result.json` `ok=true`、`passed=39`、`failed=0`；运行期 JS 异常 0 / console.error 0 / CSP 违规 0；`docs/screenshots/` 共 57 张 = 46 浏览器 + 5 最终 exe + 6 开发 Electron 窗口；失败截图 `_fail.png` 无残留。
+
+## v0.3.0 增补（E2E 新 UI 步骤）
+- 分析选项面板等待/断言新控件：data-an-batch-enabled、data-an-batch-chapters、data-an-batch-chars、data-an-slim-context、data-an-lenient-quote、data-analysis-estimate；默认 taste.map=off 断言。
+- 开始分析前断言估算文本含“预计剩余/万 tokens/估算”，默认 batch 输入 4/9000；捕获 map 请求断言 system 不含“文笔硬指标”、user 含“会话滚动摘要/本批章节/index=0”、max_tokens=8192。
+- 完成后断言 .bh-run 文案含“本次用量/缓存命中/未命中/命中率/其中推理/会话”；lastRun.usage.cacheHitTokens=700/cacheMissTokens=500/reasoningTokens=0；GET analysis-session 前缀指纹 32 hex、batchesCount≥1、rollingSummary 非空。
+- 设置页：文案含“分批发送/精简固定上下文/引文校验失败本地降级/一键应用省钱推荐配置”；默认 batch 4/9000/slim/lenient；分批上限 2/6000 保存 → 开关切换不丢自定义值 → 恢复 4/9000；slimContext 与 lenientQuoteDegrade 开关关闭再开启；一键省钱预设确认弹窗含 taste.map/taste.reduce/精简固定上下文 → 确认后 taste.map/keywords.suggest/consistency/style.fit/chat.reply/art.scene=off、taste.reduce/taste.global=low、outline/chapter.write/chapter.revise 仍 auto、通道/模型未改、slim/lenient=true。
+- 旧短章合并设置步骤已替换；预设按钮在设置页流程中点击一次（会改变副本默认 taskModels，后续 mock 断言不受影响）；截图由脚本末尾统一更新（计数见 README/docs）。

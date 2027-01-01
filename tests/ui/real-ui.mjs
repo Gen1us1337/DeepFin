@@ -223,11 +223,15 @@ try {
     const stBeforeAn = (await api('/api/v1/settings')).body.data.settings;
     const textCh = stBeforeAn.channels.find((c) => (c.models || []).some((m) => m.capabilities.includes('text')));
     await click('[data-book-action="toggle-analysis-options"]');
-    await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]') && document.querySelector('[data-an-merge-enabled]')`, { timeoutMs: 4000, label: '分析选项面板' });
+    await page.waitForExpression(`document.querySelector('.analysis-override-panel') && document.querySelector('[data-an-model="map"]') && document.querySelector('[data-an-batch-enabled]') && document.querySelector('[data-an-batch-chapters]') && document.querySelector('[data-an-batch-chars]') && document.querySelector('[data-an-slim-context]') && document.querySelector('[data-an-lenient-quote]') && document.querySelector('[data-analysis-estimate]')`, { timeoutMs: 4000, label: '分析选项面板' });
     await fill('[data-an-model="map"]', `${textCh.id}|deepseek-v4-pro`);
     await fill('[data-an-model="reduce"]', `${textCh.id}|deepseek-flash`);
     await fill('[data-an-think="map"]', '3'); // high
     await fill('[data-an-think="reduce"]', '2'); // low
+    // v0.3.0：分析前估算（tokens；mock 非官方 DeepSeek 通道不显示估算费用）+ 分批发选项
+    const estBefore = await textOf('[data-analysis-estimate]');
+    assert(estBefore.includes('预计剩余') && estBefore.includes('万 tokens') && estBefore.includes('估算'), `分析前估算缺失：${estBefore}`);
+    assert((await ev(`document.querySelector('[data-an-batch-chapters]')?.value`)) === '4' && (await ev(`document.querySelector('[data-an-batch-chars]')?.value`)) === '9000', '默认分批应为 4 章 / 9000 字');
     const anReqBase = mock.requests.length;
     await click('[data-book-action="analyze"]');
     await page.waitForExpression(`document.querySelector('.portrait-card') && document.querySelectorAll('.dim-card').length === 4 && document.querySelector('.fp-card') && document.querySelector('.ss-card')`, { timeoutMs: 25000, label: '逐章分析+自动总评完成 / 报告展示' });
@@ -236,11 +240,23 @@ try {
     const reduceReq = anReqs.find((r) => (r.body.messages?.[0]?.content || '').includes('逐章分析记录'));
     assert(mapReq, '未捕获逐章抽取请求');
     assert(mapReq.body.model === 'deepseek-v4-pro' && mapReq.body.reasoning_effort === 'high', `本次抽取 override 未生效：${mapReq.body.model}/${mapReq.body.reasoning_effort}`);
+    // v0.3.0：固定前缀（system）不含 metricsDigest；滚动摘要/本批章节在后；默认 8192 预算
+    assert(!String(mapReq.body.messages?.[0]?.content || '').includes('文笔硬指标'), 'metricsDigest 不应拼进 chapter system');
+    const mapUserText = String(mapReq.body.messages?.[1]?.content || '');
+    assert(mapUserText.includes('会话滚动摘要') && mapUserText.includes('本批章节') && mapUserText.includes('index=0'), '批次 user 应包含滚动摘要+本批章节 index');
+    assert(mapReq.body.max_tokens === 8192, '逐章分批请求默认 max_tokens 应为 8192');
     assert(reduceReq, '未捕获逐章总评请求');
     assert(reduceReq.body.model === 'deepseek-flash' && reduceReq.body.reasoning_effort === 'low', `本次总评 override 未生效：${reduceReq.body.model}/${reduceReq.body.reasoning_effort}`);
     const stAfterAn = (await api('/api/v1/settings')).body.data.settings;
-    assert(stAfterAn.taskModels['taste.map'].thinking === 'auto' && stAfterAn.taskModels['taste.map'].channelId === null, '分析 override 不应写入默认 taskModels');
+    assert(stAfterAn.taskModels['taste.map'].thinking === 'off' && stAfterAn.taskModels['taste.map'].channelId === null, '分析 override 不应写入默认 taskModels；默认 taste.map=off');
     assert(!(await exists('.analysis-override-panel')), '分析开始后分析选项面板应恢复默认并收起');
+    // v0.3.0：书页本次用量（缓存命中/未命中/推理）+ 会话信息（前缀指纹/批次/滚动摘要）
+    const runText = await textOf('.bh-run');
+    assert(runText.includes('本次用量') && runText.includes('缓存命中') && runText.includes('未命中') && runText.includes('命中率') && runText.includes('其中推理') && runText.includes('会话'), `用量/会话摘要缺失：${runText}`);
+    const aAfter = (await api(`/api/v1/books/${bookId}/analysis`)).body.data;
+    assert(aAfter.lastRun.usage.cacheHitTokens === 700 && aAfter.lastRun.usage.cacheMissTokens === 500 && aAfter.lastRun.usage.reasoningTokens === 0, `usage 缓存/推理字段未汇总：${JSON.stringify(aAfter.lastRun.usage)}`);
+    const sess0 = (await api(`/api/v1/books/${bookId}/analysis-session`)).body.data.session;
+    assert(/^[0-9a-f]{32}$/.test(sess0.prefixFingerprint) && sess0.batchesCount >= 1 && sess0.rollingSummary.length > 0, 'analysis-session 信息异常');
     const rep = await textOf('.report-main');
     assert(rep.includes('总体画像') && rep.includes('文风') && rep.includes('结构') && rep.includes('内容') && rep.includes('雷点'), '四维卡/总体画像缺失');
     assert(rep.includes('文笔指纹') && rep.includes('文风打分') && rep.includes('视角 / 角色口吻'), 'S1/S2/S6 新卡片缺失');
@@ -1286,31 +1302,41 @@ try {
     assert(await exists('#sec-analysis'), '缺少「分析与文笔」分区');
     assert(await exists('#analysisBox #analysisCard'), '分析选项卡片未渲染');
     const text = await textOf('#analysisBox');
-    for (const s of ['分析选项', '默认分析方式', '逐章分析（默认）', '整本分析', '短章合并', '逐章分析并发数', 'S1 文笔硬指标', 'S5 文风贴合度自评', 'AI 腔 / 套路词表']) assert(text.includes(s), `分析选项缺少「${s}」`);
+    for (const s of ['分析选项', '默认分析方式', '逐章分析（默认）', '整本分析', '分批发送', '精简固定上下文', '引文校验失败本地降级', '逐章分析并发数', 'S1 文笔硬指标', 'S5 文风贴合度自评', 'AI 腔 / 套路词表', '一键应用省钱推荐配置']) assert(text.includes(s), `分析选项缺少「${s}」`);
     const readAn = async () => (await api('/api/v1/settings')).body.data.settings.analysis;
     // 默认方式切换
     await click('[data-set-action="analysis-mode"][data-value="whole"]');
     await waitFor(async () => (await readAn()).defaultMode === 'whole', { timeoutMs: 5000, label: '默认方式=整本' });
     await click('[data-set-action="analysis-mode"][data-value="chapter"]');
     const an0 = await waitFor(async () => { const a = await readAn(); return a.defaultMode === 'chapter' ? a : false; }, { timeoutMs: 5000, label: '默认方式=逐章' });
-    assert(an0.shortMerge.enabled === true && an0.shortMerge.threshold === 1500 && an0.concurrency === 3, '默认分析选项应为 短章合并开/1500/并发3');
+    assert(an0.batch.enabled === true && an0.batch.maxChapters === 4 && an0.batch.maxChars === 9000 && an0.concurrency === 3 && an0.slimContext === true && an0.lenientQuoteDegrade === true, '默认分析选项应为 分批发送开/4章/9000字/并发3/精简上下文开/引文降级开');
+    assert(an0.shortMerge === undefined, '旧 shortMerge 已迁移为 batch');
     // 并发数
     await fill('[data-set-action="analysis-concurrency"]', '2');
     await waitFor(async () => (await readAn()).concurrency === 2, { timeoutMs: 5000, label: '并发=2' });
     await fill('[data-set-action="analysis-concurrency"]', '3');
     await waitFor(async () => (await readAn()).concurrency === 3, { timeoutMs: 5000, label: '并发=3' });
-    // 阈值保存 + 开关切换（切换不应丢失自定义阈值 → 验证嵌套部分更新）
-    await fill('#anThreshold', '1800');
-    await click('[data-set-action="analysis-save-merge"]');
-    await waitFor(async () => (await readAn()).shortMerge.threshold === 1800, { timeoutMs: 5000, label: '阈值=1800' });
-    await click('[data-set-action="analysis-shortmerge-toggle"]');
-    await waitFor(async () => (await readAn()).shortMerge.enabled === false, { timeoutMs: 5000, label: '短章合并关闭' });
-    assert((await readAn()).shortMerge.threshold === 1800, '切换短章合并开关不应重置自定义阈值');
-    await click('[data-set-action="analysis-shortmerge-toggle"]');
-    await waitFor(async () => (await readAn()).shortMerge.enabled === true, { timeoutMs: 5000, label: '短章合并恢复' });
-    await page.waitForExpression(`document.querySelector('#anThreshold')?.value === '1800'`, { timeoutMs: 4000, label: '阈值输入框保持 1800' });
-    await fill('#anThreshold', '1500'); await click('[data-set-action="analysis-save-merge"]');
-    await waitFor(async () => (await readAn()).shortMerge.threshold === 1500, { timeoutMs: 5000, label: '阈值恢复 1500' });
+    // 分批发送上限保存 + 开关切换（切换不应丢失自定义上限 → 验证嵌套部分更新）
+    await fill('#anBatchChapters', '2'); await fill('#anBatchChars', '6000');
+    await click('[data-set-action="analysis-save-batch"]');
+    await waitFor(async () => { const a = await readAn(); return a.batch.maxChapters === 2 && a.batch.maxChars === 6000; }, { timeoutMs: 5000, label: '分批上限=2章/6000字' });
+    await click('[data-set-action="analysis-batch-toggle"]');
+    await waitFor(async () => (await readAn()).batch.enabled === false, { timeoutMs: 5000, label: '分批发送关闭' });
+    assert((await readAn()).batch.maxChapters === 2 && (await readAn()).batch.maxChars === 6000, '切换分批发送开关不应重置自定义上限');
+    await click('[data-set-action="analysis-batch-toggle"]');
+    await waitFor(async () => (await readAn()).batch.enabled === true, { timeoutMs: 5000, label: '分批发送恢复' });
+    await page.waitForExpression(`document.querySelector('#anBatchChapters')?.value === '2' && document.querySelector('#anBatchChars')?.value === '6000'`, { timeoutMs: 4000, label: '分批上限输入框保持 2/6000' });
+    await fill('#anBatchChapters', '4'); await fill('#anBatchChars', '9000'); await click('[data-set-action="analysis-save-batch"]');
+    await waitFor(async () => { const a = await readAn(); return a.batch.maxChapters === 4 && a.batch.maxChars === 9000; }, { timeoutMs: 5000, label: '分批上限恢复 4/9000' });
+    // 省 token 开关：精简固定上下文 / 引文校验失败本地降级（关闭再开启，保持默认开供后续步骤）
+    await click('[data-set-action="analysis-toggle"][data-field="slimContext"]');
+    await waitFor(async () => (await readAn()).slimContext === false, { timeoutMs: 5000, label: '精简固定上下文关闭' });
+    await click('[data-set-action="analysis-toggle"][data-field="slimContext"]');
+    await waitFor(async () => (await readAn()).slimContext === true, { timeoutMs: 5000, label: '精简固定上下文开启' });
+    await click('[data-set-action="analysis-toggle"][data-field="lenientQuoteDegrade"]');
+    await waitFor(async () => (await readAn()).lenientQuoteDegrade === false, { timeoutMs: 5000, label: '引文降级关闭' });
+    await click('[data-set-action="analysis-toggle"][data-field="lenientQuoteDegrade"]');
+    await waitFor(async () => (await readAn()).lenientQuoteDegrade === true, { timeoutMs: 5000, label: '引文降级开启' });
     // S1 / S5 开关
     await click('[data-set-action="analysis-toggle"][data-field="styleMetrics"]');
     await waitFor(async () => (await readAn()).styleMetrics === false, { timeoutMs: 5000, label: 'S1 关闭' });
@@ -1318,6 +1344,16 @@ try {
     await waitFor(async () => (await readAn()).styleMetrics === true, { timeoutMs: 5000, label: 'S1 开启' });
     await click('[data-set-action="analysis-toggle"][data-field="styleFit"]');
     await waitFor(async () => (await readAn()).styleFit === true, { timeoutMs: 5000, label: 'S5 开启' });
+    // v0.3.0：一键应用省钱推荐配置（先确认将改什么；不改通道/模型；outline/chapter.write/chapter.revise 保持）
+    await click('[data-set-action="apply-savings-preset"]');
+    await page.waitForExpression(`document.querySelector('[data-confirm="yes"]') && document.querySelector('.modal')?.innerText.includes('taste.map') && document.querySelector('.modal')?.innerText.includes('taste.reduce') && document.querySelector('.modal')?.innerText.includes('精简固定上下文')`, { timeoutMs: 5000, label: '省钱预设确认弹窗' });
+    await click('[data-confirm="yes"]');
+    const presetSt = await waitFor(async () => { const st = (await api('/api/v1/settings')).body.data.settings; return st.taskModels['taste.map'].thinking === 'off' && st.taskModels['taste.reduce'].thinking === 'low' ? st : false; }, { timeoutMs: 6000, label: '省钱预设已应用' });
+    assert(presetSt.taskModels['keywords.suggest'].thinking === 'off' && presetSt.taskModels['consistency'].thinking === 'off' && presetSt.taskModels['style.fit'].thinking === 'off' && presetSt.taskModels['chat.reply'].thinking === 'off' && presetSt.taskModels['art.scene'].thinking === 'off', '工具/抽取类任务应设为 off');
+    assert(presetSt.taskModels['taste.global'].thinking === 'low' && presetSt.taskModels['taste.reduce'].thinking === 'low', '总评/全局归纳应为 low');
+    assert(presetSt.taskModels['outline'].thinking === 'auto' && presetSt.taskModels['chapter.write'].thinking === 'auto' && presetSt.taskModels['chapter.revise'].thinking === 'auto', '创作型任务思考强度应保持不变');
+    assert(presetSt.taskModels['taste.map'].channelId === null && presetSt.taskModels['taste.map'].model === null, '省钱预设不应改通道/模型');
+    assert(presetSt.analysis.slimContext === true && presetSt.analysis.lenientQuoteDegrade === true, '省钱预设应开启两个省 token 开关');
     // 词表编辑 + 恢复默认（S5 保持开启，供后续创作台章节视图 S5 验证与截图）
     await fill('#clicheWordsInput', '瞳孔骤缩\n嘴角勾起一抹\n雾\n旧钟');
     await click('[data-set-action="analysis-save-cliches"]');

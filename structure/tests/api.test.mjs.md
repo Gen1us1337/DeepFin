@@ -34,3 +34,6 @@ const sse = await readSse(`${ctx.base}/api/v1/tasks/${taskId}/events`, { until: 
 ## v0.2.1 增补
 - 健康检查 `health.body.data.version` 断言更新为 `0.2.1`（`package.json` 升版）；其余断言不变。
 
+
+## v0.3.0 增补
+- /api/v1/health 版本断言更新为 0.3.0；其余用例不变。新增 /pricing、/analysis-session、batch 迁移等覆盖在 tests/token-saving.test.mjs。

@@ -23,8 +23,8 @@ function notConfigured(cfg, taskId = null) {
   );
 }
 
-/** 归一化上游 usage（保留 reasoning tokens 便于诊断输出预算问题）。 */
-function normalizeUsage(usage) {
+/** 归一化上游 usage：保留 reasoning tokens，并采集缓存命中/未命中（DeepSeek 顶层字段与 OpenAI 风格 cached_tokens 兼容）。 */
+export function normalizeUsage(usage) {
   const u = usage || {};
   const out = {
     promptTokens: u.prompt_tokens ?? null,
@@ -33,6 +33,18 @@ function normalizeUsage(usage) {
   };
   const rt = u.completion_tokens_details?.reasoning_tokens;
   if (rt !== undefined && rt !== null) out.reasoningTokens = rt;
+  // v0.3.0：缓存命中/未命中。DeepSeek: prompt_cache_hit_tokens/prompt_cache_miss_tokens；
+  // OpenAI 风格: prompt_tokens_details.cached_tokens（未命中用 prompt_tokens - cached 推导）。
+  let hit = u.prompt_cache_hit_tokens ?? u.prompt_tokens_details?.cached_tokens;
+  let miss = u.prompt_cache_miss_tokens;
+  if (hit === undefined || hit === null) {
+    if (typeof out.promptTokens === 'number' && typeof miss === 'number') hit = Math.max(0, out.promptTokens - miss);
+  }
+  if (miss === undefined || miss === null) {
+    if (typeof out.promptTokens === 'number' && typeof hit === 'number') miss = Math.max(0, out.promptTokens - hit);
+  }
+  if (hit !== undefined && hit !== null) out.cacheHitTokens = Number(hit) || 0;
+  if (miss !== undefined && miss !== null) out.cacheMissTokens = Number(miss) || 0;
   return out;
 }
 

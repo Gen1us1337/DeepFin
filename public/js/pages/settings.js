@@ -571,22 +571,23 @@ export async function renderSettings(container, ctx) {
 
   // ------------------------------------------------------------------ v0.2.0 阶段 2：分析与文笔
   const analysisHtml = () => {
-    const an = s.analysis || {}; const sm = an.shortMerge || {};
+    const an = s.analysis || {}; const batch = an.batch || {};
     const mode = an.defaultMode === 'whole' ? 'whole' : 'chapter';
     const s1 = an.styleMetrics !== false; const s5 = Boolean(an.styleFit);
+    const slimOn = an.slimContext !== false; const lenientOn = an.lenientQuoteDegrade !== false;
     const toggleRow = (field, on, titleHtml, titlePlain, desc) => `<div class="tone-row">
         <div class="row between top gap-10"><div><div class="tone-title">${titleHtml}</div><div class="tone-sub">${desc}</div></div>
           <button type="button" class="switch ${on ? 'on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(titlePlain)}开关" data-set-action="analysis-toggle" data-field="${field}"></button>
         </div></div>`;
     return `<section class="card set-card" id="analysisCard">
-      <div class="set-head"><div><h3 class="set-title">${icon('list')} 分析选项</h3><p class="set-sub">逐章分析（默认）/ 整本分析；短章合并、并发、文笔增强开关与 AI 腔词表。修改后立即保存到本机服务端（单书页仍可临时切换方式与本次模型）。</p></div><span class="tag ${mode === 'chapter' ? 'accent' : ''}">${mode === 'chapter' ? '默认：逐章分析' : '默认：整本分析'}</span></div>
+      <div class="set-head"><div><h3 class="set-title">${icon('list')} 分析选项</h3><p class="set-sub">逐章分析（默认）/ 整本分析；分批发送、精简上下文、引文降级、并发、文笔增强开关与 AI 腔词表。修改后立即保存到本机服务端（单书页仍可临时切换方式与本次模型）。</p></div><div class="row wrap gap-8"><button type="button" class="btn secondary sm" data-set-action="apply-savings-preset" title="工具/抽取类关思考、总评低思考、开启精简上下文与引文降级">${icon('zap')} 一键应用省钱推荐配置</button><span class="tag ${mode === 'chapter' ? 'accent' : ''}">${mode === 'chapter' ? '默认：逐章分析' : '默认：整本分析'}</span></div></div>
       <div class="settings-row2">
         <div class="field"><label class="f-label">默认分析方式 <span class="opt">analysis.defaultMode</span></label>
           <div class="seg" role="tablist" aria-label="默认分析方式">
             <button type="button" role="tab" aria-selected="${mode === 'chapter'}" class="${mode === 'chapter' ? 'active' : ''}" data-set-action="analysis-mode" data-value="chapter">逐章分析（默认）</button>
             <button type="button" role="tab" aria-selected="${mode === 'whole'}" class="${mode === 'whole' ? 'active' : ''}" data-set-action="analysis-mode" data-value="whole">整本分析</button>
           </div>
-          <div class="field-note">逐章分析：逐章（短章可合并批次）抽取并即时保存检查点，全部章节完成后自动总评；整本分析：原分块整本流程（兼容旧档案与旧测试）。</div>
+          <div class="field-note">逐章分析：按「分批发送」把相邻章节合并为一个请求、固定 JSON 后本地按章回填并即时保存检查点，全部章节完成后自动总评；整本分析：原分块整本流程（兼容旧档案）。</div>
         </div>
         <div class="field"><label class="f-label" for="anConcurrency">逐章分析并发数 <span class="opt">analysis.concurrency · 1–4</span></label>
           <select id="anConcurrency" class="input" data-set-action="analysis-concurrency">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(an.concurrency) === n ? 'selected' : ''}>${n}${n === 3 ? '（默认）' : ''}</option>`).join('')}</select>
@@ -594,15 +595,17 @@ export async function renderSettings(container, ctx) {
         </div>
       </div>
       <div class="settings-row2 u-mt12">
-        <div class="field"><label class="f-label">短章合并 <span class="opt">analysis.shortMerge</span></label>
-          <div class="row gap-8 wrap"><button type="button" class="switch ${sm.enabled !== false ? 'on' : ''}" role="switch" aria-checked="${sm.enabled !== false}" aria-label="短章合并开关" data-set-action="analysis-shortmerge-toggle"></button><span class="small">相邻短章合并为一批，一次调用后按章分别校验并回填</span></div>
-          <div class="row wrap gap-6 u-mt8"><label class="tiny muted self-center" for="anThreshold">短章阈值（字）</label><input id="anThreshold" class="input sm an-threshold-input" type="number" min="200" max="10000" step="100" value="${Number(sm.threshold) || 1500}"><button type="button" class="btn secondary sm" data-set-action="analysis-save-merge">${icon('check')} 保存阈值</button></div>
-          <div class="field-note">开启：字数 ≤ 阈值的相邻章节合并为一批（每批不超过 ${Number(sm.maxBatchChars) || 6000} 字），长章独立成批；关闭：每章单独调用。阈值范围 200–10000，不能大于单批上限。</div>
+        <div class="field"><label class="f-label">分批发送 <span class="opt">analysis.batch · 默认 4 章 / 9000 字</span></label>
+          <div class="row gap-8 wrap"><button type="button" class="switch ${batch.enabled !== false ? 'on' : ''}" role="switch" aria-checked="${batch.enabled !== false}" aria-label="分批发送开关" data-set-action="analysis-batch-toggle"></button><span class="small">相邻章节按上限合并为一个请求（固定 JSON，一次可发多章），本地按 index 拆分回填；关闭或 1 章 = 逐章发送</span></div>
+          <div class="row wrap gap-6 u-mt8"><label class="tiny muted self-center" for="anBatchChapters">每批最多章数</label><input id="anBatchChapters" class="input sm an-threshold-input" type="number" min="1" max="10" step="1" value="${Number(batch.maxChapters) || 4}"><label class="tiny muted self-center" for="anBatchChars">每批最多字数</label><input id="anBatchChars" class="input sm an-threshold-input" type="number" min="3000" max="20000" step="500" value="${Number(batch.maxChars) || 9000}"><button type="button" class="btn secondary sm" data-set-action="analysis-save-batch">${icon('check')} 保存分批设置</button></div>
+          <div class="field-note">每批最多 1–10 章（默认 4）、3000–20000 字（默认 9000）；单章超过字数上限则独立成批（不切章）；缺章/非法章只单独重试缺失章，不整批重发。</div>
         </div>
-        <div class="field"><label class="f-label">文笔增强 S1 / S5</label>
+        <div class="field"><label class="f-label">文笔增强 S1 / S5 与省 token 开关</label>
           <div class="tone-list">
             ${toggleRow('styleMetrics', s1, `${icon('pen')} S1 文笔硬指标（本地）`, 'S1 文笔硬指标（本地）', '纯本地统计句长、对话占比、标点密度、比喻词、高频意象与章末钩子；报告展示「文笔指纹」，不调用 AI。')}
             ${toggleRow('styleFit', s5, `${icon('sliders')} S5 文风贴合度自评（style.fit）`, 'S5 文风贴合度自评（style.fit）', '开启后每次章节生成/改写自动评估（本地指标对比 + 可选 LLM 评审），章节视图显示评分与「重评」按钮；默认关闭。')}
+            ${toggleRow('slimContext', slimOn, `${icon('zap')} 精简固定上下文（减少每章重复发送）`, '精简固定上下文（减少每章重复发送）', '开启时把全局口味摘要、本书补充、文笔硬指标摘要等固定信息压成短摘要再放入固定前缀（省 token；关闭则保持较详细注入）。默认开启。')}
+            ${toggleRow('lenientQuoteDegrade', lenientOn, `${icon('shield')} 引文校验失败本地降级`, '引文校验失败本地降级', '开启：逐字校验不合格的引文只本地丢弃并标 degraded，不因此重试整章；仅 JSON 解析失败/空内容/缺章/网络或 5xx 重试（缺章只重试缺的章）。关闭：保持旧行为，降级章按 maxMapRetries 重试。默认开启。')}
           </div>
         </div>
       </div>
@@ -638,6 +641,28 @@ export async function renderSettings(container, ctx) {
       const ok = await analysisSave({ analysis: { clicheWords: list } }, `已恢复默认词表（${list.length} 个词）`);
       if (ok) { const el = container.querySelector('#clicheWordsInput'); if (el) el.value = list.join('\n'); }
     } catch (err) { toast(errorText(err), 'error'); }
+  };
+
+  // v0.3.0：一键应用省钱推荐配置（不改通道/模型；只调整任务思考强度 + 两个省 token 开关）。
+  const SAVINGS_OFF_TASKS = ['taste.map', 'keywords.suggest', 'consistency', 'characters.extract', 'bible.update', 'persona.wrap', 'style.fit', 'chat.reply', 'art.scene'];
+  const SAVINGS_LOW_TASKS = ['taste.reduce', 'taste.global'];
+  const applySavingsPreset = async () => {
+    const cur = s.taskModels && typeof s.taskModels === 'object' && !Array.isArray(s.taskModels) ? s.taskModels : {};
+    const next = {};
+    for (const [taskId, entry] of Object.entries(cur)) {
+      const e = entry && typeof entry === 'object' ? { ...entry } : { channelId: null, model: null, thinking: 'auto', fallbackModel: null };
+      if (SAVINGS_OFF_TASKS.includes(taskId)) e.thinking = 'off';
+      else if (SAVINGS_LOW_TASKS.includes(taskId)) e.thinking = 'low';
+      next[taskId] = e;
+    }
+    const ok = await confirmDialog({
+      title: '应用省钱推荐配置？',
+      html: `<b>将一次性修改（不改通道/模型）：</b><div class="modal-note u-mt8">· 工具/抽取类任务（${SAVINGS_OFF_TASKS.join('、')}）思考强度 → Off<br>· 总评/全局归纳（taste.reduce、taste.global）→ Low<br>· 大纲 / 逐章正文 / 改写（outline、chapter.write、chapter.revise）保持不变<br>· 开启「精简固定上下文」与「引文校验失败本地降级」</div><div class="modal-note">预计可省较多输出 token（思考 token 计入输出）；抽取结果质量可能受关思考影响，之后仍可在任务列表单独改回。是否应用？</div>`,
+      confirmText: '应用推荐配置',
+    });
+    if (!ok) return;
+    const applied = await analysisSave({ taskModels: next, analysis: { slimContext: true, lenientQuoteDegrade: true } }, '已应用省钱推荐配置（任务思考强度 + 精简上下文 + 引文本地降级）');
+    if (applied && ctx.isActive()) renderApiBox();
   };
 
   const personasHtml = () => `<section class="card set-card" id="sec-personas">
@@ -1114,24 +1139,30 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     const action = btn.dataset.setAction;
     if (action === 'analysis-mode') { await analysisSave({ analysis: { defaultMode: btn.dataset.value === 'whole' ? 'whole' : 'chapter' } }, '默认分析方式已保存'); return; }
     if (action === 'analysis-toggle') {
-      const field = btn.dataset.field === 'styleFit' ? 'styleFit' : 'styleMetrics';
-      const cur = field === 'styleFit' ? Boolean(s.analysis?.styleFit) : s.analysis?.styleMetrics !== false;
-      await analysisSave({ analysis: { [field]: !cur } }, `${field === 'styleFit' ? 'S5 文风贴合度自评' : 'S1 文笔硬指标'}已${!cur ? '开启' : '关闭'}`);
+      const field = ['styleFit', 'styleMetrics', 'slimContext', 'lenientQuoteDegrade'].includes(btn.dataset.field) ? btn.dataset.field : 'styleMetrics';
+      const cur = field === 'styleFit' ? Boolean(s.analysis?.styleFit)
+        : field === 'slimContext' ? s.analysis?.slimContext !== false
+          : field === 'lenientQuoteDegrade' ? s.analysis?.lenientQuoteDegrade !== false
+            : s.analysis?.styleMetrics !== false;
+      const labels = { styleFit: 'S5 文风贴合度自评', styleMetrics: 'S1 文笔硬指标', slimContext: '精简固定上下文', lenientQuoteDegrade: '引文校验失败本地降级' };
+      await analysisSave({ analysis: { [field]: !cur } }, `${labels[field]}已${!cur ? '开启' : '关闭'}`);
       return;
     }
-    if (action === 'analysis-shortmerge-toggle') {
-      const cur = s.analysis?.shortMerge?.enabled !== false;
-      await analysisSave({ analysis: { shortMerge: { enabled: !cur } } }, `短章合并已${!cur ? '开启' : '关闭'}`);
+    if (action === 'analysis-batch-toggle') {
+      const cur = s.analysis?.batch?.enabled !== false;
+      await analysisSave({ analysis: { batch: { enabled: !cur } } }, `分批发送已${!cur ? '开启' : '关闭'}`);
       return;
     }
-    if (action === 'analysis-save-merge') {
-      const el = container.querySelector('#anThreshold');
-      const threshold = Number(el?.value);
-      if (!Number.isInteger(threshold) || threshold < 200 || threshold > 10000) { toast('短章阈值必须是 200~10000 的整数', 'warn'); return; }
-      const cur = s.analysis?.shortMerge || {};
-      await analysisSave({ analysis: { shortMerge: { enabled: cur.enabled !== false, threshold, maxBatchChars: Math.max(threshold, Number(cur.maxBatchChars) || 6000) } } }, '短章阈值已保存');
+    if (action === 'analysis-save-batch') {
+      const maxChapters = Number(container.querySelector('#anBatchChapters')?.value);
+      const maxChars = Number(container.querySelector('#anBatchChars')?.value);
+      if (!Number.isInteger(maxChapters) || maxChapters < 1 || maxChapters > 10) { toast('每批最多章数必须是 1~10 的整数', 'warn'); return; }
+      if (!Number.isInteger(maxChars) || maxChars < 3000 || maxChars > 20000) { toast('每批最多字数必须是 3000~20000 的整数', 'warn'); return; }
+      const cur = s.analysis?.batch || {};
+      await analysisSave({ analysis: { batch: { enabled: cur.enabled !== false, maxChapters, maxChars } } }, '分批发送设置已保存');
       return;
     }
+    if (action === 'apply-savings-preset') { await applySavingsPreset(); return; }
     if (action === 'analysis-save-cliches') { await saveClicheWords(); return; }
     if (action === 'analysis-reset-cliches') { await resetClicheWords(); return; }
     if (action === 'new-channel') openChannelModal(null);
@@ -1243,7 +1274,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     if (!ctx.isActive()) return;
     s = settingsData.settings; appMeta = settingsData.app || null;
     catalog = catalogData || null;
-    version = health?.version || appMeta?.version || '0.2.1';
+    version = health?.version || appMeta?.version || '0.3.0';
     personas = personaList;
     syncApiForm();
   } catch (err) {
@@ -1263,7 +1294,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
         <div id="apiBox"></div>
       </section>
       <section class="set-section" id="sec-analysis">
-        <div class="section-head"><h2 class="section-title">分析与文笔</h2><span class="section-sub">逐章/整本分析 · 短章合并 · 并发 · S1 文笔硬指标 · S5 文风贴合度自评 · AI 腔词表</span></div>
+        <div class="section-head"><h2 class="section-title">分析与文笔</h2><span class="section-sub">逐章/整本分析 · 分批发送（每批最多章数/字数） · 精简固定上下文 · 引文降级 · 并发 · S1 文笔硬指标 · S5 文风贴合度自评 · AI 腔词表 · 一键省钱预设</span></div>
         <div id="analysisBox"></div>
       </section>
       <section class="set-section" id="sec-people">

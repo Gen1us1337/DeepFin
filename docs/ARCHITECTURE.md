@@ -711,3 +711,32 @@ index.html (#sidebar / #main>#view / #overlayRoot / #toastRoot)
 - 真实连接测试 3 次连续成功（820/392/433ms；每次 prompt 11/completion 1，reasoning_tokens 0，max_tokens 64，reasoning_effort none）。
 - 限制：reduce 质量仍受模型/抽样影响；首轮可能因上游安全过滤（content_filter）或预算返回空内容，需依赖第 2 次兜底（多 1 次调用/耗时，仍计入用量）；真实模型输出非确定；`max_tokens=65536` 在 DeepSeek 官方实测接受，其它通道需自行支持（不支持时返回 `MODEL_BAD_REQUEST`）；旧档案/已分析的 failed 章节不会因总评失败被清除。
 
+
+## 25. v0.3.0：省 Token 架构（会话前缀 / 机械拆章 / 分批回填 / 精简与降级 / 费用）
+
+### 25.1 模块与数据流
+- `src/books/chapterFiles.js`（新）：章节纯文本文件命名与安全 basename；`BookStore` 在导入/补拆分/重命名/正文更新时维护 `data/books/<id>/chapters/第NNN章-标题.txt` + `index.json`（纯本地，不调模型）。旧书首次加载/章节列表/首次分析前 `ensureChapterSplitFiles` 幂等补拆分，失败不阻塞。
+- `src/taste/session.js`（新）：每本书 `analysis-session.json` 的指纹/准备/滚动摘要/公开视图。`BookStore` 持久化；analyzer 读写；`GET /api/v1/books/:id/analysis-session` 暴露只读视图。
+- `src/taste/analyzer.js`：`_runChapterV3` 取代旧逐章循环（旧实现保留为 `_runChapterLegacy`）。数据流：
+  1. `ensureChapterSplitFiles` → `_plainChapters` 逐章读 txt（回退 chapters.json 纯文本）；
+  2. 计算 `buildChapterSystemPrompt`（固定 system；slim 时画像 420/补充 300）→ `computePrefixFingerprint` → `prepareSession`（reset/指纹变化重建）→ 保存会话；
+  3. `buildChapterUnits` 按 batch（默认 4 章/9000 字）组批；worker 并发池处理 unit（并发数默认 3）；
+  4. 每 unit：`buildChapterAnalysisMessages`（system 固定；user=滚动摘要→章节块→硬指标→指令）→ LLM 调用（lenient 开重试 1 次/关按 maxMapRetries；预算/空内容兜底 32768+off；`content_filter` 不重试）；
+  5. 本地按 index 回填、逐章引文校验/降级；缺章或（lenient 关）降级章仅单章重试；结果写 `chapter-analyses.json` 检查点；每批串行更新 rollingSummary/batchesCount；
+  6. 全部完成后 `_summarize`（v0.2.1 预算/抽样/兜底不变；reduce 的 metricsDigest 从 system 移 user 末尾，读取/写回滚动摘要；slim 同理）；
+  7. `usage` 聚合 cacheHit/cacheMiss/reasoning；`_pricingFor` + `pricing.js` 在官方 DeepSeek flash 时给 usageSnapshot 附 `costEstimate`；lastRun/失败/取消沿用快照。
+- `src/taste/prompts.js`：`CHAPTER_PROMPT_VERSION='v0.3.0-chapter-batch-v2-slim-schema'`、紧凑 schema、`formatExistingProfileSlim`、`buildChapterSystemPrompt`、`buildChapterAnalysisMessages`、`formatMetricsDigest`、reduce digest 后置；固定 system 不含任何批次/统计/摘要/时间戳。
+- `src/models/pricing.js`（新）：2027-01-01 核验的官方 DeepSeek flash 价目（元/百万 tokens：命中 0.04/0.02，未命中 2/1，输出 8/4 高峰/空闲）、北京时间时段判定（工作日 9–12/14–18 高峰，其余空闲；未内置法定节假日日历，可传 holidays）、渠道资格判定（provider=deepseek + api.deepseek.com + deepseek-flash）、费用估算。`src/api/routes.js` 的 `GET /api/v1/pricing` 暴露给前端；analyzer 仅对 eligible 的 usage 附加 costEstimate。
+- 配置/任务：`config/defaults.js` `analysis.batch/slimContext/lenientQuoteDegrade`；`config/settings.js` 校验/迁移（shortMerge→batch、旧 taste.map→off、首次保存写 migrations.v030）；`models/taskCatalog.js` `DEFAULT_TASK_THINKING={'taste.map':'off'}`；`models/llm.js` `normalizeUsage` 导出并采集缓存命中/未命中/reasoning。
+- 前端：`public/js/pages/book.js` 分析选项（分批/精简/降级/估算）、本次用量/费用/会话摘要/时段提示；`public/js/pages/settings.js` 分批设置/两个省 token 开关/一键省钱预设（确认后 PUT，不改通道/模型）。
+- 写作端：`src/creation/prompts.js` 全部改为稳定前缀（口味档案/故事圣经/世界观/原作素材）在前，前情/例句/本章大纲/用户当前要求在后；system 模板只含固定说明/占位（不拼入用户想法/要求/大纲/字数实际值）；旧 `legacyUser` 仅保留未使用。
+
+### 25.2 设计取舍 / 边界
+- 机械拆章独立于 AI：txt 是批次发送与引文校验的统一纯文本来源；不修改 `chapters.json` 结构；补拆分幂等且失败不阻塞主流程。
+- 缓存会话：只做“固定 system + 短滚动摘要”，不引入跨书共享前缀/完整历史；前缀指纹变化（补充、书名、标签、全局画像、提示词版本、slim）即重建；命中为 DeepSeek best-effort，应用不保证。并发批次可能拿稍旧摘要。
+- 降级策略：默认 lenient=true 优先减少重试费用，坏引文本地丢弃；关闭后仍可按章重试。`content_filter` 属内容/策略类不盲目重试。整批失败不会逐章扩试（预算/token 保护）。
+- 费用估算仅参考、以官方账单为准；不内置节假日日历；非官方通道不显示估算（避免误导）。省钱预设只改任务思考强度与两开关，不动模型通道/密钥/创作型任务强度。
+
+### 25.3 测试 / 验证入口
+`tests/token-saving.test.mjs`（8 个新用例，覆盖 A–F）、`tests/chapter-analysis-v2.test.mjs`（旧回归）、`tests/ui/real-ui.mjs`（mock E2E 新 UI）、`tests/ui/desktop-smoke.mjs`（最终 exe）、`tests/smoke/real-token-saving.mjs`（真实 4 章一批 + 立即总评，dist/data 副本，gitignore 结果）。真实结果与费用见 docs/RELEASE_NOTES_v0.3.0.md、DEVELOPMENT.md §21。
+

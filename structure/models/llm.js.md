@@ -82,3 +82,9 @@ const t = await llm.testConnection(); // { ok:true, model:'deepseek-flash', repl
   - `/api/v1/channels/test`（`channel` 草稿或 `channelId` + `kind:'text'`）与旧 `/api/v1/models/test`（`kind:'text'`，`services.llm.testConnection`）**共用本实现**；`/models/test` 仅透传可选 `model`。
 - 测试：`tests/models.test.mjs` 既有连通测试断言 `max_tokens=64`/`reasoning_effort='none'`；新增 v0.2.1 用例（首轮空内容 finish=length → 300ms 后重试成功且回复非固定 OK；thinking off 请求体；非思考型自定义通道以通用 400 拒绝思考参数 → lenient 剥离成功后成功；401 不重试）；`tests/model-channels.test.mjs` 既有 API 用例追加 `/models/test` 断言请求体 `max_tokens=64`/`reasoning_effort='none'`。真实 3 次连续测试连接见 docs/RELEASE_NOTES_v0.2.1.md。
 
+
+## v0.3.0 增补（usage 缓存/推理字段）
+- normalizeUsage(usage)（改为导出）：返回 {promptTokens, completionTokens, totalTokens, reasoningTokens, cacheHitTokens, cacheMissTokens}。
+  - 缓存命中优先取 prompt_cache_hit_tokens（DeepSeek），否则 prompt_tokens_details.cached_tokens（OpenAI 兼容）；未命中优先 prompt_cache_miss_tokens，否则 promptTokens - cacheHitTokens（clamp ≥0）。
+  - reasoningTokens 取 completion_tokens_details.reasoning_tokens（旧字段 reasoning_tokens 兼容）；reasoning 已包含在 completion 中，计费按输出价。
+- chat/chatJson/testConnection 的 usage 归一化都走该函数；analyzer 的 usage 聚合新增 cacheHitTokens/cacheMissTokens，并在官方 DeepSeek flash 下附加 costEstimate。tests/token-saving.test.mjs 覆盖两种字段形态。

@@ -41,7 +41,7 @@ export const TASK_GROUPS = Object.freeze([
 ]);
 
 export const TASKS = Object.freeze([
-  { id: 'taste.map', label: '口味分析·章节/分块抽取', capability: 'text', group: 'taste', description: '单书分析 01：逐块抽取风格/结构/内容/雷点/情节类型与引文。' },
+  { id: 'taste.map', label: '口味分析·章节/分块抽取', capability: 'text', group: 'taste', description: '单书分析 01：逐章/分块抽取风格/结构/内容/雷点/情节类型与引文（默认关思考省 token）。' },
   { id: 'taste.reduce', label: '口味分析·汇总/总评', capability: 'text', group: 'taste', description: '单书分析 02：把分块观察汇总成单本口味报告与总评。' },
   { id: 'taste.global', label: '我的口味·全局画像/重新归纳', capability: 'text', group: 'taste', description: '03：由已分析书籍归纳全局口味画像。' },
   { id: 'keywords.suggest', label: 'AI 关键词建议', capability: 'text', group: 'taste', description: '关键词找情节：把想看的情节/场景/情绪描述转为 8–12 个字面关键词候选（可选辅助；检索本身为本地确定性算法）。' },
@@ -60,10 +60,13 @@ export const TASKS = Object.freeze([
 ]);
 export const TASK_BY_ID = Object.freeze(Object.fromEntries(TASKS.map((t) => [t.id, t])));
 
-/** 任务未显式分配时的默认值：模型自动（按能力选择首个可用通道/模型），思考强度 auto。 */
+/** 任务级默认思考强度（v0.3.0：仅抽取类任务 taste.map 默认 off 省 token；其余默认 auto）。 */
+export const DEFAULT_TASK_THINKING = Object.freeze({ 'taste.map': 'off' });
+
+/** 任务未显式分配时的默认值：模型自动（按能力选择首个可用通道/模型）；taste.map 默认关思考，其余 auto。 */
 export function buildDefaultTaskModels() {
   const out = {};
-  for (const t of TASKS) out[t.id] = { channelId: null, model: null, thinking: 'auto', fallbackModel: null };
+  for (const t of TASKS) out[t.id] = { channelId: null, model: null, thinking: DEFAULT_TASK_THINKING[t.id] || 'auto', fallbackModel: null };
   return out;
 }
 

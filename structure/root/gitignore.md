@@ -55,3 +55,6 @@ git status --ignored --short | Select-String -Pattern 'env.local|data/|tests/.tm
 
 ## v0.2.1 增补
 - 新增忽略 `tests/smoke/last-summarize-result.json`（真实总评诊断/验收脚本 `tests/smoke/real-summarize-book.mjs` 的脱敏结果：模型/usage/finishReason/内容长度/错误 details，不含密钥或正文全文；`tests/.tmp/` 副本仍忽略）。
+
+## v0.3.0 增补
+- 新增忽略 `tests/smoke/last-token-saving-result.json`（v0.3.0 真实省 Token 冒烟结果，仅脱敏统计/usage，不入库）；其余不变。

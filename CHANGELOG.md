@@ -2,6 +2,42 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.3.0] — 2027-01-01
+
+v0.3.0「省 Token 专项 + 每本书独立分析会话 + 机械拆章 + 分批多章」。文本推理仍只走官方 DeepSeek（.env.local 的 LLM_*），画图只走硅基流动（IMAGE_*），embedding 走 .env.local 的 EMBEDDING_*；本轮本地 commit，**不推 GitHub、不建 Release**。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.3.0.md](docs/RELEASE_NOTES_v0.3.0.md)。
+
+### 新增（Added）
+- **机械拆章（纯本地，不调用 AI）**：`src/books/chapterFiles.js` + `BookStore`：导入时写 `data/books/<id>/chapters/第NNN章-标题.txt`（UTF-8 纯文本，去 Markdown 图片标记与 TXT `[插图…]` 占位行）+ `chapters/index.json`；旧书首次加载/章节列表/首次分析前幂等补拆分；章节标题/正文更新同步重命名/重写 txt；安全 basename 防路径穿越。
+- **分批发送（取代短章合并）**：`analysis.batch={enabled:true,maxChapters:4,maxChars:9000}`（1–10 章、3000–20000 字）；相邻累计封批、单章超限独立、`onlyIndexes` 同规则；旧 `analysis.shortMerge` 自动迁移（保留 enabled 语义/maxChars 夹取）；设置页与单书分析选项面板可开关/调上限。
+- **写死固定 JSON + 本地按 index 回填**：`{chapters:[{index,...,quotes,...}]}` 逐章回填；缺章/降级章只单独重试、不重发整批/成功章；`lenientQuoteDegrade`（默认开）坏引文/字段本地丢弃标 degraded 不整章重试，关闭则按 `maxMapRetries` 重试降级章；`content_filter` 不重试；`batchWith` 为同批其它章节；`attempts` 含失败请求与单章重试。
+- **每本书独立分析会话**：`analysis-session.json`（`src/taste/session.js`）：固定 system 前缀指纹（sha256 截 32）+ ≤320 字滚动摘要 + batchesCount/revision；指纹/版本/slim 变化或 reset 重建；`GET /api/v1/books/:id/analysis-session`；旧书导入不存在时按需生成。
+- **精简上下文与 schema**：`CHAPTER_PROMPT_VERSION='v0.3.0-chapter-batch-v2-slim-schema'`；逐章紧凑字段上限（summary≤50、plotPoints 1–3×25、characters≤4、plotTypes 1–3×12、style/structure 1–2×30、cautions 0–2×25、quotes 1–2×30、anchor≤30）；`analysis.slimContext` 默认开（画像 420/补充 300/硬指标 360 字）；`buildChapterSystemPrompt` 固定 system，滚动摘要/本批章节/硬指标全部放 user；`metricsDigest` 不拼进 chapter system，reduce 的 `metricsDigest` 也移到 user 末尾；`formatExistingProfileSlim`。
+- **usage 新字段与费用估算**：`normalizeUsage` 导出并采集 `cacheHitTokens/cacheMissTokens/reasoningTokens`（兼容 DeepSeek `prompt_cache_hit_tokens/prompt_cache_miss_tokens` 与 OpenAI `prompt_tokens_details.cached_tokens`）；`src/models/pricing.js` 内置官方 DeepSeek flash 价目（元/百万 tokens：命中 0.04/0.02、未命中 2/1、输出 8/4 高峰/空闲；reasoning 计入 completion 按输出价；北京时间工作日 9–12/14–18 高峰，其余空闲；未内置法定节假日日历）；仅官方 DeepSeek flash 的 usageSnapshot 附 `costEstimate`；`GET /api/v1/pricing`；书页头部/选项面板显示分析前估算（tokens，合规时附≈¥与时段）、`.bh-run` 本次用量（输入/命中/未命中/命中率/输出/推理/费用）与会话批次数/revision/滚动摘要。
+- **taste.map 默认关思考与迁移**：`DEFAULT_TASK_THINKING={'taste.map':'off'}`，其余任务默认不变；旧保存 taskModels 首次迁移强制 `taste.map.thinking='off'`（写 `migrations.v030=true`），之后尊重用户显式修改。
+- **设置页一键省钱预设**：确认弹窗后一次 PUT——off：taste.map/keywords.suggest/consistency/characters.extract/bible.update/persona.wrap/style.fit/chat.reply/art.scene；low：taste.reduce/taste.global；outline/chapter.write/chapter.revise 不动；不改通道/模型/密钥；`slimContext/lenientQuoteDegrade=true`。
+- **写作端缓存友好布局**：`src/creation/prompts.js` 大纲/章节/编辑/一致性/人物/圣经/对话提示词均改为稳定档案/圣经/世界观/原作素材在前，前情/例句/本章大纲/用户当前要求/最近消息在后；system 模板固定（不注入实际用户想法/要求/大纲/字数/marker）；旧 `legacyUser` 仅保留未使用。
+- **文档**：新增 `docs/RELEASE_NOTES_v0.3.0.md`；docs/API.md §20、ARCHITECTURE.md §25、FRONTEND.md §15、DEVELOPMENT.md §21、MODELS.md §12、DESKTOP.md §14；structure\ 新增 5 份（pricing/chapterFiles/session/token-saving.test/smoke-real-token-saving）并增补相关文档 + structures.md。
+
+### 变更（Changed）
+- 版本 0.3.0：package.json / package-lock.json / 启动器程序集版本 0.3.0.0 / 设置页版本兜底。
+- 设置校验与迁移：新增 batch/slimContext/lenientQuoteDegrade；旧 shortMerge 提交兼容并迁移；移除旧短章阈值交叉校验；batch 嵌套部分更新保留自定义上限。
+- `_runChapter` 委托新 `_runChapterV3`（旧实现保留为 `_runChapterLegacy`）；buildChapterUnits 在显式传 shortMerge 时保留旧兼容语义；`_summarize`/`_runWhole` 接入 slim、会话滚动摘要与 pricing；`buildReduceChapterPayload` 等 v0.2.1 大书总评预算/兜底逻辑保留。
+- 测试夹具/mock 适配新提示词标签与紧凑 schema；新增 `tests/token-saving.test.mjs`（8 用例）与真实冒烟 `tests/smoke/real-token-saving.mjs`（结果 gitignore）。
+
+### 测试与真实验证（2027-01-01）
+- `npm test`：**135/135 通过**（最终全量日志，63.5s）。
+- 浏览器 E2E `tests/ui/real-ui.mjs`：**39/39 步通过**（152.4s，46 张无头浏览器截图，JS/CSP/console.error 0）。
+- 桌面 exe `desktop-smoke`（最终 v0.3.0 启动器 0.3.0.0 + 便携版，副本目录）：**9/9 步通过**（47.8s，5 张 desktop-exe 截图更新，原 dist/data 未写入；详见 docs/DESKTOP.md §14）。
+- 最终产物（dist/）：DeepFin-0.3.0-portable.exe 80,502,060 B / 1be0aee63dd03235ad9461c4af7f556f16ee8738eab05d03e3ff4d9334f8d675；DeepFin-Setup-0.3.0.exe 87,886,054 B / 056e34cfe36933f18976b4e61b52bdf25801c1226f68daf0b64125c7b3cb3247；知鱼 DeepFin.exe 14,336 B / 3c8da47f8faad1e99fbc7f47966ac23395e1f7548dc2366dd740a1040adc96f1。旧 0.2.x exe 已清理。
+- 真实冒烟（dist/data 副本）：`tests/smoke/real-token-saving.mjs` — ① 4 章一批（index 3,4,5,7，8897 字）1 次 map：prompt 7,389/completion 1,054（首次；第二次副本重跑 cacheHit 7,168，费用估算 ¥0.0098），折合每章约 1,847 输入/264 输出 tokens，对比旧逐章样本 5,035/2,546；② 272 章立即总评（详见 RELEASE_NOTES）。原 `dist/data` 未改动；未打印密钥。
+
+### 已知限制
+- DeepSeek 固定前缀缓存为 best-effort（应用只保证前缀稳定，不保证命中/折扣）；并发批次可能使用稍旧滚动摘要（仅连续性用途）。
+- 价目常量按 2027-01-01 核验，官方可能调整；未内置中国法定节假日日历；费用估算不含 embedding/画图，以官方账单为准；非官方通道不显示估算。
+- 精简 schema 限制字段长度，细节少于旧版；lenient 降级可能少保留坏引文（会标 degraded 与 warnings）；`content_filter` 整批不重试，由用户重试/调整内容。
+- 旧书首次补拆分会在书目录生成较多 txt（272 章约 272 个）；机械拆章只复制原文纯文本、不修正原书错字。
+- 旧任务/旧章节分析记录兼容但不会自动重算；未自动重新分析已有书；exe 仍未代码签名。
+
 ## [0.2.1] — 2027-01-01
 
 v0.2.1 缺陷修复版：修复 272 章大书「逐章总评」失败、总评失败后状态/UI 混乱、设置页测试连接偶发空内容；版本升至 0.2.1，重新打包 Windows 三个 exe（启动器 / 便携版 / NSIS 安装包）。发布说明与 SHA256 见 [docs/RELEASE_NOTES_v0.2.1.md](docs/RELEASE_NOTES_v0.2.1.md)。**不推 GitHub、不建 Release**。

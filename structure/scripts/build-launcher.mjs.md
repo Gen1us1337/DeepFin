@@ -40,3 +40,6 @@ $ dist\知鱼 DeepFin.exe --remote-debugging-port=9222
 
 ## v0.2.1 增补
 - 启动器源码版本更新为 `0.2.1.0`，配合 `package.json` 0.2.1 便携版；查找目标仍按 `DeepFin-*-portable.exe` 名称排序取最后一个（旧 0.2.0 exe 构建后清理），编译参数/查找逻辑/旧内核 `--no-sandbox` 行为不变。最终文件大小/SHA256 见 `docs/RELEASE_NOTES_v0.2.1.md`。
+
+## v0.3.0 增补
+- 启动器源码 scripts/launcher/DeepFinLauncher.cs 的程序集/文件版本升为 0.3.0.0；构建脚本逻辑不变，产物 dist/知鱼 DeepFin.exe 的 FileVersion 应为 0.3.0.0。打包命令与 DESKTOP.md §12.2 相同（--config.electronDist + node scripts/build-launcher.mjs）。

@@ -342,3 +342,39 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 
 ### 13.3 限制
 - 本轮未重跑 `desktop-dev.mjs`（窗口壳代码未变）；NSIS 安装包未做自动化安装/卸载验证（沿用 v0.1.0 记录）；`smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords` 未重跑；便携版首次解压约 26s；exe 未签名；旧内核（<19041）必须经启动器启动。真实 272 章总评/连接测试在副本验证，桌面 exe 本身未连接真实模型（保持无 Key 安全自测）。
+
+## 14. v0.3.0 最终打包与桌面 exe 实测（2027-01-01）
+
+### 14.1 构建记录
+- 环境：Windows Server 2019 build 17763、Node v26.15.1、electron-builder 26.18.0、Electron 33.4.11；版本 0.3.0（package.json/lock、启动器程序集/文件版本 0.3.0.0）。
+- 清理旧 0.2.1 产物（`DeepFin-0.2.1-portable.exe`、`DeepFin-Setup-0.2.1.exe`、其 blockmap、旧 latest.yml/builder-debug.yml、旧启动器）；**保留 `dist\data`（用户真实数据）与 `dist\.deepfin-runtime`，未删除/未覆盖**。
+- 构建命令（按 §12.2 的本地 Electron 分发流程）：清除宿主 `ELECTRON_RUN_AS_NODE`、代理环境变量并设 `CSC_IDENTITY_AUTO_DISCOVERY=false` → `node scripts/make-icon.mjs` → `node node_modules/electron-builder/cli.js --win nsis portable --x64 --config.electronDist=node_modules/electron/dist` → `node scripts/build-launcher.mjs`。
+- 构建时间：安装包 11:59:49、便携版 12:04:47、启动器 12:05:02；便携版 7za 压缩耗时较长（约 4 分钟）。未签名（no code signing certificate configured, signing skipped）；已生成 latest.yml / builder-debug.yml（dist 不入库）。
+- 最终产物（`dist\`）：
+
+| 文件 | 字节数 | SHA256（小写） | 版本/说明 |
+|---|---:|---|---|
+| `DeepFin-0.3.0-portable.exe` | 80,502,060 | `1be0aee63dd03235ad9461c4af7f556f16ee8738eab05d03e3ff4d9334f8d675` | 便携版（单文件；数据在 exe 同目录 data\） |
+| `DeepFin-Setup-0.3.0.exe` | 87,886,054 | `056e34cfe36933f18976b4e61b52bdf25801c1226f68daf0b64125c7b3cb3247` | NSIS 安装包（非一键、当前用户/可选目录；数据 %APPDATA%\DeepFin\data） |
+| `知鱼 DeepFin.exe` | 14,336 | `3c8da47f8faad1e99fbc7f47966ac23395e1f7548dc2366dd740a1040adc96f1` | 启动器 FileVersion/ProductVersion 0.3.0.0，说明“知鱼 DeepFin”；旧内核自动关沙箱/禁用 GPU；GitHub 附件名规范化为 DeepFin.exe |
+
+### 14.2 桌面 exe 自测（最终 v0.3.0 exe，副本目录，**不写用户 dist\data**）
+- 安全做法：新建 `tests\.tmp\desktop-exe-v030\`，复制 `dist\知鱼 DeepFin.exe` 与 `dist\DeepFin-0.3.0-portable.exe`；运行 `node tests/ui/desktop-smoke.mjs "tests\.tmp\desktop-exe-v030\知鱼 DeepFin.exe"`（宿主 `ELECTRON_RUN_AS_NODE` 由测试启动器移除）；测试后副本目录已删除。
+- 结果：**9/9 步通过，47.8s**（启动窗口 30.3s = 启动器→便携版解压→Electron CDP）；`ok=true`、`pageErrors={jsErrors:[],consoleErrors:[],cspViolations:[]}`；结果文件 `tests/smoke/last-desktop-result.json`（gitignore）。
+- 步骤明细：
+  1. 启动 `知鱼 DeepFin.exe`（0.3.0.0）→ 便携版 → Electron 独立桌面窗口（30.3s）✔
+  2. 页面加载：title=知鱼 DeepFin、preload 只读、未暴露 require/process；圆角（顶 12px/底 12px）+ 自绘标题栏 3 按钮；JS/CSP 错误 0 ✔
+  3. 运行信息：packaged=true、portableMode=true、后端仅 127.0.0.1:8787、数据目录为副本 `tests\.tmp\desktop-exe-v030\data` ✔
+  4. 真实导入 TXT sample-book（3 章）→ 书库卡片 + 副本 data/books/<id>/meta.json 落盘；截图 `desktop-exe-library.png` 更新 ✔
+  5. 单书页三 tab → 关键词找情节本地检索「林晚」3 章命中/高亮/勾选 1 条；未调用模型；截图 `desktop-exe-book-keywords.png` 更新 ✔
+  6. 设置页：通道空态（2 个）、16 任务行/14 个思考滑条、分析与文笔新布局（分批发送/精简固定上下文/引文降级/一键省钱预设/词表）、人设/外观/更新/关于；API 地址与动态端口一致、密钥框为空；截图 `desktop-exe-settings.png` 更新 ✔
+  7. 示例数据 → 新建作品 → 创作台（标题/模式/章节目录/对话/右栏 tabs/导出）；projects/ 落盘；截图 `desktop-exe-studio.png` 更新 ✔
+  8. 画图工坊：侧栏 6 项、15 预设、作品自动选中、自由创作可输入、无画图模型引导且按钮禁用；截图 `desktop-exe-art.png` 更新 ✔
+  9. 关闭窗口 → 进程 exit 0 → 端口 8787 释放（连接失败）；副本 data/runtime 清理（目录已删）✔
+- 测试后核对：原 `dist\data` 未写入（书目录 meta.json mtime 仍 09:48:37、chapter-analyses 09:38:17、styleMetrics 09:47:45 等旧时间；无 profile 新增）；`docs/screenshots/` 共 57 张（46 浏览器 + 5 最终 exe 已更新 + 6 开发 Electron 窗口）；无 `_fail.png`/`_desktop-fail.png` 残留。
+
+### 14.3 限制
+- 本轮未重跑 `desktop-dev.mjs`（窗口壳代码未变）；NSIS 安装包未做自动化安装/卸载验证（沿用 v0.1.0 记录）；`smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords` 未重跑（控制成本）；真实模型调用在副本的 `real-token-saving.mjs` 与 npm test/E2E 中验证，桌面 exe 本身保持无 Key 安全自测（未在桌面窗口内连接真实模型）。
+- 便携版首次解压约 30s；旧内核（<19041）必须经启动器启动（启动器自动加 --no-sandbox --disable-gpu）；三个 exe 未签名；真实费用以官方账单为准；DeepSeek 缓存为 best-effort；未内置法定节假日日历。
+- 本地只做 commit，未推 GitHub、未建 Release（由 Chief 负责推送/上传）；附件名规范化为 DeepFin.exe 见发布说明。
+

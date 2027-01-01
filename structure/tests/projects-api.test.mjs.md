@@ -45,3 +45,7 @@ npm.cmd test
 
 ## v0.2.1 增补
 - 更新检查 User-Agent 正则更新为 `/^DeepFin\/0\.2\.1/`；`currentVersion` 断言（正常/404 两处）改为 `'0.2.1'`；其余断言不变。
+
+## v0.3.0 增补
+- 更新检查用例：User-Agent 断言 DeepFin/0.3.0；fake GitHub release 改为 v0.4.0（currentVersion 0.3.0 → hasUpdate true）；同版本模式仍 latest 0.1.0。
+- 创作链用例随新提示词布局调整 mock 正则（见 tests/helpers.mjs）；08 编辑用例不改断言，依赖 mock 正确提取用户当前要求/待处理正文；全自动连写/大纲章节/同人续写等用例沿用并通过。

@@ -77,3 +77,10 @@ api.setToken(token);
 ## v0.2.1 增补
 - 版本兜底常量由 `'0.2.0'` 改为 `'0.2.1'`（`health?.version || appMeta?.version || '0.2.1'`）；设置页布局/通道卡片/测试连接渲染逻辑不变。
 - 通道测试后端 `LLMAdapter.testConnection` 改为关闭思考 + `max_tokens=64` + 空内容重试 1 次；设置页仍在通道卡片显示“文本连接成功（模型 · N ms）”。E2E 截图循环新增 `{light,dark}-settings-channel-test.png`（点击首个通道卡片测试连接成功后的结果）；`tests/ui/real-ui.mjs` 既有通道测试步骤（文本/生图/向量、草稿测试）继续通过。
+
+## v0.3.0 增补（设置页分批设置 / 省 token 开关 / 一键省钱预设）
+- 版本兜底改 0.3.0；分析与文笔分区标题/说明更新（包含分批发送、精简固定上下文、引文降级、一键省钱预设）。
+- 原短章合并控件替换为“分批发送”：开关 data-set-action="analysis-batch-toggle"，每批最多章数 #anBatchChapters（1–10），每批最多字数 #anBatchChars（3000–20000），保存 data-set-action="analysis-save-batch"；PUT analysis.batch 嵌套部分更新，切换开关保留自定义章数/字数。
+- 两个新开关（data-set-action="analysis-toggle" data-field）：slimContext（精简固定上下文）、lenientQuoteDegrade（引文校验失败本地降级）；与 styleMetrics/styleFit 共用处理器；默认均 true。
+- “一键应用省钱推荐配置”按钮 data-set-action="apply-savings-preset"：confirmDialog 列出将改项 → PUT taskModels（off：taste.map、keywords.suggest、consistency、characters.extract、bible.update、persona.wrap、style.fit、chat.reply、art.scene；low：taste.reduce、taste.global；outline/chapter.write/chapter.revise 不动；不改通道/模型/fallbackModel）+ analysis:{slimContext:true,lenientQuoteDegrade:true}；成功 notice 并重新渲染按钮状态。
+- 其余设置卡片/通道/任务滑条逻辑不变；desktop-smoke 断言新文案“分批发送/精简固定上下文”；real-ui E2E 覆盖默认值/嵌套更新/开关/预设确认与结果。

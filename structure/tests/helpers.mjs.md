@@ -97,3 +97,9 @@ const up = await startMockUpstream(handler);
 - `createTasteMockHandler({state})` 的逐章总评分支在 `chapterReduceFailCount` 之后新增 `state.chapterReduceTruncateCount`：>0 时递减并返回 HTTP 200 `chatBody('', {model, finish:'length', usage:{prompt_tokens:39059, completion_tokens:8192, total_tokens:47251, completion_tokens_details:{reasoning_tokens:8192}}})`，模拟思考型模型耗尽 `max_tokens` 后 content 为空/截断且 usage 含 reasoning_tokens。
 - 用途：`tests/chapter-analysis-v2.test.mjs` v0.2.1 用例（1 次截断→32768/high 失败→65536/none 兜底成功；2 次截断→总评失败 lastRun/错误 details/状态一致，随后重试成功）；`tests/ui/real-ui.mjs` 总评失败状态步骤。
 - 其余 mock 行为/字段不变。
+
+## v0.3.0 增补（mock 控键 / usage / 正则适配）
+- createTasteMockHandler 章节 mock：返回 v0.3.0 紧凑 schema（summary/plotPoints/characters/plotTypes/style/structure/cautions/quotes 2 条/anchor，不返回 title）；usage 默认由 state 控制：chapterPromptTokens=1200、chapterCompletionTokens=300、chapterCacheHitTokens=700、chapterCacheMissTokens=500、chapterReasoningTokens=0，返回 prompt_cache_hit_tokens/prompt_cache_miss_tokens/completion_tokens_details.reasoning_tokens。
+- 新增 state 控键：chapterOmitCounts（按 index 的剩余省略次数，用于缺章单独重试测试）、chapterContentFilterCount（首轮返回 finish=content_filter 空内容）、chapterEmptyCount（返回 finish=length 空内容）；保留 chapterInvalidCounts/chapterFailCounts/chapterDelayMs/chapterCalls/chapterReduceCalls 等；移除旧 chapterIncludeExtra 分支。
+- createCreativeMockHandler：mockExtract 改为取最后一次匹配 /用户当前要求[^：\n]*：([^\n]*)/；本章大纲正则改为 /本章大纲[^：\n]*：([^\n]+)/；编辑 mock 的待处理正文边界先找 \n\n用户当前要求（新布局中位于正文与请执行之间），找不到再找 \n\n请执行「；对话回复 mock 正则适配“用户消息（位于末尾）：”。
+- 新增导出/行为不变：startMockUpstream、startTestApp、modelEnv、makeTempDir、waitForTask、SAMPLE_TXT、silentLogger 等。

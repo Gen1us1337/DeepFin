@@ -41,7 +41,7 @@ test('v0.2.0 迁移：旧 textModel/imageModel/embedding（含 env）→ channel
     assert.ok(media.models.find((m) => m.id === 'BAAI/bge-m3').capabilities.includes('embedding'));
     assert.ok(media.models.find((m) => m.id === 'Tongyi-MAI/Z-Image-Turbo').capabilities.includes('image'));
     // 任务默认：全部自动；image.generate 保留旧备用模型
-    assert.equal(TASKS.every((t) => eff.taskModels[t.id] && eff.taskModels[t.id].thinking === 'auto' && eff.taskModels[t.id].channelId === null), true);
+    assert.equal(TASKS.every((t) => eff.taskModels[t.id] && eff.taskModels[t.id].channelId === null && eff.taskModels[t.id].thinking === (t.id === 'taste.map' ? 'off' : 'auto')), true);
     assert.equal(eff.taskModels['image.generate'].fallbackModel, 'Kwai-Kolors/Kolors');
     // 公开视图不回显明文；密钥掩码
     const pub = store.getPublic();

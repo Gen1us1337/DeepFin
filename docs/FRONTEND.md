@@ -344,3 +344,32 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 截图循环在设置页额外点击首个通道卡片「测试连接」并等待 `.channel-test-out .test-result.ok` → 新增 `{light,dark}-settings-channel-test.png`。
 - 最终一轮（v0.2.1）：**39/39 步通过**，206.7s；截图循环 45 张 + 步骤内失败状态截图 1 张 = **46 张浏览器截图**；运行期 JS 异常 0 / console.error 0 / CSP 违规 0。`docs/screenshots/` 共 **57 张** = 46 张浏览器截图 + 5 张最终 exe 实测（同名更新）+ 6 张开发模式 Electron 窗口截图（旧图保留）。
 
+
+## 15. v0.3.0：省 Token 选项、用量与费用卡、会话信息、省钱预设
+
+### 15.1 单书页分析选项（public/js/pages/book.js）
+- state 新增 `pricing`（GET /api/v1/pricing）与 `analysisSession`（GET /books/:id/analysis-session），`reloadData` 并行获取；轮询/任务完成后刷新估算与用量。
+- 选项面板（头部「分析选项」）：
+  - **分批发送**开关 `[data-an-batch-enabled]` + 每批最多章数 `[data-an-batch-chapters]`（1–10）+ 每批最多字数 `[data-an-batch-chars]`（3000–20000）；替换旧短章合并控件。保存后 PUT `analysis.batch`（嵌套部分更新，保留其它设置），切换开关不重置自定义上限。
+  - **精简固定上下文** `[data-an-slim-context]`、**引文校验失败本地降级** `[data-an-lenient-quote]` 开关；与并发、本次 map/reduce 模型覆盖/思考档同面板（override 仅本次有效）。
+  - 估算行 `[data-analysis-estimate]`：按上次运行均值（无则按字数启发式）给出剩余批次约 X 万 tokens；当前 map/reduce 解析为官方 DeepSeek flash 时附 ≈¥ 估算与高峰/空闲时段提示，否则只显示 tokens（不误导）。
+- 书页头部按钮下新增 `[data-book-price-estimate]` 分析前估算 + 时段/价目提示（仅 eligible 显示费用）。
+- 用量展示：`.bh-run` 文案改为「本次用量：<模式> · <状态> · N 次调用 · 本次用时…」+ `usageSummaryText`：输入 / 缓存命中 / 未命中 / 命中率 / 输出 / 其中推理 / 费用估算（eligible）或“非官方 DeepSeek flash 通道不估算费用”；附会话批次数、revision、滚动摘要（会话摘要截断显示）。旧用量/tokens/耗时/error details 展示保持。
+- 失败/取消仍用总评失败卡/取消卡（不改语义），章节分析已保留信息清楚；新会话信息只在分析相关卡片/用量行展示。
+
+### 15.2 设置页（public/js/pages/settings.js）
+- 「分析与文笔」分区：默认分析方式、**分批发送**开关 + `#anBatchChapters` / `#anBatchChars` + 保存按钮（`data-set-action="analysis-save-batch"`）、逐章并发数、**精简固定上下文**与**引文校验失败本地降级**开关（`data-set-action="analysis-toggle" data-field="slimContext|lenientQuoteDegrade"`，与原 S1/S5 开关同处理器）、S1/S5 开关、AI 腔词表。
+- 分区顶部/底部：**一键应用省钱推荐配置**（`data-set-action="apply-savings-preset"`）。点击先弹 confirmDialog 列出将改任务/档位与两开关，确认后一次 PUT：`taste.map/keywords.suggest/consistency/characters.extract/bible.update/persona.wrap/style.fit/chat.reply/art.scene → off`；`taste.reduce/taste.global → low`；`outline/chapter.write/chapter.revise` 不动；不改 channels/密钥/模型/fallback；`analysis.slimContext=true, lenientQuoteDegrade=true`。成功 notice + 重新渲染按钮状态。
+- 版本兜底 0.3.0；页面标题/说明出现「分批发送」「精简固定上下文」「引文降级」「省钱预设」；控件沿用现有 input/switch/tag 样式与亮/暗主题，无内联样式、CSP 合规。
+
+### 15.3 其它页面 / 写作端
+- 写作端（创作台）无 UI 布局变化，但生成/编辑/一致性/对话请求的消息顺序改为稳定前缀+后置易变内容（见 creation/prompts.js 文档）；提示词成本降低而界面不变。
+- 关键词/画图/报告等页面不变。
+
+### 15.4 E2E 与截图
+- `tests/ui/real-ui.mjs`：更新单书本次分析选项、选项默认值、估算行、map 请求 system 不含硬指标、user 滚动摘要+本批章节、用量行/会话 API、设置页分批部分更新/两开关/省钱预设确认+结果；旧短章合并步骤替换。E2E 结束时自动刷新 `docs/screenshots/` 对应亮/暗截图（见 README 截图清单）。
+- 桌面 exe：`tests/ui/desktop-smoke.mjs` 设置页断言改为“分批发送”“精简固定上下文”；其余 9 步流程不变。
+
+### 15.5 已知 UI 限制
+- 估算为启发式/上次均值，不是承诺；非官方通道不显示金额；法定节假日按工作日计价（未内置日历）；命中率在无输入时为“—”；会话滚动摘要只是短记忆，不提供查看完整历史的专门面板（API 可取全文）。
+

@@ -143,10 +143,12 @@ test('prompts（逐章）：包含逐章分析师/章节块/逐章总评结构�
   assert.ok(msgs[0].content.includes('逐章分析师'));
   assert.ok(msgs[0].content.includes('"chapters"') && msgs[0].content.includes('sceneType'));
   assert.ok(msgs[1].content.includes('=== 章节 index=0 | 第 1 章 · 雾起 ===') && msgs[1].content.includes('=== 章节 index=2 | 第 3 章 · 回信 ==='));
-  assert.ok(msgs[1].content.includes('短章合并批次'));
+  assert.ok(msgs[1].content.includes('本批章节（共 2 章：index=0、index=2'));
+  assert.ok(!msgs[0].content.includes('【文笔硬指标】'));
   const red = buildChapterReduceMessages({ bookTitle: '书', chapterResults: [{ index: 0, quotes: [{ text: '原文', source: '第 1 章' }] }], basedOn: 1, totalChapters: 3, metricsDigest: '【文笔硬指标】' });
   assert.ok(red[0].content.includes('逐章分析记录') && red[0].content.includes('style_scores') && red[0].content.includes('pov_styles'));
-  assert.ok(red[0].content.includes('【文笔硬指标】'));
+  assert.ok(!red[0].content.includes('【文笔硬指标】'), 'reduce 的 metricsDigest 也移到 user');
+  assert.ok(red[1].content.includes('【文笔硬指标】'));
   assert.ok(red[1].content.includes('逐章分析记录（JSON 数组）：'));
   assert.ok(red[1].content.includes('参与总评的章节数：1 / 全书 3 章'));
 });
@@ -167,12 +169,15 @@ test('逐章分析 E2E：默认逐章模式 + 短章合并回填 + 自动总评 
     assert.equal(a.chapterProgress.pending, 3); assert.equal(a.chapterProgress.total, 3); assert.equal(a.canSummarize, false);
     // 设置校验：非法并发/短章阈值/词条
     assert.equal((await putAnalysis(api, { concurrency: 9 })).status, 400);
-    assert.equal((await putAnalysis(api, { shortMerge: { threshold: 8000, maxBatchChars: 6000 } })).status, 400);
+    assert.equal((await putAnalysis(api, { batch: { maxChapters: 11 } })).status, 400);
+    assert.equal((await putAnalysis(api, { batch: { maxChars: 20001 } })).status, 400);
     assert.equal((await putAnalysis(api, { clicheWords: ['x'.repeat(40)] })).status, 400);
     assert.equal((await putAnalysis(api, { clicheWords: 'not-array' })).status, 400);
     let st = (await api('/api/v1/settings')).body.data.settings;
     assert.equal(st.analysis.defaultMode, 'chapter'); assert.equal(st.analysis.concurrency, 3);
-    assert.equal(st.analysis.shortMerge.enabled, true); assert.equal(st.analysis.shortMerge.threshold, 1500); assert.equal(st.analysis.shortMerge.maxBatchChars, 6000);
+    assert.equal(st.analysis.batch.enabled, true); assert.equal(st.analysis.batch.maxChapters, 4); assert.equal(st.analysis.batch.maxChars, 9000);
+    assert.equal(st.analysis.slimContext, true); assert.equal(st.analysis.lenientQuoteDegrade, true); assert.equal(st.analysis.shortMerge, undefined);
+    assert.equal(st.taskModels['taste.map'].thinking, 'off');
     assert.equal(st.analysis.styleMetrics, true); assert.equal(st.analysis.styleFit, false);
     assert.ok(Array.isArray(st.analysis.clicheWords) && st.analysis.clicheWords.length >= 50);
     assert.ok(st.taskModels['style.fit'] && st.taskModels['style.fit'].thinking === 'auto', '新增 style.fit 任务需默认自动');
@@ -198,7 +203,7 @@ test('逐章分析 E2E：默认逐章模式 + 短章合并回填 + 自动总评 
     assert.equal(task.result.usage.calls, 2, '1 次逐章 + 1 次总评');
     assert.ok(task.result.usage.promptTokens > 0 && task.result.usage.completionTokens > 0);
     assert.ok(task.result.usage.embeddingCalls >= 1 && task.result.usage.embeddingTokens > 0);
-    assert.ok(taste.state.lastChapterPrompts[0].user.includes('短章合并批次：index=0、index=1、index=2'));
+    assert.ok(taste.state.lastChapterPrompts[0].user.includes('index=0、index=1、index=2'));
 
     // 档案
     const profile = (await api(`/api/v1/books/${bookId}/profile`)).body.data.profile;
@@ -238,7 +243,7 @@ test('逐章分析 E2E：默认逐章模式 + 短章合并回填 + 自动总评 
     const detail = (await api(`/api/v1/books/${bookId}/chapters/1/analysis`)).body.data;
     assert.equal(detail.record.status, 'done');
     assert.deepEqual(detail.record.batchWith, [0, 2]);
-    assert.ok(detail.record.result.plotPoints.length >= 3 && detail.record.result.characters.length >= 2 && detail.record.result.quotes.length >= 2);
+    assert.ok(detail.record.result.plotPoints.length >= 2 && detail.record.result.characters.length >= 2 && detail.record.result.quotes.length >= 1);
     const ch1 = (await api(`/api/v1/books/${bookId}/chapters/1`)).body.data.chapter;
     for (const q of detail.record.result.quotes) assert.ok(ch1.content.replace(/\s+/g, '').includes(q.text.replace(/\s+/g, '')), '第 2 章引文必须逐字来自第 2 章');
     assert.ok(detail.record.result.quotes.some((q) => q.source === '第 2 章'));
@@ -409,8 +414,8 @@ test('逐章分析：单章引文校验失败只影响该章（degraded），重
   const ctx = await startTestApp({ env: modelEnv(upstream) });
   const { api } = ctx;
   try {
-    // 关闭短章合并，逐章独立调用
-    let r = await putAnalysis(api, { shortMerge: { enabled: false }, maxMapRetries: 1, concurrency: 2 });
+    // 关闭分批发送（逐章独立调用）；lenient 关闭 → 引文降级按 maxMapRetries 重试该章
+    let r = await putAnalysis(api, { batch: { enabled: false }, lenientQuoteDegrade: false, maxMapRetries: 1, concurrency: 2 });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const bookId = await importTxt(api, SAMPLE_TXT);
     r = await api(`/api/v1/books/${bookId}/analyze`, { method: 'POST', body: { updateGlobal: false } });
@@ -424,7 +429,7 @@ test('逐章分析：单章引文校验失败只影响该章（degraded），重
     const d1 = (await api(`/api/v1/books/${bookId}/chapters/1/analysis`)).body.data.record;
     assert.equal(d1.degraded, true); assert.equal(d1.attempts, 2, '降级后应按 maxMapRetries 重试一次');
     assert.equal(d1.stats.quotesDropped, 1, '保留最优候选的统计（每次尝试丢弃 1 条无效引文）');
-    assert.equal(d1.result.quotes.length, 2);
+    assert.equal(d1.result.quotes.length, 1);
     assert.ok(d1.result.quotes.every((q) => !q.text.includes('并不存在')));
     // ch0 / ch2 不受影响
     assert.equal(by[0].status, 'done'); assert.equal(by[0].degraded, false);
@@ -448,7 +453,7 @@ test('逐章分析：单章引文校验失败只影响该章（degraded），重
     const t2 = await waitForTask(api, r.body.data.taskId);
     assert.equal(t2.status, 'completed', JSON.stringify(t2.error));
     const d1b = (await api(`/api/v1/books/${bookId}/chapters/1/analysis`)).body.data.record;
-    assert.equal(d1b.degraded, false); assert.equal(d1b.result.quotes.length, 3);
+    assert.equal(d1b.degraded, false); assert.equal(d1b.result.quotes.length, 2);
     assert.equal((await api(`/api/v1/books/${bookId}/analysis`)).body.data.profileStale, true);
   } finally {
     await ctx.close();

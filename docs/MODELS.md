@@ -280,3 +280,32 @@ override 结构：`{ channelId?, model?, thinking? }`（不允许其他字段）
 - 诊断：`chatJson` 解析失败 details 带 `finishReason/preview/tail/contentLength/truncated/usage`；`_chatOnce` 空内容 details 带 `finishReason/truncated/emptyContent/preview/usage`；最终任务错误 `ANALYSIS_FAILED.details` 透传最后一轮 `causeCode/attempts/basedOn/reduceMaxTokens/budgetFallbackUsed/finishReason/truncated/contentLength/preview/tail/usage`。失败调用若上游已返回 usage 也计入任务用量（`calls/promptTokens/completionTokens`）。
 - 真实结果：修复前 2 次均 `finish_reason=length`、8192 reasoning/content 0；修复后真实总评（272 章副本）首轮 32768/high 被上游返回 `finish_reason=content_filter` 空内容（completion 13,279、reasoning 7,995），自动兜底 65536/off 成功（completion 4,563、content 10,438 字符）；任务 `usage.calls=2/prompt 78,093/completion 17,842/retries 1`。
 - 限制：`max_tokens=32768/65536` 在官方 `deepseek-flash` 实测接受；其它 OpenAI 兼容通道最大输出上限可能更低（会返回 `MODEL_BAD_REQUEST`），本版未做按错误自动下调 `max_tokens` 的通道适配；非思考型通道关闭思考参数后不影响 JSON 输出。上游安全过滤（如 `content_filter`）可能仍返回空内容，本版按空内容触发预算兜底（关闭思考后常可绕过思考触发的过滤），但若输入本身被拒绝，最终仍会明确报错并在 details 保留 finishReason/usage。
+
+## 12. v0.3.0：taste.map 默认关思考、精简 schema/上下文、缓存字段与费用估算、省钱预设
+
+### 12.1 任务默认与迁移
+- `DEFAULT_TASK_THINKING = { 'taste.map': 'off' }`：仅逐章/分批抽取任务默认关思考；**其它任务默认保持自动**（taste.reduce/taste.global 默认 auto；keywords.suggest/characters.extract/bible.update/consistency/persona.wrap/style.fit/chat.reply 等默认 auto，除非用户自己改）。设置页仍可为任意任务选 Auto/Off/Low/High/Max。
+- 旧保存配置：`migrations.v030 !== true` 且已有 saved taskModels 时，首次 effective 强制 `taste.map.thinking='off'`（其它任务不动）；首次保存写 `migrations.v030=true` 并落盘 off；之后用户显式改回 high/low/auto 等被保留，不再强制。新安装默认 taste.map=off。
+- DeepSeek 官方映射不变：auto 不传思考参数；off → `reasoning_effort:'none'`；low/high/max 同值；非官方通道按既有能力映射/400 剥离重试。
+
+### 12.2 省 token 的来源（与研发笔记 06 对照）
+- 关思考（taste.map）：省 reasoning tokens（研究估计 −17%~34%），任务体验影响可控（结构化抽取）。
+- `lenientQuoteDegrade=true`：引文/字段小瑕疵本地丢弃降级，不整章重试（研究估计 ≈ −15%）；关闭时保留旧“降级按 maxMapRetries 重试”语义（旧回归测试）。
+- 精简 schema（v0.3.0 紧凑上限）与精简固定上下文（slimContext：画像≤420/补充≤300/硬指标≤360 字）：降低输入与输出 tokens（研究估计 −8%~12%）。
+- 分批发送（默认 4 章/9000 字）：多章合并少调用（合批约 −12% 无缓存，缓存稳定后边际变小）；固定 system 前缀（每本书会话、不含章节/摘要/指标/时间）让 DeepSeek 前缀缓存有机会命中（研究 −6%~18%）；滚动摘要只放 user 前部（≤320 字），不保存完整历史。
+- 写作端：大纲/章节/编辑/一致性/对话/圣经/人物提示词改为稳定档案/圣经/设定在前，前情/例句/本章大纲/用户当前要求在后；system 固定模板（不注入用户想法/要求/大纲/字数实际值），提升前缀缓存机会（研究估计 37%~46%）。
+
+### 12.3 usage / 费用字段
+- `normalizeUsage` 统一返回：promptTokens、completionTokens、totalTokens、reasoningTokens、cacheHitTokens、cacheMissTokens（兼容 DeepSeek `prompt_cache_hit_tokens/prompt_cache_miss_tokens` 与 OpenAI `prompt_tokens_details.cached_tokens`；miss 缺省 = prompt − hit）。`prompt_tokens = hit + miss`；reasoning 计入 completion，按输出价计费。
+- 任务/分析 usage 聚合这些字段；`costEstimate` 仅当任务解析到 provider=deepseek + baseUrl 主机 api.deepseek.com + model=deepseek-flash 时附加（其他通道不估算，避免误导）。估算公式：`(cacheHit×cacheHitPrice + cacheMiss×cacheMissPrice + completion×outputPrice)/1e6`，completion 含 reasoning。
+- 官方 DeepSeek flash 价目（元/百万 tokens，2027-01-01 核验）：缓存命中 0.04（高峰）/0.02（空闲）；未命中 2/1；输出 8/4（高峰/空闲）。高峰=北京时间工作日（周一–周五）09:00–12:00、14:00–18:00；其余（含周末）空闲半价。未内置中国法定节假日日历（pricing.js 支持 holidays 参数，HTTP 端点未传）；以官方账单为准。
+- 实测（详见 RELEASE_NOTES/DEVELOPMENT）：4 章一批（8897 字，taste.map off）一次调用输入 7,389 / 输出 1,054 tokens，折合每章 1,847 / 264（旧逐章样本 5,035 / 2,546，输入约 −63%、输出约 −90%，含 batch 与精简 schema/上下文因素）；真实总评 272 章结果见发布说明。
+
+### 12.4 一键省钱预设（设置页）
+- 修改项：taste.map、keywords.suggest、consistency、characters.extract、bible.update、persona.wrap、style.fit、chat.reply、art.scene 设为 off；taste.reduce、taste.global 设为 low；analysis.slimContext/lenientQuoteDegrade 设为 true。
+- 不修改：outline、chapter.write、chapter.revise 的思考强度；所有任务的 channelId/model/fallbackModel；任何通道/密钥/URL；图片/embedding 任务。仅一次 PUT，确认弹窗列出将改项。
+- 费用控制建议：批量分析 4 章一批、默认 9000 字；长篇逐章分析后立即总评；无需 AI 的功能（关键词检索、机械拆章、S1/S4/S5 本地部分）不花 token；如对抽取质量要求更高可把 taste.map 调回 low/auto。
+
+### 12.5 已知限制
+- 前缀缓存是 DeepSeek 服务端 best-effort 能力，应用只保证前缀固定/不污染，不保证命中；并发批次可能使用稍旧滚动摘要（不影响正确性）；精简 schema 有字段长度上限，牺牲部分描述细节换 token；lenient 降级可能少保留坏引文（记录 degraded 与 warnings）；精确费用以官方账单为准。
+

@@ -46,3 +46,10 @@ const res = await llm.chat({ messages, temperature: 0.85, maxTokens: 3200 });
 - 'buildEditMessages({…, avoidWords = []})'：user 末尾在「请执行「op」。…」之后追加 'avoidLine(avoidWords)'（四类操作续写/重写/扩写/润色与对话改写均附带）。
 - 均为可选参数，缺省 '[]' → 旧提示词逐字不变；只影响提示词文本，不影响正文/引文校验；系统提示词 'CHAPTER_SYSTEM/EDIT_SYSTEM' 原文未改。
 - 常量 'EDIT_SYSTEM/CHAPTER_SYSTEM' 的「避免陈词滥调」总则保持；具体词表由 Cliché 模块提供。测试：'tests/style-enhance.test.mjs'（润色提示含约束与命中词）。
+
+## v0.3.0 增补（写作端稳定前缀 + 易变/用户指令后置）
+- buildOutlineMessages：system 全固定（user_idea/mode/length_hint 以“见用户消息”占位，不再注入 idea/模式/篇幅）；user 顺序 = 口味档案 → 原书素材 sourceRefs → 用户想法/写作模式/目标篇幅。
+- buildChapterMessages：system 的 vars 全部固定占位（user_request/chapter_brief/target_words 等不注入实际值；mode 也占位“见用户消息”）；user 顺序 = 口味档案 → 世界观规则 → 原作素材 → 出场人物卡 → 相关伏笔 → 前情摘要 → 检索例句 → 写作模式/本章大纲（易变）/目标字数 → 用户当前要求 → 请写本章正文 + avoidLine。旧 user 模板保留为未使用 legacyUser（变量仍求值但不进入返回 messages；文档/测试以新 user 为准）。
+- buildEditMessages：system 的 {user_request} 固定为“见用户消息末尾的用户当前要求”；user 顺序 = 口味档案 → 故事圣经 → 原作素材 → 前情摘要 → 操作/目标字数 → 待处理正文 → 用户当前要求 → 请执行 + avoidLine；legacyUser 保留未使用。
+- buildConsistencyMessages / buildCharactersMessages / buildBibleUpdateMessages / buildChatReplyMessages：稳定档案/圣经/原作素材在前，前情/当前章（或最近消息）/用户消息在后；buildChatReplyMessages 的 user 标记为“用户消息（位于末尾）：\n$message”（实际为换行+消息），末尾请直接回复用户；buildBibleUpdateMessages/BuildCharactersMessages 保留原模板内容仅调整拼接顺序。
+- 测试夹具（tests/helpers.mjs）的 mock 正则已适配标签后缀（用户当前要求[^：\n]*：、本章大纲[^：\n]*：、用户消息[^：\n]*：），buildEditMessages 的待处理正文边界改用 \n\n用户当前要求；tests/token-saving.test.mjs 断言前缀顺序与 system 不含实际 marker。

@@ -4,6 +4,7 @@ import { newId } from '../core/ids.js';
 import { atomicWriteFile, readJson, writeJson, ensureDir, removePath, exists } from '../core/atomic.js';
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { extractPlainText } from '../creation/contentMarkdown.js';
+import { CHAPTERS_DIR, CHAPTER_INDEX_FILE, buildChapterFileManifest, chapterFileName, safeChapterBasename } from '../books/chapterFiles.js';
 
 const BOOK_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
 const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -15,6 +16,8 @@ const ASSET_EXT_RE = /^(png|jpg|jpeg|gif|webp)$/i;
  *   meta.json       元数据与状态
  *   source.<ext>    原始文件（原样保存）
  *   chapters.json   章节数组 [{id,index,title,content,charCount}]
+ *   chapters/       机械拆章：chapters/第001章-标题.txt（纯文本，不含插图标记）+ chapters/index.json（index→文件映射，稳定）
+ *   analysis-session.json 每本书分析会话（缓存友好固定前缀指纹 + 短滚动摘要 + batchesCount/revision；v0.3.0）
  *   profile.json    单书口味档案（分析生成）
  *   extractions.json 分块抽取中间结果（调试/复用）
  *   report.md       可读报告
@@ -44,6 +47,188 @@ export class BookStore {
     const meta = await readJson(path.join(this._dir(id), 'meta.json'), null);
     if (!meta) throw new AppError(ErrorCodes.BOOK_NOT_FOUND, '书籍不存在', { status: 404, details: { id } });
     return meta;
+  }
+
+  // ------------------------------------------------------------------ 机械拆章文件（v0.3.0）
+  _newAnalysisSession(id, ts = new Date().toISOString()) {
+    return { schemaVersion: 1, bookId: id, prefixFingerprint: null, prefixChars: 0, promptVersion: null, slimContext: null, rollingSummary: '', batchesCount: 0, revision: 0, createdAt: ts, updatedAt: ts };
+  }
+
+  _chapterPlainText(chapter) {
+    // 纯文本原文：去掉 Markdown 图片标记行（extractPlainText）以及 TXT 导入的 [插图：图注]/[插图]/[图：…] 占位行。
+    const base = extractPlainText(chapter?.content || '').replace(/\r\n?/g, '\n');
+    return base.split('\n').filter((line) => !/^\s*\[(?:插图|图片|图)(?:\s*[:：][^\]]*)?\]\s*$/.test(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  async _writeChapterFilesUnlocked(dir, chapters) {
+    const chaptersDir = path.join(dir, CHAPTERS_DIR);
+    await ensureDir(chaptersDir);
+    const files = buildChapterFileManifest(chapters);
+    const byIndex = new Map((chapters || []).map((c, i) => [Number.isInteger(c.index) ? c.index : i, c]));
+    const keep = new Set();
+    const entries = [];
+    for (const item of files) {
+      const name = safeChapterBasename(item.file);
+      if (!name) continue;
+      const ch = byIndex.get(item.index);
+      const text = this._chapterPlainText(ch);
+      await atomicWriteFile(path.join(chaptersDir, name), text);
+      keep.add(name);
+      entries.push({ index: item.index, file: name, title: item.title, chars: text.replace(/\s+/g, '').length });
+    }
+    // 清理不再属于当前章节清单的旧 txt（仅安全 basename，且只限 chapters/ 目录内）
+    try {
+      for (const ent of await fsp.readdir(chaptersDir, { withFileTypes: true })) {
+        if (!ent.isFile() || ent.name === CHAPTER_INDEX_FILE) continue;
+        if (!keep.has(ent.name) && safeChapterBasename(ent.name)) await fsp.rm(path.join(chaptersDir, ent.name), { force: true });
+      }
+    } catch { /* ignore cleanup errors */ }
+    const manifest = { schemaVersion: 1, updatedAt: new Date().toISOString(), files: entries };
+    await writeJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), manifest, { pretty: true });
+    return manifest;
+  }
+
+  /** 机械拆章：幂等补拆分（旧书首次加载/分析前）；失败不抛（调用方可忽略）。 */
+  async ensureChapterSplitFiles(id) {
+    return this.lock.run(`book:${id}`, async () => {
+      const dir = this._dir(id);
+      const meta = await this._requireMeta(id);
+      const chapters = await readJson(path.join(dir, 'chapters.json'), null);
+      if (!Array.isArray(chapters)) return null;
+      const chaptersDir = path.join(dir, CHAPTERS_DIR);
+      const manifest = await readJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), null);
+      const files = manifest && Array.isArray(manifest.files) ? manifest.files : null;
+      let ok = Boolean(files && files.length === chapters.length);
+      if (ok) {
+        for (let i = 0; i < chapters.length; i++) {
+          const ent = files.find((f) => f && f.index === chapters[i].index);
+          if (!ent || !safeChapterBasename(ent.file)) { ok = false; break; }
+          try { await fsp.access(path.join(chaptersDir, ent.file)); } catch { ok = false; break; }
+        }
+      }
+      if (ok) return manifest;
+      this.logger?.info?.('机械拆章补拆分（旧书一次）', { id: meta.id, chapters: chapters.length });
+      return this._writeChapterFilesUnlocked(dir, chapters);
+    });
+  }
+
+  /** 读取 chapters/ 映射（如未拆分先补拆分）。 */
+  async getChapterFileManifest(id) {
+    const chaptersDir = path.join(this._dir(id), CHAPTERS_DIR);
+    let manifest = await readJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), null);
+    const chapters = await readJson(path.join(this._dir(id), 'chapters.json'), null);
+    if (!manifest || !Array.isArray(manifest.files) || !Array.isArray(chapters) || manifest.files.length !== chapters.length) {
+      manifest = await this.ensureChapterSplitFiles(id);
+    }
+    return manifest;
+  }
+
+  /** 读取单章独立 txt 文本（纯文本，不含插图标记）；index 越界 → CHAPTER_NOT_FOUND。 */
+  async readChapterTextFile(id, index) {
+    if (!Number.isInteger(index) || index < 0) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
+    const chapters = await this.getChapters(id);
+    if (!chapters[index]) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
+    let manifest = await this.getChapterFileManifest(id);
+    let ent = manifest?.files?.find((f) => f.index === index);
+    if (!ent || !safeChapterBasename(ent.file)) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节文本文件不存在：${index}`, { status: 404, details: { index } });
+    const full = path.join(this._dir(id), CHAPTERS_DIR, ent.file);
+    try { return await fsp.readFile(full, 'utf8'); } catch {
+      manifest = await this.ensureChapterSplitFiles(id);
+      ent = manifest?.files?.find((f) => f.index === index);
+      if (!ent || !safeChapterBasename(ent.file)) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节文本文件不存在：${index}`, { status: 404, details: { index } });
+      return fsp.readFile(path.join(this._dir(id), CHAPTERS_DIR, ent.file), 'utf8');
+    }
+  }
+
+  /** 单章标题/正文更新（正文可选）并同步 chapters/ 下对应 txt 文件；防路径穿越只使用安全 basename。 */
+  async updateChapter(id, index, { title, content } = {}) {
+    if (!Number.isInteger(index) || index < 0) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
+    return this.lock.run(`book:${id}`, async () => {
+      const dir = this._dir(id);
+      const chapters = await this.getChapters(id);
+      if (!chapters[index]) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
+      const cur = chapters[index];
+      let nextTitle = cur.title;
+      let nextContent = cur.content;
+      if (title !== undefined) {
+        const clean = String(title ?? '').trim();
+        if (!clean || clean.length > 120) throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节标题不能为空且不超过 120 字', { status: 400, details: { field: 'title' } });
+        nextTitle = clean;
+      }
+      if (content !== undefined) {
+        if (typeof content !== 'string') throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节正文必须是字符串', { status: 400, details: { field: 'content' } });
+        nextContent = content.replace(/\r\n?/g, '\n').trim();
+      }
+      const next = { ...cur, title: nextTitle, content: nextContent, charCount: extractPlainText(nextContent).replace(/\s+/g, '').length };
+      chapters[index] = next;
+      await writeJson(path.join(dir, 'chapters.json'), chapters, { pretty: false });
+      await this._rewriteChapterFileUnlocked(dir, chapters, index);
+      const meta = await this._requireMeta(id);
+      meta.updatedAt = new Date().toISOString();
+      await writeJson(path.join(dir, 'meta.json'), meta);
+      return next;
+    });
+  }
+
+  async _rewriteChapterFileUnlocked(dir, chapters, index) {
+    const chaptersDir = path.join(dir, CHAPTERS_DIR);
+    await ensureDir(chaptersDir);
+    let manifest = await readJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), null);
+    if (!manifest || !Array.isArray(manifest.files)) manifest = buildChapterFileManifest(chapters).map((f) => ({ ...f, chars: 0 }));
+    const cur = chapters[index];
+    const oldEnt = manifest.files.find((f) => f && f.index === index);
+    const newFile = chapterFileName(index, cur.title);
+    const safeNew = safeChapterBasename(newFile);
+    const safeOld = oldEnt ? safeChapterBasename(oldEnt.file) : null;
+    if (!safeNew) throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节文件名不合法', { status: 400 });
+    const text = this._chapterPlainText(cur);
+    await atomicWriteFile(path.join(chaptersDir, safeNew), text);
+    const usedElsewhere = manifest.files.some((f) => f && f.index !== index && f.file === safeNew);
+    if (usedElsewhere) {
+      // 理论上不同 index 前缀已避免重名；若历史映射异常，保留原映射文件名，避免误删其它章文件。
+    } else {
+      if (safeOld && safeOld !== safeNew) {
+        const stillUsed = manifest.files.some((f) => f && f.index !== index && f.file === safeOld);
+        if (!stillUsed) await fsp.rm(path.join(chaptersDir, safeOld), { force: true });
+      }
+      manifest.files = manifest.files.filter((f) => f && f.index !== index);
+      manifest.files.push({ index, file: safeNew, title: cur.title, chars: text.replace(/\s+/g, '').length });
+    }
+    manifest.files.sort((a, b) => a.index - b.index);
+    manifest.updatedAt = new Date().toISOString();
+    await writeJson(path.join(chaptersDir, CHAPTER_INDEX_FILE), manifest, { pretty: true });
+  }
+
+  /** 机械拆章：手动/测试用全量重写（幂等；不改 chapters.json）。 */
+  async writeChapterFiles(id, chapters = null) {
+    return this.lock.run(`book:${id}`, async () => {
+      const dir = this._dir(id);
+      await this._requireMeta(id);
+      const list = Array.isArray(chapters) ? chapters : await this.getChapters(id);
+      return this._writeChapterFilesUnlocked(dir, list);
+    });
+  }
+
+  // ------------------------------------------------------------------ 本书独立分析会话（v0.3.0）
+  async getAnalysisSession(id) {
+    const dir = this._dir(id);
+    await this._requireMeta(id);
+    const s = await readJson(path.join(dir, 'analysis-session.json'), null);
+    if (s && typeof s === 'object') return s;
+    const fresh = this._newAnalysisSession(id);
+    await writeJson(path.join(dir, 'analysis-session.json'), fresh, { pretty: true });
+    return fresh;
+  }
+
+  async saveAnalysisSession(id, session) {
+    return this.lock.run(`book:${id}`, async () => {
+      const dir = this._dir(id);
+      await this._requireMeta(id);
+      const prev = await readJson(path.join(dir, 'analysis-session.json'), null);
+      const next = { ...this._newAnalysisSession(id), ...(prev && typeof prev === 'object' ? prev : {}), ...(session && typeof session === 'object' ? session : {}), bookId: id, updatedAt: new Date().toISOString() };
+      await writeJson(path.join(dir, 'analysis-session.json'), next, { pretty: true });
+      return next;
+    });
   }
 
   /**
@@ -117,6 +302,13 @@ export class BookStore {
     await ensureDir(dir);
     await atomicWriteFile(path.join(dir, sourceFile), input.buffer);
     await writeJson(path.join(dir, 'chapters.json'), chapters, { pretty: false });
+    // v0.3.0：导入即机械拆章（独立 txt 文件 + index 映射）；新书同时建立独立分析会话。
+    try {
+      await this._writeChapterFilesUnlocked(dir, chapters);
+      await writeJson(path.join(dir, 'analysis-session.json'), this._newAnalysisSession(id, ts));
+    } catch (err) {
+      this.logger?.warn?.('机械拆章/会话初始化失败（不阻塞导入，可稍后补拆分）', { id, message: err?.message });
+    }
     if (assets.length > 0) {
       const assetsDir = path.join(dir, 'assets');
       await ensureDir(assetsDir);
@@ -228,22 +420,13 @@ export class BookStore {
     return chapter;
   }
 
-  /** 重命名单章标题。 */
+  /** 重命名单章标题，并同步 chapters/ 下对应 txt 文件名（v0.3.0）。 */
   async renameChapter(id, index, title) {
     const clean = String(title ?? '').trim();
     if (!clean || clean.length > 120) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, '章节标题不能为空且不超过 120 字', { status: 400, details: { field: 'title' } });
     }
-    return this.lock.run(`book:${id}`, async () => {
-      const chapters = await this.getChapters(id);
-      if (!chapters[index]) throw new AppError(ErrorCodes.CHAPTER_NOT_FOUND, `章节不存在：${index}`, { status: 404, details: { index } });
-      chapters[index] = { ...chapters[index], title: clean };
-      await writeJson(path.join(this._dir(id), 'chapters.json'), chapters, { pretty: false });
-      const meta = await this._requireMeta(id);
-      meta.updatedAt = new Date().toISOString();
-      await writeJson(path.join(this._dir(id), 'meta.json'), meta);
-      return chapters[index];
-    });
+    return this.updateChapter(id, index, { title: clean });
   }
 
   async delete(id) {

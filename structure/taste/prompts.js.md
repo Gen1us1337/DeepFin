@@ -50,3 +50,11 @@ buildReduceMessages({ bookTitle:'书', extractions:[{style:[]}], userSupplement:
 - 'buildChapterReduceMessages({bookTitle, chapterResults, basedOn, totalChapters, existingProfile, userSupplement, metricsDigest})'：user 含「参与总评的章节数：N / 全书 M 章」、'逐章分析记录（JSON 数组）：\n…'、结尾「请汇总成单书口味报告（逐章总评），输出 JSON。」。
 - mock 识别标记：逐章 system 含「你是一位严谨的小说逐章分析师」；逐章总评 system 含「逐章分析记录」+「小说口味分析师」（不含整本 02 的「分块抽取结果」原句）。
 - 测试：'tests/chapter-analysis-v2.test.mjs'（prompts 用例、提示词内容断言）、'tests/style-enhance.test.mjs'（S2/S6 经 mock 走此结构）。
+
+## v0.3.0 增补（固定前缀 / 紧凑 schema / slin 上下文 / digest 后置）
+- 新增 CHAPTER_PROMPT_VERSION='v0.3.0-chapter-batch-v2-slim-schema' 与 formatExistingProfileSlim(globalProfile,{maxChars=420})：只取总体风格/内容偏好/雷点/结构偏好/情节类型偏好/避免写法等短字段压缩成文本，超长截断。
+- CHAPTER_SYSTEM / CHAPTER_SCHEMA_HINT 改为紧凑逐章 schema：{chapters:[{index,summary≤50,sceneType,plotPoints[1–3]≤25,characters≤4,plotTypes[1–3]≤12,style[1–2]≤30,structure[1–2]≤30,cautions[0–2]≤25,quotes[1–2]≤30,anchor?≤30}]}；要求必须且只能返回该 JSON 对象、chapters 恰好包含本批每个 index 一次、不得遗漏/多出/跨章引文、引文逐字照抄。
+- buildChapterSystemPrompt({bookTitle,author,tags,existingProfile,userSupplement,slimContext})：固定 system（规则+schema+版本+本书固定信息书名/作者/标签+注入画像/补充）；slim 时画像截 420、补充截 300；不含章节/滚动摘要/统计/时间戳（缓存友好）。新增导出 buildChapterAnalysisMessages({...,chapters,existingProfile,userSupplement,metricsDigest,rollingSummary,slimContext})：messages[0]=固定 system，messages[1]=滚动摘要 → 本批章节块（=== 章节 index=N | 第 N 章 · 标题 === … === 章节结束 index=N ===）→ 本批文笔硬指标 formatMetricsDigest(...,{maxChars: slim?360:...}) → 输出指令。
+- buildChapterReduceMessages：metricsDigest 从 system 移到 user 最末（JSON 记录 + 请汇总指令之后），system 固定；新增 rollingSummary 放在 user 前部；user 仍含“逐章分析记录（JSON 数组）：”与参与章节数。
+- formatMetricsDigest(metrics,{maxChars})：可截断的硬指标摘要；仍输出文笔硬指标段；调用方负责放在 user（system 不拼）。
+- 注意：mock 测试的 reduce JSON 解析边界依赖“JSON 后紧跟 \n\n请汇总成单书口味报告”，digest 放在该指令之后；改动顺序需同步 mock。

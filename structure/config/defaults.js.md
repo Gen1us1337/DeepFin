@@ -63,3 +63,8 @@ cloneSettings(DEFAULT_SETTINGS).theme // 'light'
 - 'analysis' 新增：'defaultMode:'chapter''、'shortMerge:{enabled:true, threshold:1500, maxBatchChars:6000}'、'concurrency:3'、'styleMetrics:true'、'styleFit:false'、'clicheWords:[...DEFAULT_CLICHE_WORDS]'；保留 'temperature:0.2'、'maxMapRetries:1'、'updateGlobalByDefault:true'。
 - 'ENUMS' 新增 ''analysis.defaultMode': ['chapter','whole']'。
 - 'taskModels' 默认由 'buildDefaultTaskModels()' 生成（现 16 个任务，含 'style.fit'）。
+
+## v0.3.0 增补（分批发送 / 精简上下文 / 引文降级）
+- analysis 默认新增：batch: { enabled: true, maxChapters: 4, maxChars: 9000 }（取代旧 shortChapterMerge）；slimContext: true（逐章/总评固定前缀只注入精简画像与补充 ≤420/300 字）；lenientQuoteDegrade: true（逐章引文/字段校验失败本地降级，不整章重试）。
+- 默认不再包含 shortMerge；旧 saved shortMerge 由 SettingsStore._composeEffective/update 迁移为 batch。
+- 逐章默认抽取仍为 defaultMode:'chapter'、concurrency:3、styleMetrics:true、styleFit:false；S4 clicheWords 默认词表不变。

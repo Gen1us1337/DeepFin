@@ -447,3 +447,38 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 - 不推 GitHub、不建 Release；`dist/node_modules/.env.local/data/tests/.tmp/tests/smoke/last-*` 不入库；提交前做 `git status`、staged 路径与全历史密钥扫描（不打印真实值）。
 - 已知限制：真实总评首轮可能被上游安全过滤/预算问题返回空内容，需第 2 次兜底（多 1 次模型调用与耗时）；`max_tokens=65536` 依赖通道支持；`maxMapRetries=0` 时仍保留一次预算兜底（与旧“0 重试”语义略有差异）；连接测试固定关闭思考，不能用于测试通道“思考模式输出质量”；NSIS 安装包仍未自动化安装验证；`smoke:release` 等历史真实冒烟未重跑。
 
+
+## 21. v0.3.0：省 Token 专项的实现自检、真实冒烟与发布核查
+
+### 21.1 自动化测试
+- 全量 `npm.cmd test`：135 个用例（旧 127 + 新增 `tests/token-saving.test.mjs` 8），最终结果见贴文/发布说明（以最后一次全量日志为准，要求 0 fail）。
+- 新增覆盖（`tests/token-saving.test.mjs`）：机械拆章命名/导入生成/重命名与正文更新同步/幂等补拆分；buildChapterUnits 默认与边界组批；固定 system 前缀稳定/指纹变化/滚动摘要与 metricsDigest 后置/slim 压缩/紧凑 schema 上限；normalizeUsage 两种缓存字段 + DeepSeek 官方 flash 高峰/空闲费用估算；taste.map 默认/迁移 off + shortMerge→batch 迁移 + 首次保存 marker + 之后尊重用户；E2E 分批回填/会话/usage/pricing 端点/单章与 reset 会话；缺章只重试缺章/lenient 开关分流/content_filter 不重试；写作端稳定前缀顺序。
+- 旧回归：`chapter-analysis-v2.test.mjs` 的 v0.2.1 大书总评预算/兜底、并发/取消/恢复、状态一致、S1–S6、关键词、画图、桌面通道等全量保留。
+- static 自检：`node --input-type=module -e "import(...)"` 导入核心模块通过；新 smoke 脚本 `node --check` 通过。
+
+### 21.2 真实 API 冒烟（`tests/smoke/real-token-saving.mjs`）
+环境：Windows Server 2019 build 17763、Node v26.15.1、2027-01-01 11:50–11:53（北京时间工作日高峰）；官方 DeepSeek `deepseek-flash`（api.deepseek.com），embedding 硅基流动 `BAAI/bge-m3`；使用 `dist/data` 的临时副本（`tests/.tmp/verify-token-saving-xxx/data`），**原 dist/data 只读复制、未写入**，副本运行后删除；未打印密钥。
+
+副本设置：`analysis.batch={enabled:true,maxChapters:4,maxChars:9000}`、`concurrency:1`、`slimContext:true`、`lenientQuoteDegrade:true`、`styleMetrics:true`、`styleFit:false`；`taste.map.thinking='off'`、`taste.reduce.thinking='low'`（保留原通道/模型 ch_text/deepseek-flash）；`GET /pricing` eligible=true、period=peak。
+
+① 4 章一批（用户 272 章书 index 3,4,5,7；合计 8897 字 ≤ 9000；相邻短章）：成功 56.45s（含启动等待/首次请求耗时；实际 API 调用一次）。
+- 恰好 1 次 map 文本调用；请求 `model=deepseek-flash`、`max_tokens=8192`、`reasoning_effort='none'`（taste.map=off）、`finish_reason='stop'`、reasoning=0。
+- 最终成功那次调用（第二副本运行）：prompt 7,389 tokens（cacheHit 7,168 / cacheMiss 221；DeepSeek 自动前缀缓存命中，费用估算按命中价）、completion 1,134 tokens；`costEstimate`=¥0.009801（高峰价，¥0.0098）。
+- 4 章全部 done、degraded=false、attempts=1、各 2 条引文全部逐字来自本章；`batchWith` 为同批其余 3 章（index 3→[4,5,7] 等）；stats.quotesKept=3/3（quotes+anchor）。
+- 会话文件写入：prefixFingerprint=081086537f29cd7c32f61b38b1b6a445、batchesCount=1、revision=1、滚动摘要“已分析至第 8 章…已分析 272/272 章（全书 272 章）”≤320 字；新书/旧书补拆分在副本生成 chapters/ 目录。
+- 对比旧逐章样本（约 5,035 输入 / 2,546 输出 tokens 每次调用）：本次每章均摊 1,847 输入 / 284 输出 tokens → 输入约 **−63.3%**、输出约 **−88.8%**、总 tokens 约 −71.9%（含 4 章合批、taste.map off、精简 schema/上下文、前缀缓存命中；样本为首轮无缓存时 7,389 输入/1,054 输出 → 每章 1,847/264，输入仍 −63.3%、输出 −89.6%；本次成功运行缓存命中 7,168 进一步降低未命中部分）。
+- 说明：为让 4 章恰好落入默认 9000 字一批，选择的是书中 4 个相邻叙述章（各约 2,047–2,393 字）；普通长章可能 2 章一批，仍按同规则。
+
+② 272 章「立即总评」（基于副本已有 272 条章节记录；`POST /summarize {updateGlobal:false}`；taste.reduce=low）：任务 completed，106.27s（含两次 reduce + 例句 embedding）。
+- reduce 文本调用 2 次（`reduceAttempts=2`，retries=1）：
+  - 第 1 次 `max_tokens=32768`、low、finish=stop：prompt 38,820 / completion 9,665（reasoning 6,002），cacheHit 0 / miss 38,820 → 估算 ¥0.1550；输出进入本地校验后仍有降级/异常，触发既有重试。
+  - 第 2 次 `max_tokens=65536`、low（v0.2.1 兜底预算）、finish=stop：prompt 38,820（cacheHit 38,656 / miss 164，固定前缀缓存命中）、completion 13,480（reasoning 9,045）→ 估算 ¥0.1097；成功生成档案。
+  - 任务 usage 合计：calls=2、prompt 77,640、completion 23,145、reasoning 15,047、cacheHit 38,656、cacheMiss 38,984、retries=1、embeddingCalls=5、embeddingTokens=2,909；`costEstimate`=¥0.264674（高峰价 ¥0.265）。
+- 档案质量：四层 6/5/5/4、plot_type_profiles 6、S2 10 维、S6 6 项、S1 指标存在；`basedOnChapters=272/272`、`reduceSampledChapters=60`、`reduceInputChars=74,399`、`examples=150` 且 150 条已嵌入；`profileStale=false`；`chaptersDegraded=8`（多为旧版已有记录；本次 4 章仍全部非降级）；reduce 引文保留 73/74（丢弃 1 条坏引文并记 warnings）；session 总评后 rollingSummary 更新为“已基于 272 章完成总评…”，批次/revision 保持。日志/结果未包含密钥或正文大片内容。
+- 另：总评任务结束后有一次辅助 `other` 文本调用（prompt 570 / completion 80，推理 56，估算约 ¥0.0010，未计入任务 usage）；脚本捕获的文本调用合计 4 次（map 1 + reduce 2 + other 1）、embedding 5 次。
+- 预算与失败重试如实说明：脚本首次运行在断言处中止（断言误以为 batchWith 含自身；已修正为同批其它章节）但已成功产生 1 次真实 map 调用（7,389 输入/1,054 输出，估算 ¥0.0232）；随后重跑完成全流程。整个验证（含该次）真实文本调用共 5 次，估算费用约 ¥0.299（不含 embedding 费用，embedding 2,909 tokens 费用很低；以官方账单为准），< ¥0.5 预算；修正后脚本全流程 3/3 步通过（setup+①+②+③），结果 `tests/smoke/last-token-saving-result.json`（gitignore）。未触碰原 dist/data，未打印密钥。
+- 与 v0.2.1 基线（任务 2 次 reduce、prompt 78,093/completion 17,842，前两轮 39k 输入）相比：本次 reduce 输入 77,640（几乎相同，60 章抽样）+ 第二次调用前缀缓存命中 38,656 tokens（未命中仅 164），总估算高峰 ¥0.265；仍保留 32768→65536 兜底；taste.reduce=low 是省钱预设推荐值，不是默认迁移（旧保存 reduce 仍为 high，除非用户／预设修改）。
+
+### 21.3 发布后收尾
+- 浏览器 E2E（real-ui mock）、最终 v0.3.0 exe 的 electron-builder 打包/desktop-smoke、文档/README/RELEASE_NOTES/结构文档与提交记录见 `docs/RELEASE_NOTES_v0.3.0.md`、`docs/DESKTOP.md §14` 与本轮最终回报。
+

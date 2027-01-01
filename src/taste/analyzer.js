@@ -4,8 +4,11 @@ import { buildBlocks } from './chunker.js';
 import { extractPlainText } from '../creation/contentMarkdown.js';
 import {
   buildMapMessages, buildReduceMessages, buildChapterAnalysisMessages, buildChapterReduceMessages,
-  PROMPT_SOURCES, formatExistingProfile,
+  PROMPT_SOURCES, formatExistingProfile, formatExistingProfileSlim, buildChapterSystemPrompt, CHAPTER_PROMPT_VERSION,
 } from './prompts.js';
+import { prepareSession, computePrefixFingerprint, buildRollingSummary } from './session.js';
+import { resolveTaskModel } from '../models/modelResolver.js';
+import { pricingInfo, estimateUsageCost } from '../models/pricing.js';
 import {
   makeQuoteValidator, makeChapterValidator, sanitizeMapExtraction, sanitizeBookProfile, sanitizeChapterAnalysisResult,
 } from './validate.js';
@@ -90,20 +93,35 @@ function compareCandidate(a, b) {
 }
 
 function newUsage() {
-  return { calls: 0, promptTokens: 0, completionTokens: 0, retries: 0, embeddingCalls: 0, embeddingTokens: 0 };
+  return {
+    calls: 0, promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0,
+    retries: 0, embeddingCalls: 0, embeddingTokens: 0, pricing: null,
+  };
 }
+/** 对外用量快照：保留原字段 + v0.3.0 推理/缓存命中未命中 + 可选官方 DeepSeek flash 估算费用。 */
 function usageSnapshot(u) {
   const x = u || {};
-  return {
+  const out = {
     calls: Number(x.calls) || 0, promptTokens: Number(x.promptTokens) || 0, completionTokens: Number(x.completionTokens) || 0,
+    reasoningTokens: Number(x.reasoningTokens) || 0, cacheHitTokens: Number(x.cacheHitTokens) || 0, cacheMissTokens: Number(x.cacheMissTokens) || 0,
     retries: Number(x.retries) || 0, embeddingCalls: Number(x.embeddingCalls) || 0, embeddingTokens: Number(x.embeddingTokens) || 0,
   };
+  if (x.pricing && x.pricing.eligible) {
+    const at = x.pricing.at ? new Date(x.pricing.at) : new Date();
+    const cost = estimateUsageCost(out, x.pricing, { at });
+    if (cost) out.costEstimate = cost;
+  }
+  return out;
 }
 function addLlmUsage(usage, res) {
   if (!usage) return;
   usage.calls++;
-  usage.promptTokens += Number(res?.usage?.promptTokens) || 0;
-  usage.completionTokens += Number(res?.usage?.completionTokens) || 0;
+  const u = res?.usage || {};
+  usage.promptTokens += Number(u.promptTokens) || 0;
+  usage.completionTokens += Number(u.completionTokens) || 0;
+  usage.reasoningTokens += Number(u.reasoningTokens) || 0;
+  usage.cacheHitTokens += Number(u.cacheHitTokens) || 0;
+  usage.cacheMissTokens += Number(u.cacheMissTokens) || 0;
 }
 
 /** 对外可返回的档案摘要（不含长文本引文）。 */
@@ -151,36 +169,53 @@ export function chapterProgress(chapters = [], analyses = { chapters: {} } = {})
 }
 
 /**
- * 逐章分析分组：相邻短章（字数 ≤ shortMerge.threshold）合并为一个批次，每批 ≤ shortMerge.maxBatchChars；
- * 长章独立成批。shortMerge.enabled=false 时每章一批；onlyIndexes 给定时只在指定章节内合并。
+ * 逐章分析「分批发送」组批（v0.3.0，取代旧短章合并）：
+ * - 按待分析章节顺序，相邻章节累计达 maxChapters（1–10，默认 4）或再加入会超 maxChars（默认 9000）就封批；
+ * - 单章超过 maxChars 则独立成批（不切章）；enabled=false 或 maxChapters=1 等价逐章发送；
+ * - onlyIndexes 给定时只在该集合内按同一规则组批；空正文章节不参与。
  * @param {Array<{index:number,title?:string,content?:string,charCount?:number}>} chapters
- * @param {{shortMerge?:{enabled?:boolean,threshold?:number,maxBatchChars?:number}, onlyIndexes?:number[]|null}} [opts]
+ * @param {{batch?:{enabled?:boolean,maxChapters?:number,maxChars?:number}, onlyIndexes?:number[]|null}} [opts]
  * @returns {Array<{indexes:number[], chapters:Array<{index:number,title:string,charCount:number}>, charCount:number}>}
  */
-export function buildChapterUnits(chapters, { shortMerge = {}, onlyIndexes = null } = {}) {
-  const enabled = shortMerge?.enabled !== false;
-  const threshold = Number(shortMerge?.threshold) > 0 ? Number(shortMerge.threshold) : 1500;
-  const maxBatch = Math.max(threshold, Number(shortMerge?.maxBatchChars) > 0 ? Number(shortMerge.maxBatchChars) : 6000);
+export function buildChapterUnits(chapters, { batch = {}, onlyIndexes = null, shortMerge = null } = {}) {
+  // 兼容旧调用/旧测试：显式传入 shortMerge（v0.2.x 字段）时按旧的“短章合并且长章独立”语义组批；新代码请用 batch。
+  if (shortMerge && typeof shortMerge === 'object') {
+    const smEnabled = shortMerge.enabled !== false;
+    const threshold = Number(shortMerge.threshold) > 0 ? Number(shortMerge.threshold) : 1500;
+    const maxBatch = Math.max(threshold, Number(shortMerge.maxBatchChars) > 0 ? Number(shortMerge.maxBatchChars) : 6000);
+    const onlySm = onlyIndexes ? new Set(onlyIndexes) : null;
+    const listSm = (Array.isArray(chapters) ? chapters : [])
+      .filter((c) => (!onlySm || onlySm.has(c.index)) && String(c.content ?? '').replace(/\s+/g, '').length > 0)
+      .map((c) => ({ index: c.index, title: c.title || '', charCount: Number(c.charCount) || String(c.content || '').replace(/\s+/g, '').length })).sort((a, b) => a.index - b.index);
+    const outSm = []; let curSm = null;
+    const flushSm = () => { if (curSm) { outSm.push(curSm); curSm = null; } };
+    for (const c of listSm) {
+      const short = smEnabled && c.charCount <= threshold;
+      if (!short) { flushSm(); outSm.push({ indexes: [c.index], chapters: [{ ...c }], charCount: c.charCount }); continue; }
+      if (curSm && curSm.charCount + c.charCount > maxBatch) flushSm();
+      if (!curSm) curSm = { indexes: [], chapters: [], charCount: 0 };
+      curSm.indexes.push(c.index); curSm.chapters.push({ ...c }); curSm.charCount += c.charCount;
+    }
+    flushSm(); return outSm;
+  }
+  const cfg = batch && typeof batch === 'object' ? batch : {};
+  const enabled = cfg.enabled !== false;
+  const maxChapters = enabled ? Math.max(1, Math.min(10, Number.isFinite(Number(cfg.maxChapters)) && Number(cfg.maxChapters) > 0 ? Math.round(Number(cfg.maxChapters)) : 4)) : 1;
+  const maxChars = Math.max(3000, Math.min(20000, Number.isFinite(Number(cfg.maxChars)) && Number(cfg.maxChars) > 0 ? Math.round(Number(cfg.maxChars)) : 9000));
   const only = onlyIndexes ? new Set(onlyIndexes) : null;
   const list = (Array.isArray(chapters) ? chapters : [])
-    .filter((c) => (!only || only.has(c.index)) && String(c.content ?? '').replace(/\s+/g, '').length > 0)
+    .filter((c) => c && (!only || only.has(c.index)) && String(c.content ?? '').replace(/\s+/g, '').length > 0)
     .map((c) => ({ index: c.index, title: c.title || '', charCount: Number(c.charCount) || String(c.content || '').replace(/\s+/g, '').length }))
     .sort((a, b) => a.index - b.index);
   const units = [];
-  let batch = null;
-  const flush = () => { if (batch) { units.push(batch); batch = null; } };
+  let cur = null;
+  const flush = () => { if (cur) { units.push(cur); cur = null; } };
   for (const c of list) {
-    const short = enabled && c.charCount <= threshold;
-    if (!short) {
-      flush();
-      units.push({ indexes: [c.index], chapters: [{ ...c }], charCount: c.charCount });
-      continue;
-    }
-    if (batch && batch.charCount + c.charCount > maxBatch) flush();
-    if (!batch) batch = { indexes: [], chapters: [], charCount: 0 };
-    batch.indexes.push(c.index);
-    batch.chapters.push({ ...c });
-    batch.charCount += c.charCount;
+    if (cur && (cur.indexes.length >= maxChapters || cur.charCount + c.charCount > maxChars)) flush();
+    if (!cur) cur = { indexes: [], chapters: [], charCount: 0 };
+    cur.indexes.push(c.index);
+    cur.chapters.push({ ...c });
+    cur.charCount += c.charCount;
   }
   flush();
   return units;
@@ -253,10 +288,30 @@ export class BookAnalyzer {
   }
 
   async _plainChapters(bookId) {
-    return (await this.bookStore.getChapters(bookId)).map((c) => {
-      const plain = extractPlainText(c.content || '');
-      return { ...c, content: plain, charCount: plain.replace(/\s+/g, '').length };
-    });
+    // v0.3.0：旧书首次分析/加载前自动机械补拆分；分批发送读取 chapters/ 下的独立 txt（失败回退 chapters.json 纯文本）。
+    try { await this.bookStore.ensureChapterSplitFiles(bookId); } catch (err) { this.logger?.warn?.('机械拆章补拆分失败（回退 chapters.json）', { bookId, message: err?.message }); }
+    const list = await this.bookStore.getChapters(bookId);
+    const out = [];
+    for (const c of list) {
+      let plain = null;
+      if (typeof this.bookStore.readChapterTextFile === 'function') {
+        try { plain = await this.bookStore.readChapterTextFile(bookId, c.index); } catch { plain = null; }
+      }
+      if (plain === null || plain === undefined) plain = extractPlainText(c.content || '');
+      plain = String(plain).replace(/\r\n?/g, '\n');
+      out.push({ ...c, content: plain, charCount: plain.replace(/\s+/g, '').length });
+    }
+    return out;
+  }
+
+  /** v0.3.0：当前任务模型是否官方 DeepSeek flash（用于费用估算；其它通道仅 tokens）。 */
+  _pricingFor(taskId, override = null) {
+    try {
+      const r = resolveTaskModel(this.settings, taskId, override || null);
+      return { ...pricingInfo({ provider: r.channel?.provider, baseUrl: r.channel?.baseUrl, model: r.model }), at: this.now().toISOString() };
+    } catch {
+      return { eligible: false, provider: null, model: null, pricingModel: null, at: this.now().toISOString() };
+    }
   }
 
   // ------------------------------------------------------------------ 发起任务
@@ -542,6 +597,9 @@ export class BookAnalyzer {
     const checkAborted = () => throwIfCancelled(signal);
     checkAborted();
     const cfg = this.settings.getEffective();
+    const reducePricing = this._pricingFor('taste.reduce', override.reduce || null);
+    usage.pricing = reducePricing.eligible ? reducePricing : this._pricingFor('taste.map', override.map || null);
+    const wholeSlim = cfg.analysis.slimContext !== false;
     let lastMapModel = null;
     const retr = cfg.retrieval;
     const retries = Math.max(0, Math.min(3, Number(cfg.analysis.maxMapRetries ?? 1)));
@@ -565,8 +623,9 @@ export class BookAnalyzer {
     const metricsInfo = await this._refreshStyleMetrics(bookId, chapters, { mode: 'whole' });
 
     const existingGlobal = await this.globalTaste.injectionProfile();
-    const existingProfileText = formatExistingProfile(existingGlobal);
-    const supplement = String(meta.analysis?.supplement || '').trim();
+    const existingProfileText = wholeSlim ? formatExistingProfileSlim(existingGlobal) : formatExistingProfile(existingGlobal);
+    const wholeSupFull = String(meta.analysis?.supplement || '').trim();
+    const supplement = wholeSlim ? wholeSupFull.slice(0, 300) : wholeSupFull;
 
     // ---------- 01 分块抽取（map） ----------
     const extractionRecords = [];
@@ -696,7 +755,333 @@ export class BookAnalyzer {
   }
 
   // ================================================================== 逐章分析（全量续跑 / 单章批量）
-  async _runChapter(bookId, { ctrl, updateGlobal, signal, override = {}, usage = newUsage(), startedAt = Date.now(), indexes = null, selective = false, reset = false }) {
+  /**
+   * v0.3.0 逐章/分批分析主流程：
+   * - 机械拆章文件为正文来源；通用分批发送（batch.maxChapters/maxChars，默认 4 章/9000 字）；
+   * - 固定 JSON 输出 + 本地按 index 回填；缺章/章结果非法只对缺失章单独重试；整批 JSON/空内容/网络/5xx 重试 1 次；content_filter 不盲目重试；
+   * - lenientQuoteDegrade 开：引文校验失败本地降级、不因此重试；关：旧行为（降级章按 maxMapRetries 重试）；
+   * - 每本书独立会话：固定前缀指纹 + 短滚动摘要；slimContext 控制精简上下文；
+   * - 预算相关失败：以更大 maxTokens + 关闭思考兜底一次。
+   */
+  async _runChapterV3(bookId, { ctrl, updateGlobal, signal, override = {}, usage = newUsage(), startedAt = Date.now(), indexes = null, selective = false, reset = false }) {
+    const checkAborted = () => throwIfCancelled(signal);
+    checkAborted();
+    const cfg = this.settings.getEffective();
+    const an = cfg.analysis;
+    const lenientQuoteDegrade = an.lenientQuoteDegrade !== false;
+    const slimContext = an.slimContext !== false;
+    const configuredRetries = Math.max(0, Math.min(3, Number(an.maxMapRetries ?? 1)));
+    // lenient 开：请求级仅重试 1 次；关：沿用旧 maxMapRetries。
+    const retryLimit = lenientQuoteDegrade ? 1 : configuredRetries;
+    const temperature = Number.isFinite(an.temperature) ? an.temperature : 0.2;
+    const nowIso = () => this.now().toISOString();
+    const warnings = [];
+    if (!usage.pricing) usage.pricing = this._pricingFor('taste.map', override.map || null);
+
+    const meta = await this.bookStore.getMeta(bookId);
+    const chapters = await this._plainChapters(bookId);
+    if (chapters.length === 0) throw new AppError(ErrorCodes.ANALYSIS_FAILED, '这本书没有可分析的章节', { status: 400 });
+    const byIndex = new Map(chapters.map((c) => [c.index, c]));
+    const analyses = await this.bookStore.getChapterAnalyses(bookId);
+    if (reset) { analyses.chapters = {}; analyses.updatedAt = nowIso(); await this.bookStore.saveChapterAnalyses(bookId, analyses); }
+    const explicitIndexes = selective && Array.isArray(indexes) ? [...new Set(indexes)].sort((a, b) => a - b) : null;
+    if (explicitIndexes) {
+      for (const i of explicitIndexes) delete analyses.chapters[String(i)];
+      analyses.updatedAt = nowIso();
+      await this.bookStore.saveChapterAnalyses(bookId, analyses);
+    }
+    const targetIndexes = explicitIndexes || chapters.filter((c) => c.charCount > 0 && analyses.chapters[String(c.index)]?.status !== 'done').map((c) => c.index);
+    const units = buildChapterUnits(chapters, { batch: an.batch, onlyIndexes: targetIndexes });
+    if (units.length === 0) {
+      const p = chapterProgress(chapters, analyses);
+      throw new AppError(p.anyDone ? ErrorCodes.ANALYSIS_NOTHING_TO_DO : ErrorCodes.ANALYSIS_FAILED, p.anyDone ? '所有章节都已分析完成，无需继续分析' : '这本书没有可分析的正文内容', { status: p.anyDone ? 409 : 400 });
+    }
+    const doneBefore = Object.values(analyses.chapters).filter((r) => r && r.status === 'done').length;
+    const pendingChapters = units.reduce((n, u) => n + u.chapters.length, 0);
+    const totalForProgress = doneBefore + pendingChapters;
+    let finishedForProgress = doneBefore;
+
+    await ctrl.progress(3, 'preparing', `${explicitIndexes ? `准备重分析 ${pendingChapters} 章` : `共 ${totalForProgress} 章，本次分析 ${pendingChapters} 章`}（${units.length} 个批次，并发 ${Math.max(1, Math.min(4, Number(an.concurrency) || 3))}）`);
+    await this.bookStore.updateMeta(bookId, { status: 'analyzing', analysis: { activeTaskId: ctrl.taskId, lastError: null, lastMode: 'chapter', mode: 'chapter' } });
+
+    const existingGlobal = await this.globalTaste.injectionProfile();
+    const existingProfileForPrompt = slimContext ? formatExistingProfileSlim(existingGlobal) : formatExistingProfile(existingGlobal);
+    const supplementRaw = String(meta.analysis?.supplement || '').trim();
+    const supplementForPrompt = slimContext ? supplementRaw.slice(0, 300) : supplementRaw;
+    const clicheWords = Array.isArray(an.clicheWords) ? an.clicheWords : undefined;
+
+    // 每本书独立会话：固定前缀指纹只由 system 固定内容 + 提示词版本 + slim 开关决定；rollingSummary 放在前缀之后。
+    const fixedSystem = buildChapterSystemPrompt({ bookTitle: meta.title, author: meta.author || '', tags: meta.tags || [], existingProfile: existingProfileForPrompt, userSupplement: supplementForPrompt, slimContext });
+    const prefixFingerprint = computePrefixFingerprint(fixedSystem, { promptVersion: CHAPTER_PROMPT_VERSION, slimContext });
+    let session = null;
+    try { session = await this.bookStore.getAnalysisSession(bookId); } catch { session = null; }
+    const prepared = prepareSession({ existing: session, bookId, prefixFingerprint, promptVersion: CHAPTER_PROMPT_VERSION, prefixChars: fixedSystem.length, slimContext, reset, now: nowIso() });
+    session = prepared.session;
+    try { await this.bookStore.saveAnalysisSession(bookId, session); } catch (err) { this.logger?.warn?.('保存分析会话失败', { message: err?.message }); }
+    let latestSession = { ...session };
+    let sessionChain = Promise.resolve();
+    let batchesDone = 0;
+    const recordSession = (successfulResults) => {
+      sessionChain = sessionChain.catch(() => {}).then(async () => {
+        const p = chapterProgress(chapters, analyses);
+        latestSession = {
+          ...latestSession,
+          rollingSummary: buildRollingSummary({ chapterResults: successfulResults, previous: latestSession.rollingSummary, progress: p, totalChapters: chapters.length }),
+          batchesCount: (Number(latestSession.batchesCount) || 0) + 1,
+          updatedAt: nowIso(),
+        };
+        latestSession.revision = Number(latestSession.revision) || 0;
+        try { await this.bookStore.saveAnalysisSession(bookId, latestSession); } catch { /* 会话写失败不阻塞分析 */ }
+      });
+      return sessionChain;
+    };
+
+    let persistChain = Promise.resolve();
+    const persist = () => {
+      analyses.updatedAt = nowIso();
+      persistChain = persistChain.catch(() => {}).then(() => this.bookStore.saveChapterAnalyses(bookId, analyses));
+      return persistChain;
+    };
+    let metricsChain = Promise.resolve();
+    let styleData = null;
+    if (an.styleMetrics) {
+      try { styleData = await this.bookStore.getStyleMetrics(bookId); } catch { styleData = null; }
+      if (!styleData || typeof styleData !== 'object' || !styleData.chapters || typeof styleData.chapters !== 'object') styleData = { chapters: {} };
+    }
+    const persistMetrics = () => {
+      if (!styleData) return Promise.resolve();
+      styleData.updatedAt = nowIso();
+      metricsChain = metricsChain.catch(() => {}).then(() => this.bookStore.saveStyleMetrics(bookId, styleData));
+      return metricsChain;
+    };
+
+    // 可重试判定：JSON/空内容/缺章/网络/超时/429/5xx；content_filter 与鉴权/参数错误不重试。
+    const isContentFilterError = (err) => String(err?.details?.finishReason || '') === 'content_filter' || /content_filter/i.test(String(err?.message || ''));
+    const isRetryableStageError = (err) => {
+      if (!isAppError(err)) return true;
+      return [ErrorCodes.MODEL_BAD_RESPONSE, ErrorCodes.MODEL_RATE_LIMITED, ErrorCodes.MODEL_TIMEOUT, ErrorCodes.MODEL_NETWORK_ERROR, ErrorCodes.MODEL_UPSTREAM_ERROR].includes(err.code);
+    };
+    const chunkForPrompt = (chs) => chs.map((ch) => ({ index: ch.index, label: chapterRef(ch.index, ch.title), title: ch.title, text: ch.content }));
+    const batchMessages = (chs, rolling, digest) => buildChapterAnalysisMessages({
+      bookTitle: meta.title, author: meta.author || '', tags: meta.tags || [], chapters: chunkForPrompt(chs),
+      existingProfile: existingProfileForPrompt, userSupplement: supplementForPrompt, metricsDigest: digest, rollingSummary: rolling, slimContext,
+    });
+    const parseCandidate = (raw, ch) => {
+      try {
+        const validator = makeChapterValidator(ch.content);
+        const cleaned = sanitizeChapterAnalysisResult(raw, { validator, chapterIndex: ch.index, chapterTitle: ch.title });
+        const meaningful = cleaned.result.quotes.length + cleaned.result.plotPoints.length + cleaned.result.characters.length + cleaned.result.style.length + cleaned.result.structure.length;
+        if (meaningful === 0) return { cand: null, err: new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '逐章分析结果缺少有效字段', { status: 502 }) };
+        return { cand: { result: cleaned.result, stats: cleaned.stats, degraded: cleaned.degraded || cleaned.result.quotes.length === 0 }, err: null };
+      } catch (err) {
+        return { cand: null, err };
+      }
+    };
+    const extractRawFor = (list, ch, single) => {
+      const matches = list.filter((e) => e && Number(e.index) === ch.index);
+      if (matches.length === 1) return matches[0];
+      if (matches.length > 1) return null; // 同一 index 重复：按非法/缺章处理
+      if (single && list.length === 1 && list[0] && typeof list[0] === 'object' && (list[0].index === undefined || Number(list[0].index) === ch.index)) return list[0];
+      return null;
+    };
+
+    const concurrency = Math.max(1, Math.min(4, Number.isInteger(Number(an.concurrency)) ? Number(an.concurrency) : 3));
+    let cursor = 0;
+    let fatalError = null;
+    let lastFailure = null;
+    let completedThisRun = 0;
+    let failedThisRun = 0;
+    const runWorker = async () => {
+      for (;;) {
+        checkAborted();
+        if (fatalError) return;
+        const ui = cursor++;
+        if (ui >= units.length) return;
+        const unit = units[ui];
+        checkAborted();
+        const unitChapters = unit.indexes.map((i) => byIndex.get(i)).filter(Boolean);
+        if (unitChapters.length === 0) continue;
+        if (styleData) {
+          for (const ch of unitChapters) if (!styleData.chapters[String(ch.index)] && ch.charCount > 0) styleData.chapters[String(ch.index)] = computeStyleMetrics(ch.content);
+          await persistMetrics();
+        }
+        const batchDigest = styleData ? styleMetricsDigest(aggregateStyleMetrics(unitChapters.map((c) => styleData.chapters[String(c.index)]).filter(Boolean))) : '';
+        const messages = batchMessages(unitChapters, latestSession.rollingSummary || '', batchDigest);
+        const best = new Map();
+        const perAttempts = new Map(unitChapters.map((ch) => [ch.index, 0]));
+        const lastErr = new Map();
+        let unitModel = null;
+
+        const callOnce = async ({ chs, msgs, useFallback, single }) => {
+          for (const ch of chs) perAttempts.set(ch.index, (perAttempts.get(ch.index) || 0) + 1);
+          const maxTokens = useFallback ? 32768 : 8192;
+          let ov = override.map || null;
+          if (useFallback) ov = { ...(ov || {}), thinking: 'off' };
+          const res = await this._chatForStage(msgs, { maxTokens, taskId: 'taste.map', override: ov, temperature, signal, usage });
+          unitModel = res.model || unitModel;
+          const list = Array.isArray(res.data?.chapters) ? res.data.chapters : (Array.isArray(res.data) ? res.data : null);
+          if (!list) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '逐章分析结果缺少 chapters 数组', { status: 502 });
+          for (const ch of chs) {
+            const raw = extractRawFor(list, ch, single);
+            if (!raw) continue;
+            const parsed = parseCandidate(raw, ch);
+            if (parsed.err) {
+              if (isAppError(parsed.err) && FATAL_CODES.has(parsed.err.code)) throw parsed.err;
+              lastErr.set(ch.index, parsed.err);
+              continue;
+            }
+            const prev = best.get(ch.index);
+            if (!prev || compareCandidate(parsed.cand, prev)) best.set(ch.index, parsed.cand);
+          }
+          return list;
+        };
+
+        // 1) 整批发送：JSON 解析失败/空内容/网络/5xx 等只重试 1 次（lenient 开）；content_filter 不重试。预算类错误用更大预算+关闭思考兜底。
+        let batchErr = null;
+        let batchBudgetFallback = false;
+        let batchCalls = 0;
+        for (let a = 0; a <= retryLimit; a++) {
+          if (a > 0) usage.retries++;
+          batchCalls++;
+          try {
+            await callOnce({ chs: unitChapters, msgs: messages, useFallback: batchBudgetFallback, single: unitChapters.length === 1 });
+            batchErr = null;
+            break;
+          } catch (err) {
+            checkAborted();
+            batchErr = err;
+            if (isAppError(err) && CHAPTER_FATAL_CODES.has(err.code)) throw err;
+            if (isContentFilterError(err)) break; // 不盲目重试 content_filter
+            if (!isRetryableStageError(err) || a >= retryLimit) break;
+            if (isBudgetRelatedError(err)) batchBudgetFallback = true;
+            this.logger?.warn?.('逐章批次请求失败，准备重试', { bookId, indexes: unit.indexes, attempt: a + 1, code: err?.code, finishReason: err?.details?.finishReason ?? null, budgetFallback: batchBudgetFallback });
+          }
+        }
+        if (batchErr) {
+          for (const ch of unitChapters) if (!lastErr.has(ch.index)) lastErr.set(ch.index, batchErr);
+          if (unitChapters.every((ch) => perAttempts.get(ch.index) === 0)) for (const ch of unitChapters) perAttempts.set(ch.index, Math.max(1, batchCalls));
+        }
+
+        // 2) 只对缺失/非法章（以及 lenient 关闭时的引文降级章）单独重试；不整批重发。
+        //    整批请求连一次有效 chapters 数组都没拿到时（batchErr 仍在、best 为空），不再逐章扩大重试，直接记失败。
+        const canRetryMissing = !(batchErr && best.size === 0);
+        for (const ch of unitChapters) {
+          checkAborted();
+          let cand = best.get(ch.index) || null;
+          const needRetryNow = () => !cand || (!lenientQuoteDegrade && cand.degraded);
+          let extraTries = 0;
+          while (canRetryMissing && needRetryNow() && extraTries < retryLimit) {
+            extraTries++;
+            usage.retries++;
+            checkAborted();
+            const prevErr = lastErr.get(ch.index) || batchErr || null;
+            if (prevErr && isContentFilterError(prevErr)) break;
+            const useFallback = Boolean(prevErr && isBudgetRelatedError(prevErr));
+            try {
+              await callOnce({ chs: [ch], msgs: batchMessages([ch], latestSession.rollingSummary || '', batchDigest), useFallback, single: true });
+            } catch (err) {
+              checkAborted();
+              if (isAppError(err) && CHAPTER_FATAL_CODES.has(err.code)) throw err;
+              lastErr.set(ch.index, err);
+              if (isContentFilterError(err)) break;
+            }
+            cand = best.get(ch.index) || null;
+          }
+        }
+
+        // 3) 按章回填（其余成功章照常落盘；仍失败的章记 failed/degraded）
+        const ts = nowIso();
+        const successfulResults = [];
+        for (const ch of unitChapters) {
+          const cand = best.get(ch.index) || null;
+          const batchWith = unit.indexes.filter((i) => i !== ch.index);
+          const attempts = Math.max(1, Number(perAttempts.get(ch.index)) || 0);
+          if (cand) {
+            const rec = {
+              index: ch.index, title: ch.title, status: 'done', analyzedAt: ts, model: unitModel || null,
+              ...(batchWith.length ? { batchWith } : {}), result: cand.result, degraded: Boolean(cand.degraded), stats: cand.stats, attempts,
+            };
+            if (clicheWords) rec.cliche = scanClicheWords(ch.content, clicheWords);
+            analyses.chapters[String(ch.index)] = rec;
+            completedThisRun++;
+            successfulResults.push({ index: ch.index, title: ch.title, summary: cand.result.summary });
+            if (cand.degraded) warnings.push(`第 ${ch.index + 1} 章（${ch.title || '未命名'}）分析降级：${cand.stats.quotesDropped} 条引文未通过逐字校验` + (cand.result.quotes.length === 0 ? '，未保留有效引文' : ''));
+          } else {
+            const e = lastErr.get(ch.index) || batchErr || null;
+            const errInfo = e
+              ? { code: e.code || ErrorCodes.MODEL_BAD_RESPONSE, message: String(e.message || e).slice(0, 300), ...(e.details?.finishReason ? { finishReason: e.details.finishReason } : {}) }
+              : { code: ErrorCodes.MODEL_BAD_RESPONSE, message: '模型未返回该章的有效分析结果' };
+            analyses.chapters[String(ch.index)] = { index: ch.index, title: ch.title, status: 'failed', analyzedAt: ts, model: unitModel || null, attempts, error: { ...errInfo, at: ts } };
+            failedThisRun++;
+            warnings.push(`第 ${ch.index + 1} 章（${ch.title || '未命名'}）分析失败：${errInfo.message}`);
+            lastFailure = errInfo;
+          }
+          finishedForProgress++;
+          const pct = 5 + Math.round((64 * finishedForProgress) / Math.max(1, totalForProgress));
+          await ctrl.progress(pct, 'extracting', `逐章分析：已完成 ${finishedForProgress}/${totalForProgress} 章（第 ${ch.index + 1} 章${cand ? (cand.degraded ? ' · 降级' : '') : ' · 失败'}）`);
+        }
+        await persist();
+        await recordSession(successfulResults);
+        batchesDone++;
+      }
+    };
+
+    const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, units.length) }, () => runWorker()));
+    await persistChain.catch(() => {});
+    await metricsChain.catch(() => {});
+    await sessionChain.catch(() => {});
+    const rejected = settled.find((r) => r.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    if (fatalError) throw fatalError;
+    checkAborted();
+
+    const progress = chapterProgress(chapters, analyses);
+    if (progress.done === 0) {
+      throw new AppError(ErrorCodes.ANALYSIS_FAILED, `逐章分析未完成任何章节（失败 ${progress.failed} 章）：${lastFailure?.message || '模型未返回有效结果'}`, {
+        status: 502, details: { failed: progress.failed, total: progress.total, lastError: lastFailure },
+      });
+    }
+    if (!selective && !explicitIndexes && progress.allDone) {
+      return this._summarize(bookId, {
+        ctrl, updateGlobal, signal, override, usage, startedAt, analyses, chapters, auto: true, warnings,
+        analyzedThisRun: completedThisRun, failedThisRun,
+      });
+    }
+    let hasProfile = false;
+    try { hasProfile = Boolean(await this.bookStore.getProfile(bookId)); } catch { hasProfile = false; }
+    const ts = nowIso();
+    const latest = await this.bookStore.getMeta(bookId);
+    const prevStale = Boolean(latest.analysis?.profileStale);
+    const stale = hasProfile;
+    const lastRun = {
+      taskId: ctrl.taskId, mode: 'chapter', selective: Boolean(selective), autoSummarized: false, status: progress.allDone ? 'completed' : 'partial',
+      startedAt: new Date(startedAt).toISOString(), finishedAt: ts, durationMs: Math.max(0, Date.now() - startedAt), usage: usageSnapshot(usage),
+      chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total, basedOnChapters: null,
+    };
+    await this.bookStore.updateMeta(bookId, {
+      status: hasProfile ? 'analyzed' : 'pending',
+      analysis: {
+        activeTaskId: null, lastError: null, lastMode: 'chapter', mode: 'chapter',
+        profileStale: stale, profileStaleAt: stale ? (prevStale ? latest.analysis?.profileStaleAt || ts : ts) : null,
+        lastRun,
+        progress: { done: progress.done, failed: progress.failed, pending: progress.pending, total: progress.total, need: progress.need, percent: progress.percent },
+      },
+    });
+    return {
+      bookId, mode: 'chapter', selective: Boolean(selective), analyzedAt: ts, analyzed: completedThisRun, failedThisRun,
+      chaptersDone: progress.done, chaptersFailed: progress.failed, chaptersTotal: progress.total, incomplete: !progress.allDone,
+      profile: null, profileStale: stale, warnings: warnings.slice(0, 100), usage: usageSnapshot(usage), durationMs: lastRun.durationMs,
+      batches: units.length, batchMerged: units.filter((u) => u.indexes.length > 1).length,
+      session: { prefixFingerprint: latestSession.prefixFingerprint, rollingSummary: latestSession.rollingSummary, batchesCount: latestSession.batchesCount, revision: latestSession.revision },
+    };
+  }
+
+  async _runChapter(bookId, opts = {}) {
+    return this._runChapterV3(bookId, opts);
+  }
+
+  /** v0.2.x 旧版逐章实现（保留供参考/对照；v0.3.0 起实际入口为 _runChapterV3）。 */
+  async _runChapterLegacy(bookId, { ctrl, updateGlobal, signal, override = {}, usage = newUsage(), startedAt = Date.now(), indexes = null, selective = false, reset = false }) {
     const checkAborted = () => throwIfCancelled(signal);
     checkAborted();
     const cfg = this.settings.getEffective();
@@ -911,6 +1296,9 @@ export class BookAnalyzer {
     checkAborted();
     const cfg = this.settings.getEffective();
     const an = cfg.analysis;
+    const slimContext = an.slimContext !== false;
+    // v0.3.0：总评费用按 taste.reduce 的通道/模型判定（官方 DeepSeek flash 才估算）。
+    usage.pricing = this._pricingFor('taste.reduce', override.reduce || null);
     const retries = Math.max(0, Math.min(3, Number(an.maxMapRetries ?? 1)));
     // v0.2.1：逐章总评至少保留 1 次“预算/关闭思考”兜底尝试（即使 maxMapRetries=0），避免思考型模型耗尽 max_tokens 后直接失败。
     const maxAttempts = Math.max(2, 1 + retries);
@@ -937,8 +1325,12 @@ export class BookAnalyzer {
     checkAborted();
 
     const existingGlobal = await this.globalTaste.injectionProfile();
-    const existingProfileText = formatExistingProfile(existingGlobal);
-    const supplement = String(meta.analysis?.supplement || '').trim();
+    const existingProfileText = slimContext ? formatExistingProfileSlim(existingGlobal) : formatExistingProfile(existingGlobal);
+    const supplementFull = String(meta.analysis?.supplement || '').trim();
+    const supplement = slimContext ? supplementFull.slice(0, 300) : supplementFull;
+    let session = null;
+    try { session = await this.bookStore.getAnalysisSession(bookId); } catch { session = null; }
+    const rollingSummary = session?.rollingSummary || '';
     // v0.2.1：按章节记录体量自适应抽样（最多 60 章 / JSON ≤80,000 字符），避免一次性把超大记录塞给 reduce。
     const reducePayload = buildReduceChapterPayload(doneList, { maxChapters: MAX_REDUCE_CHAPTERS, maxChars: MAX_REDUCE_RECORD_CHARS });
     const selected = reducePayload.selected;
@@ -950,7 +1342,7 @@ export class BookAnalyzer {
     const chapterResults = reducePayload.chapterResults;
     const reduceMessages = buildChapterReduceMessages({
       bookTitle: meta.title, chapterResults, basedOn: doneList.length, totalChapters: allChapters.length,
-      existingProfile: existingProfileText, userSupplement: supplement, metricsDigest: metricsInfo.digest,
+      existingProfile: existingProfileText, userSupplement: supplement, metricsDigest: metricsInfo.digest, rollingSummary,
     });
     let reduceBest = null; let reduceLastErr = null; let reduceAttempts = 0; let reduceBudgetFallbackUsed = false;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -1000,6 +1392,14 @@ export class BookAnalyzer {
       });
     }
     checkAborted();
+
+    // 立即总评复用同一本书的会话：只更新短滚动摘要/时间（不保存完整多轮历史）。
+    try {
+      if (session) {
+        const sumText = `已基于 ${doneList.length} 章完成总评：${String(reduceBest.profile.overall || '').replace(/\s+/g, ' ').trim().slice(0, 160)}`;
+        await this.bookStore.saveAnalysisSession(bookId, { ...session, rollingSummary: sumText.slice(0, 320), updatedAt: nowIso() });
+      }
+    } catch { /* 会话写失败不影响总评 */ }
 
     const analyzedAt = nowIso();
     warningsAll.push(...(reduceBest.warnings || []));

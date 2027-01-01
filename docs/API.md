@@ -1744,3 +1744,67 @@ v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的
 - 自动化：`npm test` 127 用例全绿；真实 272 章书副本「立即总评」成功（首轮 32768/high 被上游返回 `content_filter` 空内容 → 65536/thinking off 兜底成功，10,438 字符完整 JSON；`task.result.usage.calls=2`，输入 78,093 / 输出 17,842 tokens）；官方 DeepSeek 文本通道测试连接连续 3 次成功（每次 11/1 tokens，reasoning 0）。
 - 真实复现（修复前）：`max_tokens=8192` 两次均 `finish_reason=length`、`completion_tokens=8192`、`reasoning_tokens=8192`、`contentLen=0`（prompt 39,059 tokens/次）。
 
+
+## 20. v0.3.0：省 Token 专项（每本书独立会话、机械拆章、分批多章、精简 schema/上下文、引文降级、用量与费用、省钱预设）
+
+### 20.1 设置（analysis 与 taskModels）
+
+`PUT /api/v1/settings` 的 `analysis` 新增/变更字段（GET 返回 effective 值）：
+
+| 字段 | 类型/范围 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `analysis.batch.enabled` | boolean | `true` | 分批发送开关（取代旧 `shortMerge`；关=逐章） |
+| `analysis.batch.maxChapters` | 整数 1–10 | `4` | 每批最多章节数；设 1 等同逐章 |
+| `analysis.batch.maxChars` | 整数 3000–20000 | `9000` | 每批最多正文字数（纯文本字符数） |
+| `analysis.slimContext` | boolean | `true` | 固定前缀精简注入画像（≤420 字）/本书补充（≤300 字）；关闭则注入较完整画像/补充 |
+| `analysis.lenientQuoteDegrade` | boolean | `true` | 逐章引文/字段校验失败只本地降级记录，不重发整章；关闭则按 `maxMapRetries` 单独重试降级章 |
+
+- `PUT` 支持嵌套部分更新：`{analysis:{batch:{maxChapters:2}}}` 只改章数并保留自定义 maxChars。非法（如 maxChapters=11、maxChars=20001、未知键）返回 `VALIDATION_ERROR` 400。
+- 兼容旧字段 `analysis.shortMerge`（旧客户端提交或已保存的 settings.json）：旧保存且无 `batch` 时迁移为 `batch={enabled:旧 enabled, maxChapters:4, maxChars:clamp(旧 maxBatchChars,3000,20000)}`；旧 `shortMerge` 提交迁移为 batch patch（保留 enabled/maxChars）；effective 不再含 `shortMerge`。
+- `taskModels['taste.map']` 默认 `thinking:'off'`（仅该任务；其余任务默认不变）。旧保存配置若 `migrations.v030 !== true` 且已有 saved taskModels，首次加载 effective 强制 `taste.map.thinking='off'`；首次保存写 `migrations.v030=true` 并落盘 off；之后用户显式修改被尊重（不再强制）。DeepSeek 官方 off 映射请求体 `reasoning_effort:'none'`，auto 不传。
+- 设置页「一键应用省钱推荐配置」只做一次 PUT：`taskModels` 中 off：`taste.map/keywords.suggest/consistency/characters.extract/bible.update/persona.wrap/style.fit/chat.reply/art.scene`；low：`taste.reduce/taste.global`；`outline/chapter.write/chapter.revise` 不动；保留原 channelId/model/fallbackModel；并设 `analysis.slimContext=true, lenientQuoteDegrade=true`。不改通道/密钥。
+
+### 20.2 机械拆章 chapters/（纯本地，不调用模型）
+
+- 导入 TXT/EPUB 成功后，除 `source.*` 原文件备份与 `chapters.json` 外，写入 `data/books/<id>/chapters/第NNN章-标题.txt`（UTF-8；每章正文纯文本原文：`extractPlainText` 去 Markdown 图片标记，并去 `[插图：…]/[插图]/[图：…]` 占位行）以及 `chapters/index.json`：`{schemaVersion:1,updatedAt,files:[{index,file,title,chars}]}`。
+- 文件名：标题去换行/去“第 N 章”前缀/替换 Windows 非法字符 `\/:*?"<>|` 为 `_`/压空白/trailing dots/截 60 字；空则 `第N章`；序号至少 3 位（`第001章-…txt`）。读取只接受安全单层 basename，拒绝 `/`、`\`、`..` 等路径穿越。
+- 旧书在首次 `GET /api/v1/books/:id`、`GET /api/v1/books/:id/chapters` 或首次分析前自动幂等补拆分（`ensureChapterSplitFiles`，失败不阻塞、不花 token）。章节标题/正文改动（`BookStore.updateChapter`/`renameChapter`）同步重命名/重写 txt 并更新 index.json。
+- 文档与测试：`tests/token-saving.test.mjs`。
+
+### 20.3 分批发送与本地按 index 回填（逐章分析）
+
+- 组批（`buildChapterUnits`）：按待分析章节 index 升序，相邻章节累计达到 `maxChapters` 或加入下一章会超过 `maxChars` 时封批；单章本身超过 maxChars 独立成批不切章；`enabled:false`/`maxChapters:1` 逐章；指定 index 集合（单章/批量）时只在该集合内按同规则组批；空白正文章跳过。
+- 提示词写死固定 JSON：`{"chapters":[{"index":<章 index>,"summary":…,"sceneType":…,"plotPoints":[…],"characters":[…],"plotTypes":[…],"style":[…],"structure":[…],"cautions":[…],"quotes":[…],"anchor":{…}}]}`；system 要求必须且只能返回该 JSON 对象、chapters 恰好包含本批每个 index 一次、不得遗漏/多出/跨章引文。
+- 精简 schema 上限（`sanitizeChapterAnalysisResult`）：summary ≤50 字；plotPoints 1–3 条×≤25；characters ≤4；plotTypes 1–3×≤12；style 1–2 项 observation≤30；structure 1–2×≤30；cautions 0–2×≤25；quotes 1–2 条×≤30（截断为原文逐字前缀后仍需通过 validator）；anchor 可选≤30。超限丢弃/截断，计入 stats/Degraded。
+- 本地解析：只接受 `chapters` 数组中 index 恰好匹配本批一次的记录（重复/非法丢弃；单章请求允许唯一无 index 对象）；逐章用该书章节 txt 纯文本校验引文。
+- 缺章/非法章：只把缺失章（或 lenient 关闭时的降级章）单独重试，绝不重发整批或已成功章；单章重试仍带同一固定 system 前缀。`lenientQuoteDegrade=true` 时坏引文/坏字段只本地丢弃并标 `degraded=true`（不触发额外调用）；关闭时按 `maxMapRetries` 重试降级章取最优。
+- 整批失败（空内容/非法 JSON/网络/超时/429/5xx）重试 1 次（lenient 开）或按 maxMapRetries；预算类失败以 `max_tokens=32768` + thinking off 兜底；`content_filter` 不重试（该批章节记 failed，error.details 含 finishReason；不逐章扩试）。`progress.done===0` 任务 failed（`ANALYSIS_FAILED`）。
+- 返回章节记录保留 `batchWith`（同批**其它**章节 index，不含自身）、`attempts`（每次发起请求即计数，失败请求也计入；单章重试也累计）。
+- 章节进度（done/failed/pending/analyzing/skipped）统计方式不变；单章/批量章节分析不自动总评，只标记旧档案 stale；全部完成后自动总评一次或手动 `POST /books/:id/summarize`（≥1 章 done 即可）。
+
+### 20.4 每本书独立分析会话与固定前缀
+
+- 文件：`data/books/<id>/analysis-session.json`（新书导入即建；删除书随目录删除）：`{schemaVersion:1,bookId,prefixFingerprint,prefixChars,promptVersion,slimContext,rollingSummary,batchesCount,revision,createdAt,updatedAt}`。
+- 固定前缀：`buildChapterSystemPrompt` 生成 system = 规则 + 紧凑 schema + `CHAPTER_PROMPT_VERSION='v0.3.0-chapter-batch-v2-slim-schema'` + 本书固定信息（书名/作者/标签）+ 注入画像/补充；**不包含**本批章节、卷动摘要、文笔硬指标统计、时间戳。指纹 = `sha256(promptVersion + "\n" + slim/full + "\n" + system)` 截 32 hex。
+- 会话准备：无会话/指纹变化/提示词版本或 slim 开关变化/重置（`reset:true` 或「重新开始」）→ 清空 rollingSummary、batchesCount=0、revision+1；否则沿用。重置分析会清空章节检查点并重建会话记忆。
+- user 顺序：滚动摘要（≤320 字）→ 本批章节块 → 本批文笔硬指标（精简时截 360 字）→ 输出指令。文笔硬指标/滚动摘要/章节都在 system 之后，避免让固定前缀失效（`metricsDigest` 不拼入 chapter/reduce system；reduce 的 digest 在 user 末尾 JSON 与指令之后）。
+- 每批完成（含部分失败）串行更新 rollingSummary（最新章摘要 + 已分析 done/need + 全书数）与 batchesCount；并发 batch 可能用稍旧摘要（仅连续性用途）。`_summarize` 读取摘要进入 reduce user，成功后写回总评摘要；`_runWhole` 同样应用 slim。
+- 端点 `GET /api/v1/books/:id/analysis-session` → `{session:{bookId,prefixFingerprint,prefixChars,promptVersion,slimContext,rollingSummary,batchesCount,revision,createdAt,updatedAt}|null}`。
+- 缓存命中由 DeepSeek 服务端自动 best-effort 匹配固定前缀，应用只保证前缀稳定，不保证命中和折扣。书内容/用户补充/书名等变化会导致指纹变化并重建（旧摘要清空，缓存自然失效）。
+
+### 20.5 usage 新字段与费用估算
+
+- 所有 LLM usage 归一化（`normalizeUsage`）与任务/分析 `usage` 对象新增：`cacheHitTokens`（`prompt_cache_hit_tokens` 或 `prompt_tokens_details.cached_tokens`）、`cacheMissTokens`（`prompt_cache_miss_tokens` 或 prompt−hit）、`reasoningTokens`（`completion_tokens_details.reasoning_tokens`）。`promptTokens = cacheHitTokens + cacheMissTokens` 的口径由上游保证；reasoning 已包含在 completion 内。
+- `GET /api/v1/pricing`（无需密钥；不泄露任何 key）：
+`{model:'deepseek-flash',currency:'CNY',unit:'CNY_PER_1M_TOKENS',prices:{peak:{cacheHit:0.04,cacheMiss:2,output:8},offpeak:{cacheHit:0.02,cacheMiss:1,output:4}},period:'peak'|'offpeak',periodLabel,current:{at,timezone:'Asia/Shanghai',date,hour,minute,period,label},analysis:{'taste.map':{provider,model,eligible,pricingModel},'taste.reduce':…,'taste.global':…},note}`。
+- 高峰 = 北京时间工作日（周一至周五）09:00–12:00、14:00–18:00；其余（含周末）空闲半价。**未内置中国法定节假日日历**（pricing.js 支持可选 holidays 参数，但 HTTP 端点当前不传）；如遇法定节假日请以官方账单为准。
+- 仅当任务解析到 `provider:'deepseek'` 且 baseUrl 主机 `api.deepseek.com` 且模型 `deepseek-flash` 时 `eligible:true`，usageSnapshot 才附加 `costEstimate`：`{currency:'CNY',amount,amountText,period,periodLabel,prices,model,pricingAt?}`；估算 = (cacheHitTokens×cacheHit + cacheMissTokens×cacheMiss + completionTokens×output)/1,000,000（completion 含 reasoning）。其他通道/模型返回 `eligible:false`，usage 不带 costEstimate（不会误报费用）。
+- 价目为 2027-01-01 核验的常量，官方可能调整；以官方账单为准；估算不含 embedding/画图费用（仅在各自 usage 中记录调用/tokens，不参与 costEstimate）。
+- 任务 `result.usage`、`meta.analysis.lastRun.usage`、失败/取消的 `lastError.details.usage`、`error.details.usage` 都带新字段；若用量含定价资格则带 `costEstimate`。任务级累计 calls/retries/promptTokens/completionTokens 口径不变，新增字段为累加。
+
+### 20.6 错误 / 兼容 / 已知限制
+
+- 新增/变化的错误路径：batch 参数非法 → 400 `VALIDATION_ERROR`；整批 `content_filter`/空内容 → 章节 failed 记录含 error.finishReason，任务 `ANALYSIS_FAILED`；缺章重试仍失败仅该章 failed/degraded，其它章保留落盘。旧错误码 `ANALYSIS_NOTHING_TO_DO`/`MODEL_NOT_CONFIGURED` 等不变。
+- 旧数据：`chapters.json` 结构不变；`chapter-analyses.json` 兼容旧记录（旧记录 title/legacy 引文仍可用于总评）；旧 `shortMerge` 设置迁移；任务文件/更新检查/关键词/整本分析接口保持兼容。
+- 已知限制：DeepSeek 缓存 best-effort、可能因服务端策略/负载无命中；节假日未内置；模型费用估算仅为估算；机械拆章为纯本地文本复制不修正原书错字；旧书首次补拆分可能生成较多小文件（272 章约 272 个 txt）。
+

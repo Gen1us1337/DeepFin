@@ -56,7 +56,7 @@ export function makeQuoteValidator(chapters) {
  * 清洗一组引文：逐条校验、去重、最多保留 max 条。
  * @returns {{quotes: Array<{text:string, source:string}>, dropped: Array<{text:string, reason:string}>, total:number}}
  */
-export function sanitizeQuotes(quotes, validator, { max = 3 } = {}) {
+export function sanitizeQuotes(quotes, validator, { max = 3, maxLen = 0 } = {}) {
   const list = Array.isArray(quotes) ? quotes : [];
   const kept = [];
   const dropped = [];
@@ -66,7 +66,9 @@ export function sanitizeQuotes(quotes, validator, { max = 3 } = {}) {
     const rawText = typeof q === 'string' ? q : q?.text;
     if (typeof rawText !== 'string') { dropped.push({ text: '', reason: 'invalid_shape' }); total++; continue; }
     total++;
-    const text = cleanQuoteText(rawText);
+    let text = cleanQuoteText(rawText);
+    // v0.3.0：精简 schema 的引文长度上限（截取逐字前缀仍是原文子串；校验仍按截断后的文本逐字检查）
+    if (maxLen > 0 && text.length > maxLen) text = text.slice(0, maxLen);
     const v = validator(text);
     if (!v.ok) {
       dropped.push({ text: text.slice(0, 80), reason: v.reason });
@@ -233,8 +235,8 @@ export function sanitizeChapterAnalysisResult(raw, { validator, chapterIndex = 0
   const stats = { quotesTotal: 0, quotesKept: 0, quotesDropped: 0 };
   const droppedQuotes = [];
   const source = `第 ${chapterIndex + 1} 章`;
-  const takeQuotes = (list, max) => {
-    const q = sanitizeQuotes(list, validator, { max });
+  const takeQuotes = (list, max, maxLen = 0) => {
+    const q = sanitizeQuotes(list, validator, { max, maxLen });
     stats.quotesTotal += q.total; stats.quotesKept += q.quotes.length; stats.quotesDropped += q.dropped.length;
     for (const d of q.dropped) if (droppedQuotes.length < 20) droppedQuotes.push(d);
     return q.quotes;
@@ -249,27 +251,28 @@ export function sanitizeChapterAnalysisResult(raw, { validator, chapterIndex = 0
   }).filter(Boolean).slice(0, maxItems);
 
   const sceneType = normalizeSceneType(raw.sceneType);
-  const quotes = takeQuotes(raw.quotes, 5).map((q, i) => {
+  const quotes = takeQuotes(raw.quotes, 2, 30).map((q, i) => {
     const src = Array.isArray(raw.quotes) ? raw.quotes.find((x) => x && typeof x === 'object' && stripWhitespace(x.text) === stripWhitespace(q.text)) : null;
     return { text: q.text, source, tag: normalizeQuoteTag(src?.tag), ...(i === 0 ? {} : {}) };
   });
   let anchor = null;
   const anchorText = typeof raw.anchor === 'string' ? raw.anchor : raw.anchor?.text;
   if (typeof anchorText === 'string' && anchorText.trim()) {
-    const a = sanitizeQuotes([{ text: anchorText }], validator, { max: 1 });
+    const a = sanitizeQuotes([{ text: anchorText }], validator, { max: 1, maxLen: 30 });
     stats.quotesTotal += a.total; stats.quotesKept += a.quotes.length; stats.quotesDropped += a.dropped.length;
     for (const d of a.dropped) if (droppedQuotes.length < 20) droppedQuotes.push(d);
     if (a.quotes.length) anchor = { text: a.quotes[0].text, source };
   }
+  // v0.3.0：精简逐章 schema（summary ≤50；plotPoints ≤3×25；characters ≤4；plotTypes ≤3×12；style/structure ≤2×30；cautions ≤2×25；quotes ≤2×30；anchor 可选 ≤30）
   const result = {
-    summary: cleanStr(raw.summary, 120),
+    summary: cleanStr(raw.summary, 50),
     sceneType,
-    plotPoints: strList(raw.plotPoints ?? raw.plot_points, { maxItems: 8, maxLen: 120 }),
-    characters: strList(raw.characters, { maxItems: 12, maxLen: 40 }),
-    plotTypes: strList(raw.plotTypes ?? raw.plot_types, { maxItems: 6, maxLen: 40 }),
-    style: pairs(raw.style, 'aspect', { maxItems: 6, maxLen: 120 }),
-    structure: pairs(raw.structure, 'aspect', { maxItems: 5, maxLen: 120 }),
-    cautions: strList(raw.cautions, { maxItems: 5, maxLen: 120 }),
+    plotPoints: strList(raw.plotPoints ?? raw.plot_points, { maxItems: 3, maxLen: 25 }),
+    characters: strList(raw.characters, { maxItems: 4, maxLen: 20 }),
+    plotTypes: strList(raw.plotTypes ?? raw.plot_types, { maxItems: 3, maxLen: 12 }),
+    style: pairs(raw.style, 'aspect', { maxItems: 2, maxLen: 30 }),
+    structure: pairs(raw.structure, 'aspect', { maxItems: 2, maxLen: 30 }),
+    cautions: strList(raw.cautions, { maxItems: 2, maxLen: 25 }),
     quotes,
     anchor,
   };

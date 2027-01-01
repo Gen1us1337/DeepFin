@@ -87,3 +87,8 @@ $ node tests/ui/desktop-smoke.mjs
 - 截图：`desktop-exe-{library,book-keywords,settings,studio,art}.png` 5 张更新为最终 v0.2.1 exe；`docs/screenshots/` 共 57 张（46 浏览器 + 5 exe + 6 开发 Electron 窗口）。
 - 清理/数据安全：脚本清理自建副本 data/.deepfin-runtime（`Test-Path` 均 False）；原 `dist\data` 无 `profile.json`、`meta.analysis.lastRun=chapter/cancelled`、meta.json mtime 09:48:37 未变（未被写入）；旧 0.2.0 exe 已清理；无 `_desktop-fail.png`。
 - 限制：未重跑 `desktop-dev.mjs`；NSIS 包未自动化安装/卸载验证；`desktop-smoke` 不连接真实模型；未重跑 `smoke:release`/`smoke:art`/`smoke:chapter`/`smoke:keywords`。
+
+## v0.3.0 增补
+- 设置页分析区文案断言由“短章合并”改为“分批发送”并断言“精简固定上下文”；其余 9 步（窗口/圆角/页面/关闭）/任务滑条数量 16 等断言不变；v0.3.0 最终 exe 需重跑。
+
+- v0.3.0 最终 exe 实测：9/9 步通过（47.8s，启动 30.3s），pageErrors 0，5 张 desktop-exe 截图更新；见 docs/DESKTOP.md §14。
