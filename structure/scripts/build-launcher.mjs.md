@@ -69,3 +69,19 @@ $ dist\知鱼 DeepFin.exe --remote-debugging-port=9222
 ## v0.5.0 增补
 - scripts/launcher/DeepFinLauncher.cs 的 AssemblyVersion/FileVersion 升到 0.5.0.0；启动器逻辑不变。
 
+## v0.5.1 增补
+- scripts/launcher/DeepFinLauncher.cs 的 AssemblyVersion / AssemblyFileVersion 升到 0.5.1.0；启动器逻辑不变。
+
+## v0.5.2 增补
+- scripts/launcher/DeepFinLauncher.cs 的 AssemblyVersion / AssemblyFileVersion 升到 0.5.2.0；启动器逻辑不变。
+
+## v0.5.2 增补（启动器选择最高版本 win-unpacked*）
+- `scripts/launcher/DeepFinLauncher.cs` 版本升至 0.5.2.0；`FindTarget(dir)` 在原 `DeepFin-*-portable.exe` 优先后，把「只查 `win-unpacked`」改为遍历 `dir/win-unpacked*` 目录、在各目录取首个非 electron 的 exe、比较 `FileVersionInfo.FileVersion` 并返回版本最高者（解析失败按 0.0.0.0）。解决旧 `win-unpacked` 被占用时新包放 `win-unpacked-<版本>` 仍可被根启动器拉起；正常单目录行为不变。环境变量 `DEEPFIN_APP_EXE` 覆盖逻辑未变。
+
+## v0.5.2 修复增补（win-unpacked 启动补 PORTABLE_EXECUTABLE_DIR；真机验证通过）
+- 问题：只交付 win-unpacked 时没有 electron-builder portable 外壳；启动器原逻辑只在旧内核加 `ELECTRON_DISABLE_SANDBOX=1` + `--no-sandbox`，未设 `PORTABLE_EXECUTABLE_DIR`。本机（Windows Server 2019 build 17763）直接运行 win-unpacked 主程序在缺少该环境变量时静默退出（exit 0、无日志）；只加 env 不加 `--no-sandbox` 也会秒退。
+- 修复（`scripts/launcher/DeepFinLauncher.cs`）：启动子进程前，若外部未设置 `PORTABLE_EXECUTABLE_DIR`，则设置启动器自身进程环境 `Environment.SetEnvironmentVariable("PORTABLE_EXECUTABLE_DIR", <dir 去掉末尾分隔符>, EnvironmentVariableTarget.Process)`（dir=`AppDomain.CurrentDomain.BaseDirectory` 即 dist；外部已设则尊重）。注意：旧 .NET 上 `psi.EnvironmentVariables["PORTABLE_EXECUTABLE_DIR"]=...` 实测未传给子进程，必须用当前进程环境变量（与 `ELECTRON_DISABLE_SANDBOX` 同法）。
+- 保留：旧内核（build<19041 且 DEEPFIN_FORCE_SANDBOX!=1）设置 `ELECTRON_DISABLE_SANDBOX=1` 并追加 `--no-sandbox`；`WorkingDirectory = dir`；参数透传（含 `--remote-debugging-port` 等）；`FindTarget` 在 `win-unpacked*` 中选 FileVersion 最高的主程序（跳过 electron 辅助 exe）；`DEEPFIN_APP_EXE` 覆盖；版本保持 0.5.2.0。
+- 编译：`node scripts/build-launcher.mjs` → `dist/知鱼 DeepFin.exe` 14,848 B SHA256 `ff20759c2f626b998bc3803913e1dd5638da750d9b167b2db374e5a8d496e470`（FileVersion/ProductVersion 0.5.2.0）。
+- 真机验证（2027-01-02，清空 ELECTRON_RUN_AS_NODE 后 `Start-Process dist/知鱼 DeepFin.exe`）：约 2.6s 后 `GET /api/v1/health` 200（version 0.5.2）；进程为启动器 0.5.2.0 + `dist\win-unpacked-0.5.2\知鱼 DeepFin.exe`（FileVersion 0.5.2/ProductVersion 0.5.2.0）及 3 个同目录子进程；`dist\.deepfin-runtime\desktop-startup.log` 新增 4 行，含 `sandbox policy: disableSandbox=true legacyWindows=true winBuild=17763`、`userData=G:\idea project\dsh\DeepFin\dist\.deepfin-runtime`、`dataDir=G:\idea project\dsh\DeepFin\dist\data portable=true`；`%APPDATA%\DeepFin\data` 未产生、无条目被修改；测试后已停止本次实例（dist 进程 0、8787 释放、health 不再响应）。
+- 用户启动方式：从 `dist\知鱼 DeepFin.exe` 启动；不要直接双击 `dist\win-unpacked-0.5.2\知鱼 DeepFin.exe`（缺少 PORTABLE_EXECUTABLE_DIR 会静默退出）。`tests/ui/desktop-smoke.mjs` 默认优先启动器，传入 `--remote-debugging-port` 并设 `PORT`，新行为下 `portableMode=true`、dataDir=`<exeDir>/data`、userData=`<exeDir>/.deepfin-runtime`，与该脚本便携断言一致（本轮未运行）。

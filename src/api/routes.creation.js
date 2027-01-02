@@ -46,6 +46,17 @@ export function registerCreationRoutes(router, services) {
     sendOk(res, result);
   });
 
+  router.post('/api/v1/projects/:id/story-bible/full-update', async ({ req, res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const body = await readJsonBody(req, { limit: JSON_LIMIT });
+    for (const key of Object.keys(body)) {
+      if (key !== 'override') throw new AppError(ErrorCodes.VALIDATION_ERROR, `不支持的参数：${key}`, { status: 400, details: { field: key } });
+    }
+    assertNoActiveTask(services, params.id);
+    const task = await services.bibleService.startFullUpdate(params.id, { override: body.override || null });
+    sendOk(res, { taskId: task.id, status: task.status, task }, 202);
+  });
+
   // ------------------------------ 人物图鉴 ------------------------------
   router.get('/api/v1/projects/:id/characters', async ({ res, params }) => {
     const characters = await services.characterService.listCards(params.id);

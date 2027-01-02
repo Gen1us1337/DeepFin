@@ -2,6 +2,54 @@
 
 本文件记录知鱼 DeepFin 的版本变更。格式参考 Keep a Changelog；版本号遵循语义化版本（当前 0.x 开发期）。
 
+## [0.5.3] — 2027-01-02
+
+v0.5.3：**完整大纲无损进 prompt + 前缀缓存布局 · 上一章上下文设置（全文/交接卡）· 续写交接卡随版本 · 后台一致性自检不挡写作 · 手动全量「更新故事圣经与摘要」固定文本格式机械解析**。自动连写不再自动更新故事圣经/摘要。详见 [docs/RELEASE_NOTES_v0.5.3.md](docs/RELEASE_NOTES_v0.5.3.md)。**不推 GitHub、不建 Release**。
+
+### 改动摘要
+- 新增 `src/creation/handoff.js`（固定标记/段/列解析、`splitChapterResponse` 最后独立标记切分、`isValidHandoff`、`buildPrevChapterContext` full/handoff/回退全文+warning、`formatHandoffForPrompt`）。
+- 新增 `src/creation/bibleUpdateFormat.js`（`BIBLE_FULL_FORMAT_SPEC` + `parseBibleFullUpdateText`：固定段/列机械解析、缺章/缺标记/空摘要整次失败、坏行/未知段 warning 忽略、长度上限）。
+- 新增 `src/creation/consistencyQueue.js`（同项目单 worker 串行、同章去重、不 await、`getStatus/waitForIdle`、失败只记 lastError/日志）。
+- `src/creation/context.js`：`formatOutlineComplete`（整份大纲无损含全部卷/章字段，排除易变时间戳）、`buildStableVoiceCards`、`formatCurrentChapterPointer`、`buildRecap({omitPreviousText})`。
+- `src/creation/prompts.js`：`CHAPTER_SYSTEM/EDIT_SYSTEM` 补冲突/连续性/交接卡；`buildChapterMessages/buildEditMessages` 新前缀布局（稳定块→边界行→动态区，用户要求末尾）并加完整大纲/上一章上下文/当前章指针/povStyles；`buildConsistencyMessages` 改用前后章大纲要点 + 本章全文（不含完整大纲）；新增 `BIBLE_FULL_UPDATE_SYSTEM`、`buildBibleFullUpdateMessages`；旧 `BIBLE_UPDATE_*` JSON 保留。
+- `src/creation/chapterService.js`：_buildContexts 读 `creation.prevChapterContext`、prevContext/recentAnchor 去重/recap 从简；05/08 用 `splitChapterResponse` 切正文/卡；_commit 绑定 version.handoff；saveManual 清 handoff；restoreVersion 清卡；meta 增 outlineChars/prevContext*/handoffValid；listChapters 增 consistencyVersionId。
+- `src/creation/consistencyService.js`：版本守卫（versionAtStart ≠ currentVersionId → stale/applied:false 不覆盖）；前后章要点注入；本章正文全文不截断。
+- `src/creation/autoWriteService.js`：每章后读最新 autoConsistency→后台队列 enqueue（不 await）；去掉 await 自检/自动圣经/本地摘要兜底；构造注入 consistencyQueue。
+- `src/creation/bibleService.js`：注入 tasks；`startFullUpdate`（锁+活跃任务检查+bible_full_update 任务）与 `_runFullUpdate`（全量已写正文+完整大纲+圣经/摘要 → llm.chat → 解析失败 502 不落盘 → 覆盖 summary + mergeBibleUpdate source=full_update）；旧 updateFromChapter 保留。
+- 路由：`POST /api/v1/projects/:id/story-bible/full-update`（202 taskId）；`GET /api/v1/projects/:id/consistency-queue`。app.js 创建并注入 ConsistencyQueue、bibleService 注入 tasks。
+- 设置：defaults creation { autoStoryBible:false, autoConsistency:true, prevChapterContext:'full' }；settings.js 校验 prevChapterContext ∈ full|handoff（其余 400）；设置页「写作流程（v0.5.3）」分段/开关即改即存；版本兜底 0.5.3。
+- 前端 work.js：consistencyQueue 状态/1.5s 轮询（reloadConsistencyQueue/startConsistencyPolling/stop）→ 章节行「检查中…」、状态面板、完成自动刷新当前章/列表；故事圣经抽屉「更新故事圣经与摘要」按钮 → startBibleFullUpdate（subscribeTask 进度/错误/完成刷新与 toast）。
+- 版本：package.json / package-lock 0.5.3；启动器 0.5.3.0；health/currentVersion/UA 测试断言 0.5.3。
+- 测试：新增 `tests/v053-upgrade.test.mjs`（6 用例：230 章大纲无损/前缀稳定、交接卡解析切分与回退、全量圣经解析器、设置+交接卡生成/失效/回滚、后台自检不阻塞/版本守卫/自检瘦身、全量圣经任务落盘/去重/坏格式不落盘）；helpers 05/08 mock 追加 `mockHandoffCard`、全量圣经 mock；projects-api/token-saving/v050-voice 断言随新语义更新。`npm test` **187/187 通过**（约 85s）。
+- 新增真实冒烟 `tests/smoke/real-v053.mjs`（隔离临时数据/随机端口、仅官方 DeepSeek LLM_*、关闭 embedding、约 7 次调用，结果写 tests/.tmp 不入库）。
+- 文档/structure：新增 6 份（handoff/bibleUpdateFormat/consistencyQueue/v053 测试/real-v053 冒烟/启动器 DeepFinLauncher.cs 补建），增补 21 份既有结构文档；总数 172→178。
+- 本轮完整验证（v0.5.3）：全量 `npm test` **187/187**（85.1s）；浏览器 E2E **48/48**（299.5s，108 截图；修 `.chat-quick-caret` 10px→12px）；桌面自测 **10/10**（隔离副本，32.2s，portableMode=true）；真实模型冒烟 **7/7**（8 次 deepseek-flash 调用，tokens 输入 64,300/输出 39,275/缓存命中 25,088，估算约 ¥0.3926，192.4s；真实交接卡/后台自检/handoff+full/full-update 固定格式解析均成功，重复更新相同键无重复、真实模型第二次生成新时间线与世界观条目使总数 8→10、4→6，详见 docs/RELEASE_NOTES_v0.5.3.md）。
+- 打包：阶段一 `--dir` → `dist/win-unpacked-0.5.3`（主程序 188,784,640 B SHA256 c7b8a405c4281b253eabe7309b5d85fb03593a8b1caa01d7ef17dc1a40ca5397）+ 启动器 0.5.3.0（14,848 B SHA256 cc4721857d81669f9db24f7930f6e39e51fb0e31050917269fd46c00d2a2edd3）；阶段二 portable 80,622,860 B SHA256 71f06266a15ffee83d555396864c0def17773aacf141ebe68b2f03896ab24230、Setup 88,004,991 B SHA256 c3beb91de034f848b8f73ceffe04e19ef83a1a246fb118ab5bbaed268c82bf2e（及 blockmap/latest.yml/builder-debug.yml）；旧 win-unpacked/win-unpacked-0.5.2 因 app.asar 占用仅部分删除，保留 dist/data 与 dist/.deepfin-runtime。README/README-user/docs/API/FRONTEND/DEVELOPMENT/DESKTOP/RELEASE_NOTES_v0.5.3 同步。
+
+## [0.5.2] — 2027-01-02
+
+v0.5.2：**对话 AI 作品编辑工具**——对话里让 AI 改大纲/故事圣经/人物/世界观不再误报「请先确认大纲」，也真正具备读/改作品内容的能力。作品结构编辑消息路由到带工具的对话循环（模型无关 JSON 动作协议，白名单 8 个工具，最多 6 轮 / 180s 预算，工具结果回灌）；写操作仍走 OutlineService.updateOutline / BibleService.updateManual（collab 改大纲后待确认、auto 自动确认；待确认时写下一章等正文命令仍 409 OUTLINE_NOT_CONFIRMED）。工具调用与改动写入 assistant 消息 meta，前端显示回执标签并刷新大纲/人物/圣经。详见 [docs/RELEASE_NOTES_v0.5.2.md](docs/RELEASE_NOTES_v0.5.2.md)。**不推 GitHub、不建 Release**。
+
+### 改动摘要
+- 新增 `src/creation/chatTools.js`（8 个工具：outline_read/outline_patch/outline_confirm/bible_read/bible_patch/chapters_list/chapter_read/characters_list；局部补丁由服务端合并后调用现有 Service，自动连写中拒绝修改类工具）。
+- `src/creation/chatService.js`：`looksLikeWorkspaceEdit` + `detectIntent` 新增 `tools` 路由、`parseToolResponse`、`_chatWithTools`（6 轮/180s、工具失败回灌不 500、无 finish 时确定性兜底、collab 待确认提醒、assistant meta）；构造函数注入 `bibleService`（`src/app.js` 传入）。
+- `src/creation/prompts.js`：新增 `CHAT_TOOLS_SYSTEM`（JSON 协议 + 可用方法与使用教程：8 工具说明、参数、id 来源、2 示例、修改/失败/汇报规则）与 `buildChatToolsMessages`（只喂大纲概况，不塞整本大纲）；轻量纯咨询 `CHAT_REPLY_SYSTEM` 不变。
+- 前端：`public/js/pages/work.js` 的 `messagesHtml()` 渲染 `meta.changes` 回执标签（最多 8 条 + N）；`public/styles.app.css` 新增 `.msg-tool-meta/.msg-tool-chip`；`sendChat` 既有 reloadOutlineBundle 已刷新大纲/人物/圣经与待确认状态。
+- 版本/测试：package.json / package-lock 0.5.2；启动器 0.5.2.0；settings 兜底 0.5.2；tests 版本断言 0.5.2（health、currentVersion、GitHub UA）；`tests/helpers.mjs` 创作 mock 支持 `chatToolScript`；新增 `tests/chat-tools.test.mjs`（5 用例）。
+- 验证：`node --test tests/chat-tools.test.mjs` 5/5；`npm test` **181/181 通过**（约 81s）；按用户要求未运行 E2E、desktop-smoke、截图、真实模型冒烟。
+- 打包（新约定）：只执行 `electron-builder --win --x64 --dir` 产出 win-unpacked + 启动器，不生成 portable/Setup；替换 dist/win-unpacked、清理 dist 旧 0.5.1 portable/Setup/blockmap/latest.yml/builder-debug.yml（保留 dist/data 与 dist/.deepfin-runtime）。详见 docs/RELEASE_NOTES_v0.5.2.md、docs/DESKTOP.md §22、structure 新增 2 份（共 172）。
+
+## [0.5.1] — 2027-01-02
+
+v0.5.1：**创作台输入区收紧**（只改 `.chat-composer`）——7 个常驻换行快捷指令收进「快捷指令 ▾」向上浮层菜单；「本次模型 / 思考」与快捷指令入口合并为输入框上方同一行、展开面板改为向上浮层，不占消息区高度；输入框/发送按钮位置、其它页面与后端接口均未动。同时清理旧打包产物并重新打包 0.5.1。发布说明见 [docs/RELEASE_NOTES_v0.5.1.md](docs/RELEASE_NOTES_v0.5.1.md)。**不推 GitHub、不建 Release**。
+
+### 改动摘要
+- **输入区**：public/js/pages/work.js 新增 st.chatQuickOpen / quickMenuHtml() / toggle-quick-menu / Esc 关闭浮层；chatOverrideHtml() 补 aria-controls/id；renderChat() 用 .chat-tools-row 包裹快捷指令入口与模型/思考按钮；保留全部 7 条快捷指令（点击直接发送）、临时模型/思考覆盖/重置/发送后恢复默认、busy/无大纲禁用与原元素 id。
+- **样式**：public/styles.app.css 新增 v0.5.1 段（胶囊按钮 30px/12px、.chat-quick-panel 与 .chat-override-panel 向上绝对定位宽 min(460px, calc(100vw - 96px))、max-height min(320px,46vh)）；未动输入框、发送按钮、其它页面。
+- **版本/测试静态同步**：package.json/package-lock 0.5.1；启动器 0.5.1.0；settings 兜底 0.5.1；tests/api.test.mjs health 版本、tests/projects-api.test.mjs currentVersion 断言改 0.5.1；tests/ui/real-ui.mjs 写章步骤先展开快捷菜单再点 quick-chip（本轮未运行测试）。
+- **清理与打包**：删除 dist 旧 0.4.2/0.4.3/0.5.0 portable 与 Setup、win-unpacked、latest.yml、builder-debug.yml（保留 dist/data 与 dist/.deepfin-runtime）；删除 tests/.tmp/{build-v042,build-v043,build-v050,desktop-exe-v021}；重新生成 0.5.1 portable / Setup / 启动器到 dist/。
+- **验证**：仅 node --check 前端语法 + electron-builder 出包成功；按用户要求未运行 npm test / E2E / desktop-smoke / 截图 / 真实模型冒烟。文档：RELEASE_NOTES_v0.5.1、README、README-user（v0.5.1）、FRONTEND §22、DEVELOPMENT §28、DESKTOP §21、structure 8 份增补 + structures.md、design/UI-整体描述与设计稿提示词.md 同步。
+
 ## [0.5.0] — 2027-01-01
 
 v0.5.0：**关闭提示框不再双弹**（ack 闸门）· **三处页面入口化 + 右侧浮层抽屉 + 放松排版**（创作台 / 画图工坊 / 单书页）· **画图参考章节多选（≤5）** · **全自动连写限额与一次性指令**（写完本章 / 自定义 N 章后暂停或取消）· **画图每次只生成一张、只调用一次** · **去 AI 味 P0+P1**（具体写作约束、人物口吻卡、最近原文锚点、原文引文锚点、例句短锚点、口吻示范/禁用腔调字段）。发布说明与真实 A/B 数据见 [docs/RELEASE_NOTES_v0.5.0.md](docs/RELEASE_NOTES_v0.5.0.md)。**不推 GitHub、不建 Release**。

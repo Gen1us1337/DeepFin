@@ -1,7 +1,8 @@
 import { AppError, ErrorCodes } from '../core/errors.js';
 import { newId } from '../core/ids.js';
-import { buildBibleUpdateMessages } from './prompts.js';
-import { buildRecap, formatStoryBibleText } from './context.js';
+import { buildBibleUpdateMessages, buildBibleFullUpdateMessages } from './prompts.js';
+import { buildRecap, formatStoryBibleText, formatOutlineComplete } from './context.js';
+import { parseBibleFullUpdateText } from './bibleUpdateFormat.js';
 import { extractPlainText } from './contentMarkdown.js';
 import {
   sanitizeBibleUpdate, toText, toStrArray, stripWhitespace,
@@ -291,11 +292,12 @@ export class BibleService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ store, llm, settings, lock, logger, now = () => new Date() }) {
+  constructor({ store, llm, settings, lock, tasks = null, logger, now = () => new Date() }) {
     this.store = store;
     this.llm = llm;
     this.settings = settings;
     this.lock = lock;
+    this.tasks = tasks;
     this.logger = logger;
     this.now = now;
   }
@@ -403,6 +405,88 @@ export class BibleService {
    * @param {string} projectId
    * @param {{chapterId?: string, signal?: AbortSignal, source?: string}} [opts]
    */
+  _formatExistingSummaryText(summary) {
+    const out = [];
+    if (summary && summary.bookSummary) out.push('全书当前摘要：' + summary.bookSummary);
+    const list = Array.isArray(summary && summary.chapterSummaries) ? summary.chapterSummaries : [];
+    if (list.length) {
+      out.push('已有章节摘要（仅参考）：');
+      for (const s of list) out.push('第 ' + (s.index + 1) + ' 章《' + (s.title || '') + '》：' + (s.summary || '') + (s.endingState ? '（章末：' + s.endingState + '）' : ''));
+    }
+    return out.join('\n').slice(0, 8000);
+  }
+
+  /** v0.5.3：手动全量「更新故事圣经与摘要」——后台任务（新任务类型 bible_full_update）。 */
+  async startFullUpdate(projectId, { override = null } = {}) {
+    const project = await this.store.getProject(projectId);
+    this.llm.ensureConfigured('bible.update', override);
+    if (!this.tasks) throw new AppError(ErrorCodes.INTERNAL_ERROR, '任务管理器不可用', { status: 500 });
+    await this.tasks.init();
+    return this.lock.run('bible:' + projectId, async () => {
+      const active = this.tasks.activeForProject(projectId);
+      if (active) throw new AppError(ErrorCodes.PROJECT_BUSY, '这部作品有正在运行的任务（写作/分析/自检等），请等待完成或暂停后再更新故事圣经与摘要', { status: 409, details: { taskId: active.id, type: active.type } });
+      return this.tasks.startTask('bible_full_update', { projectId, title: project.title, broadcastProgress: false }, async (ctrl) => this._runFullUpdate(projectId, ctrl, { override }));
+    });
+  }
+
+  async _runFullUpdate(projectId, ctrl, { override = null } = {}) {
+    const project = await this.store.getProject(projectId);
+    const all = await this.store.getChapters(projectId);
+    const written = all.filter((c) => extractPlainText(c.content || '').trim()).sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+    if (written.length === 0) throw new AppError(ErrorCodes.VALIDATION_ERROR, '还没有已写正文的章节，无法更新故事圣经与摘要', { status: 400 });
+    await ctrl.progress(8, 'preparing', '整理 ' + written.length + ' 章正文与完整大纲…');
+    const outline = await this.store.getOutline(projectId).catch(() => null);
+    const bible = await this.store.getBible(projectId);
+    const summary = await this.store.getSummary(projectId);
+    const outlineText = formatOutlineComplete(outline);
+    const messages = buildBibleFullUpdateMessages({
+      projectTitle: project.title, outlineText,
+      storyBible: formatStoryBibleText(bible, { maxChars: 12000 }),
+      existingSummary: this._formatExistingSummaryText(summary),
+      chapters: written.map((c) => ({ index: c.index, title: c.title, content: extractPlainText(c.content || '') })),
+    });
+    await ctrl.progress(25, 'generating', '正在全量生成 ' + written.length + ' 章的摘要与故事圣经更新…');
+    const res = await this.llm.chat({ messages, taskId: 'bible.update', override: override || null, temperature: 0.2, maxTokens: 8192, timeoutMs: 300000, retries: 1, label: '故事圣经与摘要全量更新', signal: ctrl.signal });
+    const existingNames = [];
+    for (const c of (Array.isArray(bible.characters) ? bible.characters : [])) {
+      if (c.name) existingNames.push(c.name);
+      if (Array.isArray(c.aliases)) for (const a of c.aliases) if (a) existingNames.push(String(a));
+    }
+    const parsed = parseBibleFullUpdateText(res.content || '', { chapterNumbers: written.map((c) => c.index + 1), existingNames });
+    if (!parsed.ok) {
+      const detail = parsed.errors.length ? parsed.errors.slice(0, 5).join('；') : '格式不合规';
+      throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '故事圣经与摘要更新失败（格式不合规，未写入任何数据）：' + detail, { status: 502, details: { errors: parsed.errors.slice(0, 10), warnings: parsed.warnings.slice(0, 10) } });
+    }
+    await ctrl.progress(82, 'saving', '解析成功，写入摘要与故事圣经…');
+    const nowIso = this.now().toISOString();
+    const byNum = new Map(parsed.data.chapters.map((r) => [r.chapterNumber, r]));
+    const nextSummary = await this.store.mutateSummary(projectId, (fresh) => {
+      const kept = Array.isArray(fresh.chapterSummaries) ? fresh.chapterSummaries : [];
+      const writtenIds = new Set(written.map((c) => c.id));
+      const list = kept.filter((s) => !writtenIds.has(s.chapterId));
+      for (const ch of written) {
+        const row = byNum.get(ch.index + 1);
+        list.push({ chapterId: ch.id, index: ch.index, title: ch.title, summary: row.summary, endingState: row.endingState });
+      }
+      list.sort((a, b) => a.index - b.index);
+      fresh.chapterSummaries = list;
+      const recent = list.slice(-6).map((s) => '第 ' + (s.index + 1) + ' 章《' + (s.title || '') + '：' + s.summary);
+      fresh.bookSummary = parsed.data.bookSummary ? parsed.data.bookSummary.slice(0, 1500) : recent.join('\n').slice(0, 1500);
+      return fresh;
+    });
+    const merged = await this.store.mutateBible(projectId, (fresh) => mergeBibleUpdate(fresh, parsed.data.update, { chapter: null, source: 'full_update', nowIso }));
+    return {
+      projectId, chapterCount: written.length,
+      chapterNumbers: written.map((c) => c.index + 1),
+      changes: merged.changes,
+      warnings: parsed.warnings || [],
+      summary: nextSummary,
+      storyBible: merged.bible,
+      model: res.model || null,
+      usage: res.usage || null,
+    };
+  }
+
   async updateFromChapter(projectId, { chapterId, signal, source = 'auto_update', override = null } = {}) {
     return this.lock.run(`bible:${projectId}`, async () => {
       const project = await this.store.getProject(projectId);

@@ -41,3 +41,10 @@ await autoWriteService.cancel(pid);      // task.result.cancelled === true
 - 新增 `stopAfterChapter(projectId, action)`：action 'pause'|'cancel'|null（撤销；其它 400）；需活动 control/task（否则 409 AUTO_WRITE_NOT_ACTIVE）；写 control.afterChapter 与 state.afterChapterAction，返回 state；不打断当前生成。
 - 结果/状态字段：limit、after、batchWritten、writtenThisRun、limitReached、afterChapterAction、stopReason（all-done|limit-pause|limit-cancel|after-chapter-pause|after-chapter-cancel|user-pause|user-cancel|interrupted|error）；result 同步含上述（afterChapterAction 除外）；旧字段保留。超时/异常分支 stopReason=error；陈旧收敛置 interrupted。
 
+## v0.5.3 增补（后台自检不阻塞；不再自动更新圣经/摘要）
+- 构造参数新增 `consistencyQueue = null`，保存 `this.consistencyQueue`。
+- `_run` 移除开头的 `doConsistency/doBible` 与每章 await 自检/圣经更新/本地摘要兜底；每章保存后读取最新 `settings.getEffective().creation.autoConsistency !== false`：开启且有队列则 `consistencyQueue.enqueue(projectId, chapterId, { reason:'auto_write' })`（不 await），无队列则 `Promise.resolve().then(checkChapter)` fire-and-forget；关闭则不入队。
+- 不再调用 `bibleService.updateFromChapter`，也不再写 summary（自动连写后摘要为空，需手动全量更新）。
+- `_localSummaryFallback` 方法保留但不再被 _run 调用。
+- 失败语义：入队异常只记 warning；后台自检失败由 ConsistencyQueue 记日志，不影响任务结果。
+

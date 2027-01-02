@@ -52,12 +52,13 @@ export async function renderWork(container, ctx) {
     selectedChapterId: null, chapterFilter: 'all',
     chapterView: null, // { chapter, mode, blocks, dirty, activeBlock, generating, checking, check, error, saving }
     chatDraft: '', chatBusy: false, chatError: '', lastFailedMessage: null, outlineInstr: '',
-    modelSettings: null, chatOverride: { open: false, channelId: null, model: null, thinking: 'auto' },
+    modelSettings: null, chatOverride: { open: false, channelId: null, model: null, thinking: 'auto' }, chatQuickOpen: false,
     outlineBusy: null, outlineError: '', outlineInstrDraft: '',
     exportOpen: false,
     autoLimitMode: 'all', // all | current | custom
     autoCustomN: readAutoCustomN(), autoAfter: 'pause',
     autoBusy: false, autoPollTimer: null, charExtractBusy: false,
+    consistencyQueue: { running: null, pending: [] }, consistencyPollTimer: null, bibleFull: null,
     bibleBusy: false, savingBible: false,
   };
   let dead = false;
@@ -87,6 +88,11 @@ export async function renderWork(container, ctx) {
   function resetChatOverrideState(keepOpen = false) {
     st.chatOverride = { open: keepOpen, channelId: null, model: null, thinking: 'auto' };
   }
+  function quickMenuHtml(chips, hasOutline) {
+    const disabled = st.chatBusy || !hasOutline;
+    const open = Boolean(st.chatQuickOpen) && !disabled;
+    return `<div class="chat-quick${open ? ' is-open' : ''}"><button type="button" class="btn ghost sm chat-quick-toggle" data-studio-action="toggle-quick-menu" aria-expanded="${open}" aria-haspopup="true" aria-controls="chatQuickMenu" ${disabled ? 'disabled' : ''}>${icon('zap')} 快捷指令 <span class="chat-quick-caret" aria-hidden="true">${open ? '▴' : '▾'}</span></button>${open ? `<div class="chat-quick-panel" id="chatQuickMenu" role="menu" aria-label="快捷指令">${chips.map((c) => `<button type="button" role="menuitem" class="chip-btn" data-studio-action="quick-chip" data-message="${esc(c.msg)}" title="点击直接发送">${esc(c.label)}</button>`).join('')}</div>` : ''}</div>`;
+  }
   function chatOverrideHtml() {
     const o = st.chatOverride;
     const models = capModels('text');
@@ -95,10 +101,10 @@ export async function renderWork(container, ctx) {
     const summary = selected ? `${selected.model}` : '默认';
     const thinkLbl = THINK_LABELS[o.thinking] || 'Auto';
     if (!o.open) {
-      return `<div class="chat-override"><button type="button" class="btn ghost sm chat-override-toggle" data-studio-action="toggle-chat-override" aria-expanded="false">${icon('sliders')} 本次模型：${esc(summary)} · 思考：${esc(thinkLbl)} <span class="tiny muted">仅本次有效</span></button></div>`;
+      return `<div class="chat-override"><button type="button" class="btn ghost sm chat-override-toggle" data-studio-action="toggle-chat-override" aria-expanded="false" aria-controls="chatOverridePanel">${icon('sliders')} 本次模型：${esc(summary)} · 思考：${esc(thinkLbl)} <span class="tiny muted">仅本次有效</span></button></div>`;
     }
-    return `<div class="chat-override is-open"><button type="button" class="btn ghost sm chat-override-toggle" data-studio-action="toggle-chat-override" aria-expanded="true">${icon('sliders')} 本次模型：${esc(summary)} · 思考：${esc(thinkLbl)} <span class="tiny muted">收起</span></button>
-      <div class="chat-override-panel">
+    return `<div class="chat-override is-open"><button type="button" class="btn ghost sm chat-override-toggle" data-studio-action="toggle-chat-override" aria-expanded="true" aria-controls="chatOverridePanel">${icon('sliders')} 本次模型：${esc(summary)} · 思考：${esc(thinkLbl)} <span class="tiny muted">收起</span></button>
+      <div class="chat-override-panel" id="chatOverridePanel">
         <label class="co-field"><span class="tiny muted">本次模型（仅本条消息）</span><select id="chatOverrideModel" class="input sm"><option value="">默认（按任务分配）</option>${models.map((m) => `<option value="${esc(m.channelId + '|' + m.model)}" ${selVal === m.channelId + '|' + m.model ? 'selected' : ''}>${esc(m.model)} · ${esc(m.channelName)}</option>`).join('')}</select></label>
         <div class="think-ctl ${o.thinking === 'auto' ? 'is-auto' : ''}" data-chat-think-ctl title="本次消息的思考强度（仅本次有效）">
           <span class="think-cap">思考</span>
@@ -145,7 +151,7 @@ export async function renderWork(container, ctx) {
       const detail = await api.get(base);
       if (!isActive()) return;
       st.project = detail.project; st.stats = detail.stats || null;
-      const [chs, msgs, chars, bible, imgs, aw, outlineRes, settingsRes] = await Promise.all([
+      const [chs, msgs, chars, bible, imgs, aw, outlineRes, settingsRes, cqRes] = await Promise.all([
         api.get(`${base}/chapters`).catch(() => null),
         api.get(`${base}/messages?limit=500&offset=0`).catch(() => null),
         api.get(`${base}/characters`).catch(() => null),
@@ -154,6 +160,7 @@ export async function renderWork(container, ctx) {
         api.get(`${base}/auto-write`).catch(() => null),
         detail.outline?.exists ? api.get(`${base}/outline`).catch(() => null) : Promise.resolve(null),
         api.get('/settings').catch(() => null),
+        api.get(`${base}/consistency-queue`).catch(() => null),
       ]);
       if (!isActive()) return;
       st.modelSettings = settingsRes?.settings || null;
@@ -164,11 +171,13 @@ export async function renderWork(container, ctx) {
       st.images = asArray(imgs?.items);
       st.autoWrite = aw ? { ...aw } : null; st.autoTask = aw?.task || null;
       st.outline = outlineRes?.outline || null;
+      st.consistencyQueue = cqRes || { running: null, pending: [] };
       st.selectedChapterId = st.chapters[0]?.id || null;
       st.loading = false;
       paintShell();
       renderAll();
       if (st.autoWrite?.active) startAutoPolling();
+      if (queueActive(st.consistencyQueue)) startConsistencyPolling();
     } catch (err) {
       if (!isActive()) return;
       st.loading = false; st.loadError = errorText(err);
@@ -244,13 +253,14 @@ export async function renderWork(container, ctx) {
     const full = chapterById(ch.id) || {};
     const status = full.status || ch.status || 'pending';
     const writing = Boolean(st.autoWrite?.active && st.autoWrite.currentChapterId === ch.id);
+    const checking = isChapterChecking(ch.id);
     const active = st.chapterView?.chapterId === ch.id;
-    const label = writing ? '写作中' : (STATUS_LABEL[status] || status);
+    const label = checking ? '检查中…' : writing ? '写作中' : (STATUS_LABEL[status] || status);
     const words = Number(full.wordCount) || 0;
-    return `<button type="button" class="ch-row ${active ? 'active' : ''} ${writing ? 'writing' : ''}" data-studio-action="open-chapter" data-id="${esc(ch.id)}" title="${esc(ch.title || '')}">
+    return `<button type="button" class="ch-row ${active ? 'active' : ''} ${writing || checking ? 'writing' : ''}" data-studio-action="open-chapter" data-id="${esc(ch.id)}" title="${esc(ch.title || '')}">
       <span class="ch-no">${String((Number(ch.index) || 0) + 1).padStart(2, '0')}</span>
       <span class="ch-name">${esc(ch.title || '未命名章节')}</span>
-      <span class="ch-meta"><span class="ch-status st-${writing ? 'writing' : status}">${label}</span><span class="ch-words">${words ? `${fmtNum(words)} 字` : ''}</span></span>
+      <span class="ch-meta"><span class="ch-status st-${writing || checking ? 'writing' : status}">${label}</span><span class="ch-words">${words ? `${fmtNum(words)} 字` : ''}</span></span>
     </button>`;
   }
 
@@ -370,7 +380,10 @@ export async function renderWork(container, ctx) {
           <span class="draft-main"><b>${esc(c?.title || '章节草稿')}</b><span class="tiny muted">${ACTION_LABEL[m.action] || m.action || '草稿'} · ${fmtNum(c?.wordCount || 0)} 字${m.versionId ? ` · 版本 ${esc(String(m.versionId).slice(0, 10))}…` : ''}</span></span>
           <span class="draft-open">查看草稿 ${icon('arrow-right')}</span>
         </button>` : '';
-      return `<div class="msg assistant"><span class="msg-av">${icon('fish')}</span><div class="msg-col"><div class="msg-bubble">${esc(m.content)}</div>${draftCard}</div></div>`;
+      const toolMeta = m.meta && Array.isArray(m.meta.changes) && m.meta.changes.length
+        ? '<div class="msg-tool-meta" aria-label="已执行的作品修改">' + m.meta.changes.slice(0, 8).map((c) => '<span class="msg-tool-chip">' + icon('check') + ' ' + esc(c) + '</span>').join('') + (m.meta.changes.length > 8 ? '<span class="msg-tool-chip">+' + (m.meta.changes.length - 8) + '</span>' : '') + '</div>'
+        : '';
+      return '<div class="msg assistant"><span class="msg-av">' + icon('fish') + '</span><div class="msg-col"><div class="msg-bubble">' + esc(m.content) + '</div>' + toolMeta + draftCard + '</div></div>';
     }).join('');
   }
 
@@ -477,8 +490,10 @@ export async function renderWork(container, ctx) {
       </div>
       ${st.chatError ? `<div class="chat-error" role="alert">${icon('info')}<span class="grow">${esc(st.chatError)}</span>${st.lastFailedMessage ? `<button type="button" class="btn secondary sm" data-studio-action="retry-chat">${icon('refresh')} 重试</button>` : ''}</div>` : ''}
       <div class="chat-composer">
-        <div class="chat-chips" aria-label="快捷指令">${chips.map((c) => `<button type="button" class="chip-btn" data-studio-action="quick-chip" data-message="${esc(c.msg)}" ${st.chatBusy || !hasOutline ? 'disabled' : ''} title="点击直接发送">${esc(c.label)}</button>`).join('')}</div>
-        ${chatOverrideHtml()}
+        <div class="chat-tools-row">
+          ${quickMenuHtml(chips, hasOutline)}
+          ${chatOverrideHtml()}
+        </div>
         <div class="chat-input-row">
           <textarea id="chatInput" class="input chat-input" rows="2" maxlength="2000" placeholder="${hasOutline ? '告诉知鱼你想怎么写…（Enter 发送，Shift+Enter 换行）' : '先生成大纲后再开始对话'}" ${st.chatBusy || !hasOutline ? 'disabled' : ''} aria-label="创作要求">${esc(st.chatDraft)}</textarea>
           <button type="button" class="btn primary chat-send" data-studio-action="send-chat" ${st.chatBusy || !hasOutline ? 'disabled' : ''}>${st.chatBusy ? '<span class="spinner sm"></span>' : icon('arrow-right')} 发送</button>
@@ -562,6 +577,7 @@ export async function renderWork(container, ctx) {
 
   function consistencyHtml() {
     const cv = st.chapterView; const c = cv?.check;
+    if (cv && isChapterChecking(cv.chapterId) && !c) return '<section class="consistency-panel ok" aria-label="一致性自检进行中"><div class="consistency-head"><div><b>' + icon('shield') + ' 一致性自检进行中…</b><span class="tag">检查中…</span></div></div><p class="consistency-summary">后台自检完成后会自动刷新结果，不打断下一章写作。</p></section>';
     if (!c) return '';
     const issues = asArray(c.issues);
     const counts = c.counts || {};
@@ -693,11 +709,14 @@ export async function renderWork(container, ctx) {
     const chars = asArray(d.characters); const world = d.world || {}; const timeline = asArray(d.timeline); const fores = asArray(d.foreshadowing);
     // v0.5.0：故事圣经字段全部改为单列纵向（标签一行、控件一行），不再多列硬挤
     const bf = (label, control) => `<label class="bfield"><span class="bfield-label">${esc(label)}</span>${control}</label>`;
-    return `<div class="right-tools"><span class="tiny muted">可直接编辑人物 / 世界 / 时间线 / 伏笔，保存后写入故事圣经。</span><div class="row gap-8 wrap">
+    return `<div class="right-tools"><span class="tiny muted">可直接编辑人物 / 世界 / 时间线 / 伏笔；或让 AI 按全部已写章节全量更新摘要与故事圣经（固定格式解析，失败不落盘）。</span><div class="row gap-8 wrap">
+        <button type="button" class="btn primary sm" data-studio-action="bible-full-update" ${st.bibleFull?.active || st.bibleBusy || st.autoWrite?.active || st.outlineBusy || st.savingBible ? 'disabled' : ''}>${st.bibleFull?.active ? '<span class="spinner sm"></span> 更新中…' : `${icon('refresh')} 更新故事圣经与摘要`}</button>
         <button type="button" class="btn secondary sm" data-studio-action="update-bible" ${st.bibleBusy || st.autoWrite?.active ? 'disabled' : ''}>${st.bibleBusy ? '<span class="spinner sm"></span> 更新中…' : `${icon('refresh')} 根据最新章节更新`}</button>
         <button type="button" class="btn primary sm" data-studio-action="save-bible" ${st.savingBible || st.autoWrite?.active ? 'disabled' : ''}>${st.savingBible ? '<span class="spinner sm"></span>' : icon('check')} 保存故事圣经</button>
       </div></div>
-      ${st.autoWrite?.active ? '<div class="field-note warn">全自动连写进行中：故事圣经由任务自动维护，手动编辑暂不可用（可暂停并等当前章完成，或取消连写后再改）。</div>' : ''}
+      ${st.autoWrite?.active ? '<div class="field-note warn">全自动连写进行中：暂不能手动更新故事圣经（可暂停并等当前章完成，或取消连写后再改）。</div>' : ''}
+      ${st.bibleFull?.active ? `<div class="field-note">${esc(st.bibleFull.message || '正在全量更新故事圣经与摘要…')}（${Math.max(0, Math.min(100, Number(st.bibleFull.progress) || 0))}%）</div>` : ''}
+      ${st.bibleFull && !st.bibleFull.active && st.bibleFull.error ? `<div class="field-note warn" role="alert">更新失败（旧数据未改动）：${esc(st.bibleFull.error)}</div>` : ''}
       <div class="bible-section"><div class="bible-head"><b>人物（${chars.length}）</b><button type="button" class="btn ghost sm" data-studio-action="bible-add-char">${icon('plus')} 添加人物</button></div>
         ${chars.length === 0 ? '<div class="tiny muted">暂无人物</div>' : chars.map((c, i) => `<div class="bible-card">
           ${bf('姓名', `<input class="input" data-bible-kind="character" data-index="${i}" data-field="name" value="${esc(c.name || '')}" placeholder="姓名" aria-label="人物姓名">`)}
@@ -1051,6 +1070,47 @@ export async function renderWork(container, ctx) {
     } catch (e) { st.savingBible = false; renderRight(); toast(errorText(e), 'error'); }
   }
 
+  async function startBibleFullUpdate() {
+    if (st.bibleFull?.active || st.bibleBusy || st.autoWrite?.active || st.outlineBusy) return;
+    st.bibleFull = { active: true, taskId: null, status: 'starting', progress: 0, message: '准备全量更新故事圣经与摘要…', error: '' };
+    renderRight();
+    try {
+      const r = await api.post(base + '/story-bible/full-update', {});
+      if (!isActive()) return;
+      const taskId = r?.taskId || r?.task?.id;
+      if (!taskId) throw new Error('未能创建更新任务');
+      st.bibleFull = { ...st.bibleFull, taskId, status: r.status || 'queued' };
+      renderRight();
+      let un = null;
+      un = api.subscribeTask(taskId, {
+        onTask(t) { if (!isActive()) return; st.bibleFull = { ...st.bibleFull, active: true, status: t.status, progress: Number(t.progress) || 0, message: t.message || st.bibleFull.message, error: '' }; renderRight(); },
+        onDone: async (t) => {
+          try { un?.(); } catch { /* ignore */ } unsubs.delete(un);
+          if (!isActive()) return;
+          if (t && t.status === 'completed') {
+            st.bibleFull = { ...st.bibleFull, active: false, status: 'completed', progress: 100, message: '已更新', error: '' };
+            await reloadOutlineBundle(); await reloadChapters();
+            renderRight(); renderLeft();
+            if (st.chapterView) await refreshOpenChapter(); else renderCenter();
+            toast('故事圣经与摘要已全量更新', 'success');
+          } else {
+            const msg = t?.error?.message || '更新失败（旧数据未改动）';
+            st.bibleFull = { ...st.bibleFull, active: false, status: t?.status || 'failed', error: msg };
+            renderRight();
+            toast(msg, 'error');
+          }
+        },
+        onError: (err) => { try { un?.(); } catch { /* ignore */ } unsubs.delete(un); if (!isActive()) return; st.bibleFull = { ...st.bibleFull, active: false, error: errorText(err) }; renderRight(); toast(errorText(err), 'error'); },
+      });
+      unsubs.add(un);
+    } catch (e) {
+      if (!isActive()) return;
+      st.bibleFull = { active: false, error: errorText(e) };
+      renderRight();
+      toast(errorText(e), 'error');
+    }
+  }
+
   async function updateBibleFromChapter() {
     if (st.bibleBusy || st.autoWrite?.active) return;
     st.bibleBusy = true; renderRight();
@@ -1066,6 +1126,35 @@ export async function renderWork(container, ctx) {
   function mutateBibleDraft(fn) { if (!st.bibleDraft) return; fn(st.bibleDraft); renderRight(); }
 
   // ------------------------------------------------------------------ 全自动连写
+  function queueActive(q) { return Boolean(q && (q.running || (Array.isArray(q.pending) && q.pending.length))); }
+  function isChapterChecking(id) { const q = st.consistencyQueue || {}; return Boolean((q.running && q.running.chapterId === id) || (Array.isArray(q.pending) && q.pending.includes(id))); }
+  function stopConsistencyPolling() { if (st.consistencyPollTimer) { clearInterval(st.consistencyPollTimer); st.consistencyPollTimer = null; } }
+  async function reloadConsistencyQueue(render = true) {
+    const q = await api.get(base + '/consistency-queue').catch(() => null);
+    if (!isActive() || !q) return null;
+    const before = JSON.stringify([st.consistencyQueue?.running?.chapterId || null, st.consistencyQueue?.pending || []]);
+    st.consistencyQueue = q;
+    const after = JSON.stringify([q.running?.chapterId || null, q.pending || []]);
+    if (render && before !== after) {
+      await reloadChapters(); renderLeft(); renderRight();
+      if (st.chapterView && st.chapterView.mode !== 'edit') await refreshOpenChapter();
+    }
+    return q;
+  }
+  function startConsistencyPolling() {
+    if (st.consistencyPollTimer) return;
+    st.consistencyPollTimer = setInterval(async () => {
+      if (!isActive()) { stopConsistencyPolling(); return; }
+      const q = await reloadConsistencyQueue(true);
+      if (!isActive()) return;
+      if (!queueActive(q)) {
+        stopConsistencyPolling();
+        await reloadChapters(); renderLeft(); renderRight();
+        if (st.chapterView && st.chapterView.mode !== 'edit') await refreshOpenChapter();
+        else if (st.chapterView) renderCenter();
+      }
+    }, 1500);
+  }
   function stopAutoPolling() { if (st.autoPollTimer) { clearInterval(st.autoPollTimer); st.autoPollTimer = null; } }
   function startAutoPolling() {
     stopAutoPolling();
@@ -1083,8 +1172,10 @@ export async function renderWork(container, ctx) {
         if (wasActive && !aw.active) {
           stopAutoPolling();
           await Promise.all([reloadOutlineBundle(), reloadMessages(), reloadImages()]);
+          const cqEnd = await reloadConsistencyQueue(false);
           if (st.chapterView) await refreshOpenChapter();
           renderTop(); renderLeft(); renderRight(); renderCenter();
+          if (queueActive(cqEnd)) startConsistencyPolling();
           const sr = aw.stopReason || aw.result?.stopReason || '';
           if (aw.interrupted) toast('全自动连写被中断；已写章节保留，可再次开始', 'warn');
           else if (aw.lastError) toast(`全自动连写结束：${aw.lastError.message || aw.lastError.code || ''}`, 'warn');
@@ -1093,8 +1184,10 @@ export async function renderWork(container, ctx) {
           else if (sr === 'user-cancel') toast('已取消连写：已写章节保留，可再次开始', 'info');
           else toast('全自动连写已完成，已刷新章节', 'success');
         } else {
+          const cqNow = await reloadConsistencyQueue(false);
           await reloadChapters();
-          renderLeft();
+          renderLeft(); renderRight();
+          if (queueActive(cqNow)) startConsistencyPolling();
           // 当前章/暂停/取消状态变化或正在看章节时才重绘中间区（避免每 1.3s 重绘聊天区打断输入焦点）
           if (st.chapterView) await refreshOpenChapter();
           else if (prevKey !== nextKey) renderCenter();
@@ -1124,6 +1217,7 @@ export async function renderWork(container, ctx) {
       st.autoBusy = false;
       toast(`已开始全自动连写（${limit === 'all' ? '全部剩余' : `本次 ${limit} 章`}，写完后${after === 'cancel' ? '取消' : '暂停'}）`, 'success');
       startAutoPolling();
+      void reloadConsistencyQueue(false).then((q) => { if (queueActive(q)) startConsistencyPolling(); });
       // 用任务订阅补足进度事件
       let un = null;
       un = api.subscribeTask(r.taskId, {
@@ -1516,10 +1610,19 @@ export async function renderWork(container, ctx) {
     if (action === 'auto-resume') { await autoAction('resume'); return; }
     if (action === 'auto-cancel') { await autoAction('cancel'); return; }
     if (action === 'send-chat') { await sendChat(st.chatDraft); return; }
-    if (action === 'toggle-chat-override') { st.chatOverride.open = !st.chatOverride.open; renderCenter(); const ms = container.querySelector('#chatMessages'); if (ms) ms.scrollTop = ms.scrollHeight; return; }
+    if (action === 'toggle-chat-override') { st.chatOverride.open = !st.chatOverride.open; if (st.chatOverride.open) st.chatQuickOpen = false; renderCenter(); const ms = container.querySelector('#chatMessages'); if (ms) ms.scrollTop = ms.scrollHeight; return; }
     if (action === 'reset-chat-override') { resetChatOverrideState(true); renderCenter(); const ms = container.querySelector('#chatMessages'); if (ms) ms.scrollTop = ms.scrollHeight; return; }
     if (action === 'retry-chat') { if (st.lastFailedMessage) { st.chatError = ''; await sendChat(st.lastFailedMessage); } return; }
-    if (action === 'quick-chip') { await sendChat(btn.dataset.message); return; }
+    if (action === 'toggle-quick-menu') {
+      if (st.chatBusy || !st.outline) return;
+      st.chatQuickOpen = !st.chatQuickOpen;
+      if (st.chatQuickOpen) st.chatOverride.open = false;
+      renderCenter();
+      const focusEl = container.querySelector(st.chatQuickOpen ? '#chatQuickMenu .chip-btn' : '.chat-quick-toggle');
+      if (focusEl) focusEl.focus();
+      return;
+    }
+    if (action === 'quick-chip') { st.chatQuickOpen = false; await sendChat(btn.dataset.message); return; }
     if (action === 'extract-characters') { await extractCharacters(); return; }
     if (action === 'open-character') { openCharacterModal(btn.dataset.id); return; }
     if (action === 'chapter-edit') { enterEditState(); renderCenter(); setTimeout(() => { const first = container.querySelector('.ce-text'); if (first) { first.focus(); } }, 30); return; }
@@ -1550,6 +1653,7 @@ export async function renderWork(container, ctx) {
     if (action === 'chapter-generate') { openActionPrompt(btn.dataset.value); return; }
     if (action === 'export-chapter') { await exportChapter(); return; }
     if (action === 'save-bible') { await saveBible(); return; }
+    if (action === 'bible-full-update') { await startBibleFullUpdate(); return; }
     if (action === 'update-bible') { await updateBibleFromChapter(); return; }
     if (action === 'bible-add-char') { mutateBibleDraft((d) => { d.characters = asArray(d.characters); d.characters.push({ name: '', role: '', identity: '', short: '', detailed: '', currentState: '', traits: [], appearIn: [] }); }); return; }
     if (action === 'bible-del-char') { mutateBibleDraft((d) => { d.characters = asArray(d.characters); d.characters.splice(Number(btn.dataset.index), 1); }); return; }
@@ -1624,6 +1728,15 @@ export async function renderWork(container, ctx) {
 
   const onKeydown = (ev) => {
     if (ev.key === 'Escape' && st.drawer) { ev.preventDefault(); setDrawer(null); return; }
+    if (ev.key === 'Escape' && (st.chatQuickOpen || st.chatOverride.open)) {
+      ev.preventDefault();
+      const wasQuick = st.chatQuickOpen;
+      st.chatQuickOpen = false; st.chatOverride.open = false;
+      renderCenter();
+      const back = container.querySelector(wasQuick ? '.chat-quick-toggle' : '.chat-override-toggle');
+      if (back) back.focus();
+      return;
+    }
     const t = ev.target;
     if (t.id === 'chatInput' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); if (!st.chatBusy) sendChat(st.chatDraft); return; }
     if (t.dataset?.ceBlock !== undefined && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); saveChapter(); }
@@ -1640,7 +1753,7 @@ export async function renderWork(container, ctx) {
   container.addEventListener('keydown', onKeydown);
   container.addEventListener('focusin', onFocusin);
   ctx.onCleanup(() => {
-    dead = true; stopAutoPolling();
+    dead = true; stopAutoPolling(); stopConsistencyPolling();
     for (const un of unsubs) { try { un?.(); } catch { /* ignore */ } }
     unsubs.clear();
     container.removeEventListener('click', onClick);

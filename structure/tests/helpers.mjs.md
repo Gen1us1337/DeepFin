@@ -107,3 +107,13 @@ const up = await startMockUpstream(handler);
 ## v0.5.0 增补
 - mock 创意处理器 08 编辑：待处理正文定位由固定 `待处理正文：\n` 改为按「待处理正文」标题行后的第一个 `：\n` 截取（适配 v0.5.0「待处理正文（续写时以最后约 1200 字为衔接重点）：」标题，继续按 `\n\n用户当前要求` / `\n\n请执行「` 结束）；润色/重写/扩写/续写返回结构不变。
 
+## v0.5.2 增补（创作 mock 支持对话工具脚本）
+- `createCreativeMockHandler` 新增 state：`chatToolRounds: 0`、`lastChatToolMessages: []`、`chatToolScript: state.chatToolScript || []`。
+- 新增分支：当系统提示词含「【可用方法与使用教程」时（`CHAT_TOOLS_SYSTEM`），每次调用 `chatToolRounds++` 并把当前 messages（role/content 截断 6000 字）记入 `lastChatToolMessages`；从 `state.chatToolScript` 队列 shift 下一条脚本作为响应（对象 → JSON.stringify；字符串原样）；队列空时返回 `{tool:'finish',args:{reply: state.chatToolFinishReply || '已按你的要求处理完成。'}}`。原有「创作对话助手」轻量回复分支保持在它之后，不受影响。
+- 用于 `tests/chat-tools.test.mjs` 脚本化模拟「读→改大纲/改圣经→最终回复」与非法工具/坏参数。
+
+## v0.5.3 增补
+- 新增 `mockHandoffCard(extra='')`：返回固定交接卡文本（含章节时间地点/人物状态/欠账承诺/未结悬念/下一章承接点/注意事项）；05 小说写手 mock 在正文后追加该卡；08 小说编辑 mock 四种操作（续写/扩写/润色/重写）输出后也追加该卡（正文仍从 split 前取，测试断言内容不变）。
+- 新增全量圣经更新 mock 分支（先于旧单章 JSON 分支）：当 system 含 `<<<BIBLE_FULL_UPDATE>>>` 时，state.bibleFullCalls++、state.lastBibleFullPrompt={sys,user}；`state.bibleFullBadFormat` 为真返回非格式文本；否则按 user 中「第 N 章《」生成固定格式文本（章节摘要 1..已写章号、人物更新林晚、新人物老邮差、时间线、伏笔 advanced、世界观雾港邮局、全书摘要，包裹两个标记）。
+- 旧故事圣经单章 JSON mock 与 state.bibleUpdateCalls 保留（旧 update 按钮/接口测试使用）。
+

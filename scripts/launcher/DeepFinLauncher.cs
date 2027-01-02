@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("知鱼 DeepFin")]
 [assembly: System.Reflection.AssemblyDescription("知鱼 DeepFin launcher")]
 [assembly: System.Reflection.AssemblyProduct("知鱼 DeepFin")]
-[assembly: System.Reflection.AssemblyVersion("0.5.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.5.3.0")]
 
 static class DeepFinLauncher
 {
@@ -65,6 +65,16 @@ static class DeepFinLauncher
             ProcessStartInfo psi = new ProcessStartInfo(target, sb.ToString());
             psi.UseShellExecute = false;
             psi.WorkingDirectory = dir;
+            // v0.5.2 修复：仅 win-unpacked 交付时缺少 portable 外壳，必须由启动器补齐 PORTABLE_EXECUTABLE_DIR
+            // （数据目录 = dist\data、userData = dist\.deepfin-runtime）；外部已设置时尊重外部值。
+            // 注意：旧 .NET 上 ProcessStartInfo.EnvironmentVariables 索引赋值实测未传给子进程，
+            // 改为设置启动器自身进程环境（子进程继承，与 ELECTRON_DISABLE_SANDBOX 同法）。
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PORTABLE_EXECUTABLE_DIR")))
+            {
+                string portableDir = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (portableDir.Length == 0) portableDir = dir;
+                Environment.SetEnvironmentVariable("PORTABLE_EXECUTABLE_DIR", portableDir, EnvironmentVariableTarget.Process);
+            }
             Process p = Process.Start(psi);
             if (p == null) return 1;
             p.WaitForExit();
@@ -105,16 +115,25 @@ static class DeepFinLauncher
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
                 return files[files.Length - 1];
             }
-            string unpacked = Path.Combine(dir, "win-unpacked");
-            if (Directory.Exists(unpacked))
+            // 默认交付 win-unpacked；若旧 win-unpacked 被占用、新包放在 win-unpacked-<版本>，
+            // 则在所有 win-unpacked* 目录中选择 FileVersion 最高的主程序（跳过 electron/辅助 exe）。
+            string[] unpackedDirs = Directory.GetDirectories(dir, "win-unpacked*");
+            string bestExe = null;
+            Version bestVer = null;
+            for (int d = 0; d < unpackedDirs.Length; d++)
             {
-                string[] exes = Directory.GetFiles(unpacked, "*.exe");
+                string[] exes = Directory.GetFiles(unpackedDirs[d], "*.exe");
                 for (int i = 0; i < exes.Length; i++)
                 {
-                    if (Path.GetFileName(exes[i]).IndexOf("electron", StringComparison.OrdinalIgnoreCase) < 0) return exes[i];
+                    if (Path.GetFileName(exes[i]).IndexOf("electron", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    Version ver = new Version(0, 0, 0, 0);
+                    try { Version.TryParse(FileVersionInfo.GetVersionInfo(exes[i]).FileVersion, out ver); } catch { ver = new Version(0, 0, 0, 0); }
+                    if (ver == null) ver = new Version(0, 0, 0, 0);
+                    if (bestExe == null || ver > bestVer) { bestExe = exes[i]; bestVer = ver; }
+                    break;
                 }
-                if (exes.Length > 0) return exes[0];
             }
+            if (bestExe != null) return bestExe;
         }
         catch { }
         return null;

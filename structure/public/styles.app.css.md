@@ -115,3 +115,12 @@
 - 单书页：`.report-page` padding 20×26、`.book-head.book-head-compact`（relative z-index 92；flex、标题 22px、操作区右对齐/≤900px 全宽换行）、`.book-drawer`（封面 72×96、`.bh-main/.bh-meta/.bh-time/.bh-rating/.bh-run/.book-info-section/.book-info-title/.bh-mode`）、`.book-tabs/.book-tab`、report-grid/report-main gap 16、`.pref-ex-title/.tone-sub/.persona-ex/.ev-src/.chapter-more` ≥12px、`.report-page .card` radius 16。
 - 未改其它页面布局结构；无 zoom/transform:scale；亮/暗均使用现有 CSS 变量。
 
+## v0.5.1 增补（创作台输入区收紧）
+- 文末 `v0.5.1` 段（只作用于 `.chat-composer`）：`.chat-tools-row` 为单行 flex（两端对齐、gap 8px）；`.chat-quick`/`.chat-override` 为 relative；`.studio-page .chat-composer .chat-quick-toggle` / `.chat-override-toggle` 压成 30px 高胶囊（12px 字、1px 线、surface-2 底、圆角 999、hover accent-softer，禁用 opacity .5），图标 14px（选择器带 `.studio-page` 以压过 `.studio-page .btn.sm`）；`.chat-quick-panel`（左对齐）与 `.chat-override-panel`（右对齐）改为 `position:absolute; bottom:calc(100% + 8px); z-index:20` 的向上浮层，宽 `min(460px, calc(100vw - 96px))`、max-height `min(320px, 46vh)` 内滚、surface 底 + line 边 + shadow，不占消息区高度；快捷菜单内 `.chip-btn` 30px 高、12px 字、可换行；模型面板内 `.tiny` 12px。
+- 未动 `.chat-input-row`、`.chat-send`、`.chat-input` 与其它页面样式；原 `.chat-chips` 类保留在历史样式里但创作台已不再输出该容器（`.chip-btn` 仍供画图图库筛选使用）。
+
+## v0.5.2 增补（工具回执标签）
+- 文末 `v0.5.2` 段：`.msg-tool-meta`（flex wrap、gap 6px、align center）；`.msg-tool-chip`（inline-flex、gap 4px、max-width 100%、padding 3px 9px、圆角 999、accent-border 边 + accent-soft 底 + accent-text 字、12px/1.45、overflow-wrap anywhere）；`.msg-tool-chip .ic` 12×12。仅影响 assistant 消息气泡下的工具修改标签，不改其它消息/页面样式。
+
+## v0.5.3 增补
+- `.chat-quick-caret`（v0.5.1 快捷指令 ▾ 小箭头）字号 10px → 12px：修复浏览器 E2E 最后一步「1100×720 创作台存在小于 12px 的文字（chat-quick-caret 10px ▾）」失败，保持全站最小字号 ≥12px；无其它样式改动。

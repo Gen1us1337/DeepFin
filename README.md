@@ -10,7 +10,27 @@
 
 > 普通用户？看这里：[普通用户使用说明（通俗版）](README-user.md)
 
-**当前版本：v0.5.0（2027-01-01 关闭提示框不再双弹 + 三处入口化/右侧浮层抽屉/放松排版 + 参考章节多选 + 全自动连写限额与一次性指令 + 画图每次一张 + 去 AI 味 P0+P1）** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明、A/B 数据、SHA256 与验证摘要见 [docs/RELEASE_NOTES_v0.5.0.md](docs/RELEASE_NOTES_v0.5.0.md)（旧版本说明保留在 docs/ 对应版本）。
+**当前版本：v0.5.3（2027-01-02 完整大纲无损 + 前缀缓存布局 + 上一章全文/续写交接卡设置 + 后台一致性自检不阻塞 + 手动全量更新故事圣经与摘要（固定文本格式机械解析））** — 本地优先 AI 小说创作工作台：参考书库 → 单书口味分析 v2 / 逐章分析 → 文笔增强 S1–S6 → 关键词找情节 → 对话式创作台 → 画图工坊 → 章节插图 → 导出 TXT/MD/EPUB；Windows 桌面版（启动器 / 便携版 / NSIS 安装包）。变更记录见 [CHANGELOG.md](CHANGELOG.md)，当前发布说明与验证摘要见 [docs/RELEASE_NOTES_v0.5.3.md](docs/RELEASE_NOTES_v0.5.3.md)（v0.5.1 见 [docs/RELEASE_NOTES_v0.5.1.md](docs/RELEASE_NOTES_v0.5.1.md)，旧版本说明保留在 docs/ 对应版本）。
+
+> **v0.5.3（2027-01-02）上下文/交接卡/后台自检/手动全量圣经更新**：
+> - **完整大纲无损进 prompt**：写章（05）与编辑（续写/重写/扩写/润色）都把整份大纲（storyCore/mainPlot/foreshadowing/volumes 每卷每章的 index/title/goal/keyEvent/endHook/targetWords 等全部字段，不删不截断不抽样）放进 user 消息；顺序固定为稳定前缀（system → 完整大纲 → 故事圣经 → 口味档案 → 人物口吻卡）→ 边界行 → 易变动态区（世界观规则/原作素材/出场人物/口吻参照/伏笔/例句/前情摘要/上一章上下文/最近原文锚点/当前章指针/用户当前要求末尾）。大纲/稳定块不含章节号/时间戳，相邻两章在动态区前的前缀逐字相同。当前章指针「当前章：第 X 章《章名》｜目标｜关键事件｜结尾钩子｜目标字数」在动态区重复，并写明只写当前章不跳写不剧透、已写正文/故事圣经优先于大纲称呼细节不得改名改数字、动笔前核对上一章人物位置状态持有物数量。
+> - **上一章上下文（设置项 `creation.prevChapterContext`，默认 `'full'`）**：full 把上一章（index-1，无正文往前找最近有正文章；第一章无）正文全文原样放动态区「上一章全文」，不截断不摘要；两种模式都去掉 recentAnchor，recap 从简（`omitPreviousText`）。handoff 用上一章的续写交接卡代替全文；卡有效条件=存在、版本==该章 currentVersionId、未 stale、含 timePlace/nextStart；无效/缺失/格式坏自动回退全文并记 warning。
+> - **续写交接卡**：同一次 05/08 调用在正文后输出固定标记 `<<<HANDOFF_CARD>>>`…`<<<END_HANDOFF_CARD>>>`（段：章末时间地点/人物状态 4 列/欠账承诺/未结悬念/下一章承接点/注意事项，总长约 400~500 字）；本地 `splitChapterResponse` 用最后一个独立起始标记机械切分，标记前=正文、后=卡；卡不进正文、不算字数；解析失败/漏卡正文照常保存并记 warning。卡与版本绑定存于 version.handoff 与 chapter.handoff；手动编辑正文立即清空、重写/扩写/润色生成新卡绑定新版本、回滚版本清空（删除章节自然失效）→ 下一章回退全文。
+> - **一致性自检**：设置页「每章写完后自动一致性自检」（`creation.autoConsistency`，默认 true，即改即存）；自动连写每章保存后把自检排入后台队列 `ConsistencyQueue`（同项目单 worker 串行、同章去重、不 await、不挡下一章）；结果写回 chapter.consistency（带 versionId），完成时若 currentVersionId 已变则丢弃并返回 stale；失败只记日志 warning。前端 1.5s 轮询 `GET /projects/:id/consistency-queue`：章节行显示「检查中…」、当前章显示自检进行中面板，完成后自动刷新成结果；保留手动重新自检。自检 prompt 只用当前章全文+本章大纲+前后各一章要点+故事圣经+前情，不用完整大纲。
+> - **故事圣经与摘要改为手动全量更新**：自动连写不再自动更新圣经/摘要（`creation.autoStoryBible` 默认改 false，旧 true 也不再自动跑），也去掉本地摘要兜底。故事圣经抽屉新增「更新故事圣经与摘要」按钮 → `POST /story-bible/full-update` → 后台任务 `bible_full_update`：输入全部已写章节正文全文+完整大纲+现有圣经/摘要；模型按固定纯文本协议（`<<<BIBLE_FULL_UPDATE>>>`…`<<<END_BIBLE_FULL_UPDATE>>>`，固定段 [章节摘要] 每章一行 3 列 /[人物更新] 6 列/[新人物] 9 列/[时间线] 3 列/[伏笔] 4 列/[世界观] 2 列/[全书摘要]）回复；本地 `parseBibleFullUpdateText` 机械解析（不解析 JSON），缺起始标记/缺[章节摘要]/任一已写章缺摘要或章末为空 → 整次失败 MODEL_BAD_RESPONSE 不落盘；成功按章号覆盖 summary、合并 bible（保留 id/图片/history，时间线/世界观/伏笔/人物本地去重）。重复点击不堆积；旧单章 JSON 更新路径保留。
+> - 验证（本轮按用户要求补跑）：`npm test` **187/187 通过**（约 85s；新增 `tests/v053-upgrade.test.mjs` 6 用例）；浏览器 E2E、desktop-smoke、真实模型冒烟（`tests/smoke/real-v053.mjs`，隔离数据/随机端口）结果与费用见 [docs/RELEASE_NOTES_v0.5.3.md](docs/RELEASE_NOTES_v0.5.3.md)。阶段一先出 `dist/win-unpacked-0.5.3` + 启动器 0.5.3.0 更新可运行 exe，再打 portable/Setup 0.5.3；旧 0.5.2/锁住的旧 win-unpacked 删不掉则跳过；保留 `dist/data` 与 `dist/.deepfin-runtime`。**不 push、不建 Release**。
+
+> **v0.5.2（2027-01-02）对话 AI 作品编辑工具（修复「改大纲却要先确认大纲」）**：
+> - 对话里说「把大纲改成…」「在大纲里加一章」「修改人物/世界观/伏笔」等，路由到带工具的对话循环（不再误判成写章节 → 不再报 OUTLINE_NOT_CONFIRMED）：AI 可先读大纲/故事圣经/章节列表/正文片段，再用白名单工具局部修改大纲（章节标题/目标/关键事件/钩子/预计字数、插入/删除章节、卷名、storyCore/mainPlot、伏笔增改）、故事圣经（人物/世界观/时间线/伏笔/storyCore/mainPlot）；局部补丁由服务端合并成全量后走既有 `OutlineService.updateOutline` / `BibleService.updateManual` 校验，保留章节正文/版本与人物图片/历史。
+> - 人机协作模式修改大纲后仍为待确认（不自动确认），回复明确提示「大纲已修改，请确认后再写正文」；全自动模式保持自动确认；待确认时「写下一章/续写/重写/扩写/润色章节」仍按原规则 409 提示确认。
+> - 工具协议：模型每轮输出一个 JSON 动作 `{"tool":"…","args":{…}}` 或 `{"tool":"finish","args":{"reply":"…"}}`；最多 6 轮 / 180s 预算；参数/工具/id 错误作为结果回给模型修正或如实告知，不让对话 500；工具只作用于当前作品，不能改设置/Key/删除作品/正文。
+> - 系统提示词新增「可用方法与使用教程」（8 个工具的参数、id 来源、2 个示例、先读后改、出错处理、修改后汇报规则）；纯咨询仍走轻量回复。assistant 消息 `meta` 记录 toolCalls/changes/requiresConfirm，前端在消息下显示「已修改大纲：…」小标签并刷新大纲抽屉/人物/故事圣经与待确认状态。
+> - 验证：`npm test` **181/181 通过**（约 81s；新增 `tests/chat-tools.test.mjs` 5 用例）；未运行 E2E/desktop-smoke/真实模型冒烟/截图。按新打包约定只构建 `--dir`（win-unpacked 0.5.2 + 启动器 0.5.2.0），不生成 portable/Setup；dist 清理旧 0.5.1 安装包并保留 `dist/data`、`dist/.deepfin-runtime`。详见 [docs/RELEASE_NOTES_v0.5.2.md](docs/RELEASE_NOTES_v0.5.2.md)。
+
+> **v0.5.1（2027-01-02）创作台输入区收紧（只改 `.chat-composer`）**：
+> - 原来常驻换行的 7 个快捷指令 chip 与独占一行的「本次模型：默认 · 思考：Auto」按钮，改为输入框上方同一行两个紧凑胶囊按钮：「快捷指令 ▾」（点开向上浮层菜单列出全部 7 条，点一条仍直接发送）与「本次模型 / 思考」（点开向上浮层：模型下拉 + 思考 5 档 + 重置默认 + 说明；仅本次消息有效、发送后恢复默认；busy/无大纲禁用不变）。
+> - 展开面板改为向上绝对定位浮层（宽 `min(460px, calc(100vw - 96px))`、最高 `min(320px, 46vh)` 内滚），不占消息区高度；输入框、发送按钮位置与其它页面/后端接口均未动（模型未挪到发送键旁、整体宽度收敛仍未做）。
+> - 同时清理旧包（dist 旧 0.4.2/0.4.3/0.5.0 portable 与 Setup、win-unpacked、latest.yml、builder-debug.yml；保留 dist/data 与 dist/.deepfin-runtime；tests/.tmp 旧构建/副本目录），重新打包 0.5.1：`DeepFin-0.5.1-portable.exe` 80,583,134 B SHA256 `5619abd8df48e2ba5966802fb14a992736e23d746fbfed70c06c9e42c21c390a`、`DeepFin-Setup-0.5.1.exe` 87,975,462 B `2aaecae0df3e979e5acd69e68ca9e673f4f614717a9dd957b8a3b2e88268bb0f`、`知鱼 DeepFin.exe` 14,336 B `35f9d170d7491a1732f45d0091d51d715bb82677d79d62b26e7fa260b76aff37`（0.5.1.0）。**本轮按用户要求只做语法检查 + 出包，未运行 npm test / E2E / desktop-smoke / 截图 / 真实模型冒烟**。详见 [docs/RELEASE_NOTES_v0.5.1.md](docs/RELEASE_NOTES_v0.5.1.md)。
 
 > **v0.5.0（2027-01-01）关闭提示框不再双弹 · 入口化 + 放松排版 · 参考章节多选 · 连写限额 · 画图单张 · 去 AI 味 P0+P1**：
 > - **关闭提示框**：新增 `CloseGate` 与 `close:ack` ack——应用内弹窗显示后立即向主进程确认，取消 1.5s 原生回退定时器；只有 1.5s 无 ack 才原生回退，原生已出后迟到 ack 发 `close:dismiss` 收起应用内框；重复点 × 不叠框不重开计时；按钮/活跃任务二次确认/最小化/取消/关闭不变。

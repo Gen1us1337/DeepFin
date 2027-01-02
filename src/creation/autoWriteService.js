@@ -44,8 +44,8 @@ function withAutoWriteDefaults(state) {
 
 /**
  * 全自动连写服务：
- *  - 后台任务 `auto_write` 逐章生成（05）；每章写完后按设置 creation.autoConsistency / creation.autoStoryBible
- *    自动跑一致性自检（06）与故事圣经/滚动摘要更新（配套 JSON 提示词）。
+ *  - 后台任务 `auto_write` 逐章生成（05）；每章写完后按设置 creation.autoConsistency 把一致性自检（06）排入后台队列（不阻塞下一章）；
+ *    不再自动更新故事圣经/摘要（v0.5.3 改为故事圣经抽屉手动全量更新）。
  *  - 幂等：只处理「从 fromChapterId 起（缺省从头）没有正文」的章节；已写章节跳过，因此中断/取消后重新发起不会重复生成同一章。
  *  - 暂停：在下一章开始前生效（当前章会完成并保存）；继续：唤醒等待；取消：中断正在进行的 LLM 请求并停止（任务以 completed + result.cancelled=true 结束）。
  *  - 状态持久化在 autowrite.json；任务进度经 TaskManager（task:<id>、project:<id> SSE 频道）。
@@ -65,11 +65,12 @@ export class AutoWriteService {
    * @param {object} [deps.logger]
    * @param {() => Date} [deps.now]
    */
-  constructor({ store, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, logger, now = () => new Date() }) {
+  constructor({ store, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, consistencyQueue = null, logger, now = () => new Date() }) {
     this.store = store;
     this.tasks = tasks;
     this.chapterService = chapterService;
     this.consistencyService = consistencyService;
+    this.consistencyQueue = consistencyQueue;
     this.bibleService = bibleService;
     this.outlineService = outlineService;
     this.settings = settings;
@@ -316,10 +317,6 @@ export class AutoWriteService {
   }
 
   async _run(projectId, ctrl, control, pendingIds) {
-    const settings = this.settings.getEffective();
-    const creation = settings.creation || {};
-    const doConsistency = creation.autoConsistency !== false;
-    const doBible = creation.autoStoryBible !== false;
     const written = [];
     const skipped = [];
     const warnings = [];
@@ -391,41 +388,21 @@ export class AutoWriteService {
         });
         if (control.cancelled) break; // 生成期间收到立即取消：本章已保存，停止后续步骤并退出
 
-        // 章节写后：一致性自检（自动）
-        if (doConsistency) {
+        // v0.5.3：一致性自检改为后台队列（不 await、不挡下一章）；自动连写不再自动更新故事圣经与摘要
+        const autoConsistencyNow = this.settings.getEffective().creation?.autoConsistency !== false;
+        if (autoConsistencyNow) {
           try {
-            await ctrl.progress(Math.min(98, pctFor(i, 0.55)), 'consistency', `一致性自检：第 ${n} 章《${chapter.title}》…`);
-            const ctrlCheck = new AbortController();
-            control.abort = ctrlCheck;
-            try {
-              const check = await this.consistencyService.checkChapter(projectId, chapterId, { signal: ctrlCheck.signal });
-              if (!check.ok) warnings.push({ chapterId, step: 'consistency', messages: [`发现 ${check.issues.filter((it) => it.severity !== '建议').length} 个需处理的一致性问题（已保存自检结果，未自动改正文）`] });
-            } finally { control.abort = null; }
+            if (this.consistencyQueue && typeof this.consistencyQueue.enqueue === 'function') {
+              this.consistencyQueue.enqueue(projectId, chapterId, { reason: 'auto_write' });
+            } else {
+              // 无队列时也 fire-and-forget，不阻塞写作
+              Promise.resolve().then(() => this.consistencyService.checkChapter(projectId, chapterId, { background: true })).catch((err) => {
+                this.logger?.warn?.('自动连写：后台一致性自检失败（不阻塞写作）', { projectId, chapterId, code: err?.code, message: String(err?.message || err).slice(0, 200) });
+              });
+            }
           } catch (err) {
-            if (control.cancelled) break;
             warnings.push({ chapterId, step: 'consistency', messages: [String(err?.message || err)] });
-            this.logger?.warn?.('自动连写：一致性自检失败（继续）', { projectId, chapterId, code: err?.code, message: err?.message });
           }
-          if (control.cancelled) break;
-        }
-
-        // 章节写后：故事圣经 + 滚动摘要（自动；关闭或失败时用本地摘要兜底）
-        if (doBible) {
-          try {
-            await ctrl.progress(Math.min(98, pctFor(i, 0.8)), 'bible_update', `更新故事圣经与摘要：第 ${n} 章…`);
-            const bctrl = new AbortController();
-            control.abort = bctrl;
-            try {
-              await this.bibleService.updateFromChapter(projectId, { chapterId, source: 'auto_write', signal: bctrl.signal });
-            } finally { control.abort = null; }
-          } catch (err) {
-            if (control.cancelled) break;
-            warnings.push({ chapterId, step: 'story_bible', messages: [String(err?.message || err)] });
-            this.logger?.warn?.('自动连写：故事圣经更新失败，使用本地摘要兜底', { projectId, chapterId, code: err?.code, message: err?.message });
-            await this._localSummaryFallback(projectId, chapterId);
-          }
-        } else {
-          await this._localSummaryFallback(projectId, chapterId);
         }
         if (control.cancelled) break;
 

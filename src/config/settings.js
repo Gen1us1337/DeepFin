@@ -352,6 +352,10 @@ export function sanitizeSettingsPatch(patch) {
         for (const [k, v] of Object.entries(rawValue)) {
           if (k === 'autoStoryBible') secOut.autoStoryBible = checkBool(v, `creation.${k}`);
           else if (k === 'autoConsistency') secOut.autoConsistency = checkBool(v, `creation.${k}`);
+          else if (k === 'prevChapterContext') {
+            if (!['full', 'handoff'].includes(v)) throw invalid(`creation.${k}`, '只能是 full 或 handoff');
+            secOut.prevChapterContext = v;
+          }
           else throw invalid(`creation.${k}`, '未知设置项');
         }
         break;

@@ -574,6 +574,8 @@ export async function renderSettings(container, ctx) {
     const an = s.analysis || {}; const batch = an.batch || {};
     const mode = an.defaultMode === 'whole' ? 'whole' : 'chapter';
     const s1 = an.styleMetrics !== false; const s5 = Boolean(an.styleFit);
+    const prevMode = s.creation?.prevChapterContext === 'handoff' ? 'handoff' : 'full';
+    const autoConOn = s.creation?.autoConsistency !== false;
     const slimOn = an.slimContext !== false; const lenientOn = an.lenientQuoteDegrade !== false;
     const toggleRow = (field, on, titleHtml, titlePlain, desc) => `<div class="tone-row">
         <div class="row between top gap-10"><div><div class="tone-title">${titleHtml}</div><div class="tone-sub">${desc}</div></div>
@@ -606,6 +608,21 @@ export async function renderSettings(container, ctx) {
             ${toggleRow('styleFit', s5, `${icon('sliders')} S5 文风贴合度自评（style.fit）`, 'S5 文风贴合度自评（style.fit）', '开启后每次章节生成/改写自动评估（本地指标对比 + 可选 LLM 评审），章节视图显示评分与「重评」按钮；默认关闭。')}
             ${toggleRow('slimContext', slimOn, `${icon('zap')} 精简固定上下文（减少每章重复发送）`, '精简固定上下文（减少每章重复发送）', '开启时把全局口味摘要、本书补充、文笔硬指标摘要等固定信息压成短摘要再放入固定前缀（省 token；关闭则保持较详细注入）。默认开启。')}
             ${toggleRow('lenientQuoteDegrade', lenientOn, `${icon('shield')} 引文校验失败本地降级`, '引文校验失败本地降级', '开启：逐字校验不合格的引文只本地丢弃并标 degraded，不因此重试整章；仅 JSON 解析失败/空内容/缺章/网络或 5xx 重试（缺章只重试缺的章）。关闭：保持旧行为，降级章按 maxMapRetries 重试。默认开启。')}
+          </div>
+        </div>
+      </div>
+      <div class="field u-mt12"><label class="f-label">写作流程（v0.5.3） <span class="opt">creation.prevChapterContext · creation.autoConsistency</span></label>
+        <div class="settings-row2">
+          <div class="field"><label class="f-label">上一章上下文</label>
+            <div class="seg" role="tablist" aria-label="上一章上下文">
+              <button type="button" role="tab" aria-selected="${prevMode === 'full'}" class="${prevMode === 'full' ? 'active' : ''}" data-set-action="creation-prev-context" data-value="full">上一章全文（默认，最稳）</button>
+              <button type="button" role="tab" aria-selected="${prevMode === 'handoff'}" class="${prevMode === 'handoff' ? 'active' : ''}" data-set-action="creation-prev-context" data-value="handoff">续写交接卡（省 token）</button>
+            </div>
+            <div class="field-note">全文：把最近有正文的上一章全文（不截断）放进提示词；交接卡：用上一章同一次生成时抽出的给下一章交接卡，卡缺失/失效/格式坏自动回退全文；两种模式都不再重复发送最近原文锚点。即改即存，下一次写作生效。</div>
+          </div>
+          <div class="field"><label class="f-label">每章写完后自动一致性自检</label>
+            <div class="row gap-8 wrap"><button type="button" class="switch ${autoConOn ? 'on' : ''}" role="switch" aria-checked="${autoConOn}" aria-label="每章写完后自动一致性自检开关" data-set-action="creation-auto-consistency"></button><span class="small">${autoConOn ? '开启：全自动连写每章保存后排队后台自检，不挡下一章开写' : '关闭：可提速；仍可在章节视图手动点「一致性自检」'}</span></div>
+            <div class="field-note">自动连写不再自动更新故事圣经与摘要；需要时到创作台「故事圣经」抽屉点「更新故事圣经与摘要」手动全量更新。</div>
           </div>
         </div>
       </div>
@@ -1138,6 +1155,16 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     if (!btn || btn.disabled) return;
     const action = btn.dataset.setAction;
     if (action === 'analysis-mode') { await analysisSave({ analysis: { defaultMode: btn.dataset.value === 'whole' ? 'whole' : 'chapter' } }, '默认分析方式已保存'); return; }
+    if (action === 'creation-prev-context') {
+      const v = btn.dataset.value === 'handoff' ? 'handoff' : 'full';
+      await analysisSave({ creation: { prevChapterContext: v } }, '上一章上下文已设为「' + (v === 'handoff' ? '续写交接卡' : '上一章全文') + '」，下一次写作生效');
+      return;
+    }
+    if (action === 'creation-auto-consistency') {
+      const cur = s.creation?.autoConsistency !== false;
+      await analysisSave({ creation: { autoConsistency: !cur } }, '每章写完后自动一致性自检已' + (!cur ? '开启' : '关闭'));
+      return;
+    }
     if (action === 'analysis-toggle') {
       const field = ['styleFit', 'styleMetrics', 'slimContext', 'lenientQuoteDegrade'].includes(btn.dataset.field) ? btn.dataset.field : 'styleMetrics';
       const cur = field === 'styleFit' ? Boolean(s.analysis?.styleFit)
@@ -1274,7 +1301,7 @@ ${esc(baseUrl())}/projects/&lt;id&gt;/media/&lt;file&gt;.png?token=&lt;token&gt;
     if (!ctx.isActive()) return;
     s = settingsData.settings; appMeta = settingsData.app || null;
     catalog = catalogData || null;
-    version = health?.version || appMeta?.version || '0.5.0';
+    version = health?.version || appMeta?.version || '0.5.3';
     personas = personaList;
     syncApiForm();
   } catch (err) {

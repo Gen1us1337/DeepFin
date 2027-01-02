@@ -51,7 +51,8 @@ let slowAnalyze = false;
 let slowGlobal = false;
 let slowAuto = false;
 let slowOutline = false;
-const timing = { mapDelayMs: 0, globalDelayMs: 0, outlineDelayMs: 0 };
+let slowConsistency = false;
+const timing = { mapDelayMs: 0, globalDelayMs: 0, outlineDelayMs: 0, consistencyDelayMs: 0 };
 const slowHandler = async (rec, ctx2) => {
   if (rec.path === '/v1/chat/completions') {
     const sys = rec.body?.messages?.[0]?.content || '';
@@ -59,6 +60,7 @@ const slowHandler = async (rec, ctx2) => {
     if (slowGlobal && sys.includes('你是一位用户偏好分析师')) await sleep(timing.globalDelayMs || 700);
     if (slowAuto && sys.includes('你是一位小说写手')) await sleep(timing.autoDelayMs || 650); // 05 逐章正文：放慢以便点击暂停/继续/取消/一次性指令
     if (slowOutline && sys.includes('你是一位小说策划')) await sleep(timing.outlineDelayMs || 900); // v0.3.1：放慢大纲生成以便测试作品删除 409
+    if (slowConsistency && sys.includes('你是一位小说审校')) await sleep(timing.consistencyDelayMs || 1800); // v0.5.3：慢后台自检，验证不阻塞写作与「检查中…」
   }
   return creative.handler(rec, ctx2);
 };
@@ -752,6 +754,9 @@ try {
     await fill('#chatOverrideModel', `${chatTextCh.id}|deepseek-v4-pro`);
     await page.waitForExpression(`document.querySelector('#chatOverrideModel')?.value === ${js(`${chatTextCh.id}|deepseek-v4-pro`)}`, { timeoutMs: 4000, label: '本次模型已选' });
     await fill('#chatOverrideThink', '3');
+    // v0.5.1：快捷指令收进「快捷指令」浮层菜单，先展开再点
+    await click('[data-studio-action="toggle-quick-menu"]');
+    await page.waitForExpression(`document.querySelector('#chatQuickMenu [data-studio-action="quick-chip"][data-message="根据大纲写下一章"]')`, { timeoutMs: 4000, label: '快捷指令菜单展开' });
     await click('[data-studio-action="quick-chip"][data-message="根据大纲写下一章"]');
     await page.waitForExpression(`document.querySelector('.draft-card') && !document.querySelector('.typing-bubble')`, { timeoutMs: 15000, label: '写下一章草稿卡' });
     assert(state.chapterCalls > chapterCalls0, '应调用 05 章节生成 mock');
@@ -954,6 +959,7 @@ try {
   });
 
   await step('全自动连写：本次连写/写完后选项 → 开始 → 本章写完后取消/撤销 → 暂停 → 继续 → 立即取消 → 再次开始完成全部章节；全书导出 EPUB/MD-ZIP/TXT/MD', async () => {
+    slowConsistency = true; timing.consistencyDelayMs = 5000;
     await openStudioDrawer('settings');
     await click('#studioDrawerPanel [data-studio-action="set-pacing"][data-value="auto"]');
     await waitFor(async () => (await api(`/api/v1/projects/${uiProjectId}`)).body.data.project.pacing === 'auto', { timeoutMs: 6000, label: '切到全自动连写' });
@@ -1007,6 +1013,25 @@ try {
       return chs.length === 5 && chs.every((c) => c.hasContent) && aw.active === false;
     }, { timeoutMs: 45000, label: '全自动连写完成全部 5 章' });
     await page.waitForExpression(`document.querySelector('#studioCenter .auto-banner')?.innerText.includes('全部章节已写完') && !document.querySelector('#studioCenter .auto-banner [data-studio-action="auto-start"]')`, { timeoutMs: 10000, label: '连写完成后界面刷新（全部章节已写完）' });
+    // v0.5.3：后台一致性自检不阻塞下一章 → 章节抽屉显示「检查中…」→ 队列清空后自动刷新成结果
+    const cq0 = (await api(`/api/v1/projects/${uiProjectId}/consistency-queue`)).body.data;
+    const chsNow = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
+    assert(cq0.running || (cq0.pending && cq0.pending.length > 0), '自动连写结束后后台自检仍应在运行/排队（慢自检下不应被 await 阻塞）');
+    await openStudioDrawer('chapters');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel')?.innerText.includes('检查中…')`, { timeoutMs: 6000, label: '章节抽屉显示检查中' });
+    await closeStudioDrawer();
+    await waitFor(async () => {
+      const q = (await api(`/api/v1/projects/${uiProjectId}/consistency-queue`)).body.data;
+      const chs = (await api(`/api/v1/projects/${uiProjectId}/chapters`)).body.data.items;
+      // 第 1 章是此前手动写的（不参与自动连写）；其余 4 章由本次连写生成，都应各完成 1 次后台自检并绑定当前版本
+      return !q.running && (!q.pending || q.pending.length === 0) && chs.length === 5 && chs.filter((c) => c.consistencyVersionId && c.consistencyVersionId === c.currentVersionId).length >= 4;
+    }, { timeoutMs: 45000, label: '后台自检全部完成并写回结果' });
+    await openStudioDrawer('chapters');
+    await page.waitForExpression(`!document.querySelector('#studioDrawerPanel')?.innerText.includes('检查中…')`, { timeoutMs: 8000, label: '检查中标记消失' });
+    await closeStudioDrawer();
+    slowConsistency = false;
+    assert(chsNow.length === 5, '应有 5 章供后台自检');
+
     // 导出菜单：EPUB（真实触发下载）
     await page.waitForExpression(`!document.querySelector('#toastRoot .toast')`, { timeoutMs: 9000 }).catch(() => {});
     await click('[data-studio-action="toggle-export"]');
@@ -1030,6 +1055,39 @@ try {
     assert(names.some((n) => n.startsWith('OEBPS/images/')), 'EPUB 应打包章节插图');
     assert(names.filter((n) => /^OEBPS\/text\/chap-\d+\.xhtml$/.test(n)).length === 5, 'EPUB 应包含 5 章 XHTML');
     return { summary: '全自动连写：开始/暂停/继续/取消/重新开始完成 5 章（界面进度与状态刷新正常）；导出菜单触发 EPUB 下载；TXT/MD/MD-ZIP/EPUB 后端导出均为 5 章，EPUB 含目录/章节/插图' };
+  });
+
+  await step('v0.5.3 故事圣经抽屉：「更新故事圣经与摘要」全量后台任务（固定格式解析、摘要/圣经落盘、重复点击不堆积）', async () => {
+    const calls0 = state.bibleFullCalls || 0;
+    await openStudioDrawer('bible');
+    await page.waitForExpression(`document.querySelector('#studioDrawerPanel [data-studio-action="bible-full-update"]')`, { timeoutMs: 6000, label: '更新故事圣经与摘要按钮' });
+    const btnText = await textOf('#studioDrawerPanel [data-studio-action="bible-full-update"]');
+    assert(btnText.includes('更新故事圣经与摘要'), '按钮文案缺失：' + btnText);
+    await click('#studioDrawerPanel [data-studio-action="bible-full-update"]');
+    await waitFor(async () => state.bibleFullCalls > calls0, { timeoutMs: 8000, label: '全量更新调用模型' });
+    await waitFor(async () => {
+      const b = (await api(`/api/v1/projects/${uiProjectId}/story-bible`)).body.data.storyBible;
+      return b.characters.some((c) => c.name === '老邮差');
+    }, { timeoutMs: 12000, label: '全量更新落盘' });
+    await page.waitForExpression(`!document.querySelector('#studioDrawerPanel [data-studio-action="bible-full-update"]')?.disabled`, { timeoutMs: 12000, label: '全量更新完成按钮恢复' });
+    const b1 = (await api(`/api/v1/projects/${uiProjectId}/story-bible`)).body.data.storyBible;
+    const s1 = (await api(`/api/v1/projects/${uiProjectId}/summary`)).body.data.summary;
+    assert(s1.chapterSummaries.length === 5 && s1.bookSummary.includes('雾港邮局'), '全量摘要应覆盖全部 5 章');
+    assert(b1.characters.some((c) => c.name === '老邮差') && b1.world.entries.some((e) => e.title === '雾港邮局'), '全量圣经应含新人物与世界观条目');
+    const counts = { timeline: b1.timeline.length, world: b1.world.entries.length, fs: b1.foreshadowing.length, chars: b1.characters.length, history: b1.history.length };
+    // 再点一次：重新全量覆盖摘要 + 圣经去重（不堆积）
+    await click('#studioDrawerPanel [data-studio-action="bible-full-update"]');
+    await waitFor(async () => state.bibleFullCalls > calls0 + 1, { timeoutMs: 8000, label: '第二次全量更新调用模型' });
+    await waitFor(async () => {
+      const b = (await api(`/api/v1/projects/${uiProjectId}/story-bible`)).body.data.storyBible;
+      return b.history.length > counts.history;
+    }, { timeoutMs: 12000, label: '第二次全量更新落盘' });
+    const b2 = (await api(`/api/v1/projects/${uiProjectId}/story-bible`)).body.data.storyBible;
+    const s2 = (await api(`/api/v1/projects/${uiProjectId}/summary`)).body.data.summary;
+    assert(b2.timeline.length === counts.timeline && b2.world.entries.length === counts.world && b2.foreshadowing.length === counts.fs && b2.characters.length === counts.chars, '重复全量更新不应堆积时间线/世界观/伏笔/人物');
+    assert(s2.chapterSummaries.length === 5, '重复全量更新后摘要仍为 5 章');
+    await closeStudioDrawer();
+    return { summary: '全量更新按钮→后台任务→摘要覆盖 5 章+新人物老邮差/世界观落盘；重复点击时间线/世界观/伏笔/人物数量不堆积' };
   });
 
   await step('导入含图 EPUB：书库出现 → 展开章节看到原书插图（图片实际加载、图注显示）', async () => {
@@ -1627,6 +1685,25 @@ try {
     const an2 = await waitFor(async () => { const a = await readAn(); return a.clicheWords.length >= 50 ? a : false; }, { timeoutMs: 5000, label: '恢复默认词表' });
     assert(an2.clicheWords.length >= 50 && (await ev(`document.querySelector('#clicheWordsInput')?.value.split('\\n').length`)) === an2.clicheWords.length, '恢复默认后词表/文本域未同步');
     return { summary: `默认方式/阈值 1800↔1500/开关不丢阈值/并发 2↔3/S1 关开/S5 开启（保留）/词表 4 个↔默认 ${an2.clicheWords.length} 个 全部通过` };
+  });
+
+  await step('设置页 v0.5.3：上一章上下文（全文/交接卡）与每章写完后自动一致性自检开关（即改即存）', async () => {
+    const cardText = await textOf('#analysisBox');
+    for (const k of ['写作流程（v0.5.3）', '上一章上下文', '上一章全文（默认，最稳）', '续写交接卡（省 token）', '每章写完后自动一致性自检']) assert(cardText.includes(k), '分析选项缺少 ' + k);
+    assert(await exists('#analysisBox [data-set-action="creation-prev-context"][data-value="full"].active'), '上一章上下文默认应选中全文');
+    assert(await exists('#analysisBox [data-set-action="creation-auto-consistency"][aria-checked="true"]'), '自动一致性自检默认应开启');
+    const readCreation = async () => (await api('/api/v1/settings')).body.data.settings.creation;
+    await click('[data-set-action="creation-prev-context"][data-value="handoff"]');
+    await waitFor(async () => (await readCreation()).prevChapterContext === 'handoff', { timeoutMs: 5000, label: '上一章上下文=交接卡' });
+    assert(await exists('#analysisBox [data-set-action="creation-prev-context"][data-value="handoff"].active'), '交接卡选项应高亮');
+    await click('[data-set-action="creation-prev-context"][data-value="full"]');
+    await waitFor(async () => (await readCreation()).prevChapterContext === 'full', { timeoutMs: 5000, label: '上一章上下文回到全文' });
+    await click('[data-set-action="creation-auto-consistency"]');
+    await waitFor(async () => (await readCreation()).autoConsistency === false, { timeoutMs: 5000, label: '自动自检关闭' });
+    assert(await exists('#analysisBox [data-set-action="creation-auto-consistency"][aria-checked="false"]'), '关闭后开关 aria-checked=false');
+    await click('[data-set-action="creation-auto-consistency"]');
+    await waitFor(async () => (await readCreation()).autoConsistency === true, { timeoutMs: 5000, label: '自动自检恢复开启' });
+    return { summary: '上一章上下文 full↔handoff、自动一致性自检 开↔关 均即改即存并重渲染；默认 full/开' };
   });
 
   await step('创作台章节视图：S4 套路词检测（命中词+上下文）与 S5 文风贴合度评估/重评（开启时）', async () => {

@@ -112,3 +112,12 @@ npm run smoke:real
 ## v0.5.0 增补
 - version 0.5.0（package-lock 顶层与 packages[""].version 同步 0.5.0）；启动器 0.5.0.0、settings 兜底 0.5.0；依赖/脚本未变。
 
+## v0.5.1 增补
+- version 0.5.1（package-lock 顶层与 packages[""].version 同步 0.5.1）；启动器 0.5.1.0、settings 兜底 0.5.1、tests 版本断言 0.5.1；依赖/脚本未变。
+
+## v0.5.2 增补
+- version 0.5.2（package-lock 顶层与 packages[""].version 同步 0.5.2）；启动器 0.5.2.0；settings 兜底 0.5.2；tests 版本断言（api health、projects-api currentVersion/User-Agent）0.5.2；依赖/脚本未变。
+
+## v0.5.3 增补
+- `version` 0.5.2 → **0.5.3**（package-lock 同步）。scripts 未变（smoke:ui / smoke:desktop 等沿用；真实冒烟 `node tests/smoke/real-v053.mjs` 手动运行，不加 npm script）。
+

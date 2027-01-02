@@ -46,14 +46,24 @@ export class ConsistencyService {
     if (!chapterPlain.trim()) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, '该章节还没有正文，无法做一致性自检；请先生成或保存正文', { status: 400, details: { field: 'chapterId' } });
     }
+    const versionAtStart = chapter.currentVersionId || null;
     this.llm.ensureConfigured('consistency', override);
     const bible = await this.store.getBible(projectId);
     const summary = await this.store.getSummary(projectId);
     const taste = await buildTasteProfileText({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
     const recap = buildRecap({ chapters, summary, currentIndex: chapter.index });
+    // v0.5.3：省 token 自检——只给本章全文 + 本章大纲 + 前后各一章大纲要点 + 圣经/前情；不使用完整 230 章大纲
+    const outline = await this.store.getOutline(projectId).catch(() => null);
+    const flat = [];
+    for (const v of (outline && Array.isArray(outline.volumes) ? outline.volumes : [])) for (const c of (Array.isArray(v.chapters) ? v.chapters : [])) flat.push(c);
+    const byIndex = new Map(flat.map((c) => [Number(c.index), c]));
+    const prevCh = byIndex.get(Number(chapter.index) - 1) || null;
+    const nextCh = byIndex.get(Number(chapter.index) + 1) || null;
     const messages = buildConsistencyMessages({
-      chapterText: chapterPlain.slice(0, 12000),
+      chapterText: chapterPlain,
       chapterBrief: chapterBriefText(chapter),
+      prevChapterBrief: prevCh ? chapterBriefText(prevCh) : '',
+      nextChapterBrief: nextCh ? chapterBriefText(nextCh) : '',
       storyBible: formatStoryBibleText(bible, { maxChars: 5200 }),
       recap,
       tasteProfile: taste.text,
@@ -71,16 +81,24 @@ export class ConsistencyService {
       checkedAt,
       model: res.model || null,
       chapterId,
-      versionId: chapter.currentVersionId || null,
+      versionId: versionAtStart,
     };
+    // v0.5.3：后台自检完成时若章节 currentVersionId 已变（重写/编辑/回滚），结果丢弃不覆盖新版本状态
+    let applied = false;
+    let stale = false;
     await this.store.mutateChapters(projectId, (list) => {
       const ch = list.find((c) => c.id === chapterId);
-      if (ch) {
-        ch.consistency = result;
-        ch.updatedAt = ch.updatedAt || checkedAt;
-      }
+      if (!ch) { stale = true; return; }
+      if ((ch.currentVersionId || null) !== versionAtStart) { stale = true; return; }
+      ch.consistency = result;
+      ch.updatedAt = ch.updatedAt || checkedAt;
+      applied = true;
     });
+    if (stale) {
+      this.logger?.warn?.('一致性自检完成但章节版本已变化，结果已丢弃', { projectId, chapterId, versionId: versionAtStart });
+      return { ...result, applied: false, stale: true };
+    }
     this.logger?.info?.('一致性自检完成', { projectId, chapterId, ok: result.ok, issues: result.issues.length });
-    return result;
+    return { ...result, applied, stale: false };
   }
 }

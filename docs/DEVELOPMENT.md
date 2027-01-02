@@ -663,3 +663,41 @@ node tests/smoke/real-summarize-book.mjs --data tests/.tmp/verify-v021/data --bo
 - 真实模型 A/B：4 次 deepseek-flash 调用全部成功（`tests/smoke/real-ab-voice.mjs`；输入 old 2903/new 5466，输出 old 1350/new 1720 tokens；估算费用高峰合计 ¥0.0413；自动计数两版 0；新版落地动作/生活细节更具体）。
 - 构建：`tests/.tmp/build-v050/dist`（electron-builder nsis+portable x64、CSC 关闭签名、npmmirror 镜像）；三个 exe 复制到 `dist/` 成功（portable 80,580,228 B / c7fa2cf1…；Setup 87,974,843 B / 11f58211…；启动器 14,336 B / 8913e996… 0.5.0.0）；旧 0.4.x 文件保留，`dist/data` 与 `dist/.deepfin-runtime` 未动。截图共 121 张（105 浏览器/工作流 + 7 开发窗口 + 9 最终 exe）。
 
+---
+
+## §28 v0.5.1：输入区收紧 + 旧包清理 + 重打包
+
+- 改动：`public/js/pages/work.js`（`st.chatQuickOpen`、`quickMenuHtml()`、`renderChat()` 的 `.chat-tools-row`、`toggle-quick-menu` / Esc 处理、`chatOverrideHtml()` 的 aria/id）；`public/styles.app.css`（文末 v0.5.1 段）。
+- 版本：`package.json` / `package-lock.json` 0.5.1；`scripts/launcher/DeepFinLauncher.cs` 0.5.1.0；`public/js/pages/settings.js` 兜底 0.5.1；`tests/api.test.mjs`（/health）、`tests/projects-api.test.mjs`（currentVersion ×2）→ 0.5.1；`tests/ui/real-ui.mjs` 快捷菜单展开步骤。
+- 静态检查：`node --check public/js/pages/work.js`、`node --check public/js/pages/settings.js`、`node --check tests/ui/real-ui.mjs`、`node --check tests/api.test.mjs`、`node --check tests/projects-api.test.mjs` 全部 exit 0。
+- 构建（本轮按用户要求未运行 `npm test` / E2E / desktop-smoke / 截图 / 真实模型冒烟）：`electron-builder --win nsis portable --x64`，输出 `tests/.tmp/build-v051/dist`；启动器用 csc 编译 0.5.1.0；产物复制到 `dist/`（详见 `docs/RELEASE_NOTES_v0.5.1.md` 与 `docs/DESKTOP.md` §21）。
+- 清理：`dist` 删除旧 `DeepFin-0.4.2/0.4.3/0.5.0 portable` 与 `Setup`、`win-unpacked`、旧 `latest.yml`、`builder-debug.yml`；保留 `dist/data` 与 `dist/.deepfin-runtime`；`tests/.tmp` 删除 `build-v042`、`build-v043`、`build-v050`、`desktop-exe-v021`。
+- 文档：`docs/RELEASE_NOTES_v0.5.1.md`、CHANGELOG [0.5.1]、README、README-user（v0.5.1，锚点不变）、docs/FRONTEND.md §22、docs/DESKTOP.md §21、structure 8 份增补 + structures.md、design/UI-整体描述与设计稿提示词.md 同步。
+
+---
+
+## §29 v0.5.2：对话 AI 作品编辑工具 + 未确认大纲改写修复
+
+- 新增 `src/creation/chatTools.js`：白名单 8 工具（outline_read/outline_patch/outline_confirm/bible_read/bible_patch/chapters_list/chapter_read/characters_list）；局部补丁合并后调用既有 `OutlineService.updateOutline` / `BibleService.updateManual`；锁 outline/bible；自动连写 active 时拒绝修改类工具；错误返回 `{ok:false,error}`。
+- `src/creation/chatService.js`：`looksLikeWorkspaceEdit` + `detectIntent` 新增 `tools` 路由；`parseToolResponse`；`_chatWithTools`（最多 6 轮 / 180s，单次 maxTokens 4096 / timeout ≤120s，工具结果截断 16000 字回灌，失败回灌模型，不 500；工具已成功但模型失败/未 finish 时用 changes 合成兜底回复；collab 改大纲后未含「确认」则强制追加「大纲已修改，请确认后再写正文。」；assistant 消息 meta）；构造函数新增 `bibleService`。
+- `src/creation/prompts.js`：`CHAT_TOOLS_SYSTEM`（JSON 协议 + 8 工具使用教程/示例/修改规则）+ `buildChatToolsMessages`（只喂大纲概况，不塞整本大纲）；`CHAT_REPLY_SYSTEM` 轻量回复未改。
+- `src/app.js`：`new ChatService({... bibleService ...})`。
+- `public/js/pages/work.js`：`messagesHtml()` 渲染 `meta.changes` 回执标签；`public/styles.app.css` 新增 `.msg-tool-meta/.msg-tool-chip`。
+- 版本：package.json/package-lock 0.5.2；`scripts/launcher/DeepFinLauncher.cs` 0.5.2.0；settings 兜底 0.5.2；tests 断言 0.5.2（api health、projects-api currentVersion ×2、GitHub UA 正则）。
+- 测试：`node --test tests/chat-tools.test.mjs` 5/5；相关 5 文件 46 项（修 UA 后通过）；`npm test` **181/181 通过**（约 81.4s，最终代码重跑见日志 tests/.tmp/npm-test-v052-final.log）。按用户要求未运行 E2E、desktop-smoke、真实模型冒烟、截图。
+- 构建（新约定，仅 `--dir`）：`node node_modules/electron-builder/cli.js --win --x64 --dir --config.electronDist=node_modules/electron/dist --config.directories.output=tests/.tmp/build-v052/dist` → `win-unpacked`（主程序 FileVersion 0.5.2 / ProductVersion 0.5.2.0）；csc 启动器 0.5.2.0。
+- 复制/清理：dist 旧 `DeepFin-0.5.1-portable.exe`、`DeepFin-Setup-0.5.1.exe`、`DeepFin-Setup-0.5.1.exe.blockmap`、`latest.yml`、`builder-debug.yml` 已删除；`dist\.deepfin-runtime`（105 项）与 `dist\data` 未动。旧 `dist\win-unpacked` 的 `resources/app.asar` 被未知进程占用，删除/改名/覆盖失败（未强杀进程），因此新包放 `dist\win-unpacked-0.5.2`；启动器 `FindTarget` 改为在所有 `win-unpacked*` 中选 FileVersion 最高的主程序，并把新启动器 0.5.2.0 复制到 `dist\知鱼 DeepFin.exe`。
+
+## §30 v0.5.3：完整大纲无损 + 交接卡 + 后台自检 + 手动全量圣经与摘要
+
+- 代码：新增 `src/creation/handoff.js`、`src/creation/bibleUpdateFormat.js`、`src/creation/consistencyQueue.js`；修改 `src/creation/{context,prompts,chapterService,consistencyService,autoWriteService,bibleService}.js`、`src/app.js`、`src/api/routes.{creation,projects}.js`、`src/config/{defaults,settings}.js`、`public/js/pages/{settings,work}.js`。
+- 记忆版数据流：
+  - 写章/编辑：`ChapterService._buildContexts` → fullOutline/prevContext/voiceCards/pointer → `buildChapterMessages/buildEditMessages`（稳定前缀 → 边界行 → 动态区，用户要求末尾）→ 模型回复 `splitChapterResponse` → 正文进版本；`_commit` 绑定 version.handoff & chapter.handoff。
+  - 自检：`AutoWriteService._run` 每章后 `consistencyQueue.enqueue`（不 await）→ worker 串行 `checkChapter`（只给本章全文+本章/前后章大纲要点+圣经/前情）→ `mutateChapters` 校验 currentVersionId==versionAtStart 才写回；前端轮询 `GET /consistency-queue`。
+  - 全量圣经：故事圣经抽屉按钮 → `POST /story-bible/full-update` → `BibleService.startFullUpdate`（tasks active 检查/锁）→ `_runFullUpdate`（完整大纲+全量已写正文全文+现有圣经/摘要 → llm.chat → `parseBibleFullUpdateText` 失败 502 不落盘 → summary 覆盖 + mergeBibleUpdate source=full_update 本地去重）。
+- 版本：package.json/package-lock 0.5.3；启动器 `scripts/launcher/DeepFinLauncher.cs` 0.5.3.0（保留 v0.5.2 PORTABLE_EXECUTABLE_DIR/旧内核 --no-sandbox/FindTarget 最高版本逻辑）；settings 兜底 0.5.3；tests 版本断言 0.5.3（api health、projects-api currentVersion ×2、GitHub UA 正则）。
+- 测试：新增 `tests/v053-upgrade.test.mjs` 6 用例；`tests/helpers.mjs` 05/08 mock 追加 `mockHandoffCard`、新增全量圣经 mock；更新 projects-api/token-saving/v050-voice 断言。全量 `npm test` **187/187 通过**（`tests/.tmp/npm-test-v053-b.log`，85.1s）。
+- E2E：`tests/ui/real-ui.mjs` 新增设置页 v0.5.3 步骤、慢自检（`slowConsistency`/5s）检查中…→写回断言、全量圣经按钮落盘/重复不堆积步骤；浏览器 E2E 结果记录 `tests/.tmp/e2e-v053-*.log`。
+- 真实冒烟：新增 `tests/smoke/real-v053.mjs`（仅 LLM_*、去 EMBEDDING_*、隔离 tests/.tmp/smoke-v053-*、port 0、结果 tests/.tmp/v053-real-smoke-result.json），步骤见 `structure/tests/smoke-real-v053.md`。
+- 打包：阶段一 `electron-builder --win --x64 --dir` 输出 `tests/.tmp/build-v053/dist` → 复制 `dist/win-unpacked-0.5.3`；`node scripts/build-launcher.mjs` 覆盖 `dist/知鱼 DeepFin.exe`；真机启动验证（隔离副本或确认端口空闲）。阶段二 `--win nsis portable --x64` 产出便携/Setup 复制到 dist。不触碰 `dist/data`、`dist/.deepfin-runtime`；旧 `win-unpacked-0.5.2`/锁住的旧 `win-unpacked` 删不掉跳过并说明。
+- 文档：CHANGELOG [0.5.3]、docs/RELEASE_NOTES_v0.5.3.md、README、README-user（v0.5.3，标题锚点不变）、docs/API.md、docs/FRONTEND.md §24、docs/DEVELOPMENT.md §30、docs/DESKTOP.md §23、structure 新增 5 + 增补 21、structures.md（177 份）。

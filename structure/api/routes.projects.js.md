@@ -77,3 +77,6 @@ registerProjectRoutes(router, services);
 - `POST /api/v1/projects/:id/scene-description` body 透传至 `artService.generateSceneDescription`，支持 `chapterIds`（≤5、去重、超 5/非法 400、不存在 404、兼容旧 chapterId，合并后 ≤5）；返回新增 chapterIds。
 - `POST /api/v1/projects/:id/images/generate`、character 旧生图接口内部均单张（n:1）；路由形状不变。
 
+## v0.5.3 增补
+- 新增 `GET /api/v1/projects/:id/consistency-queue`：校验项目存在，返回 `services.consistencyQueue.getStatus(id)`；无队列时兜底 `{ running:null, pending:[], lastResult:null, lastError:null }`。前端轮询用于「检查中…」与完成刷新。
+

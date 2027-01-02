@@ -81,3 +81,15 @@ npm.cmd test
 - 人物形象图旧接口断言 `batch_size=1`（每次单张）。
 - 新增「全自动连写 limit/after 校验与默认值；limit=1 写完本章暂停→继续开启新一批（计数清零）；limit 超剩余按剩余」与「after=cancel 达到 limit 优雅结束；跳过已有章不计数；一次性写完本章后暂停/取消/撤销；立即取消仍中断（stopReason=user-cancel）」；断言 state/result 字段 limit/after/batchWritten/writtenThisRun/limitReached/afterChapterAction/stopReason；旧 autowrite.json 兼容。
 
+## v0.5.1 增补
+- 更新检查相关断言 `currentVersion` 由 `0.5.0` 更新为 `0.5.1`（两处；fake latest 仍为 `0.6.0`，hasUpdate=true 与错误回退分支不变）；本轮未运行测试。
+
+## v0.5.2 增补
+- 更新检查相关断言：`currentVersion` 0.5.1→0.5.2（两处）；GitHub 请求 User-Agent 正则 `/^DeepFin\/0\.5\.2/`；fake latest 仍 0.6.0。本轮运行通过。
+
+## v0.5.3 增补
+- 版本/UA 断言更新：currentVersion=0.5.3、User-Agent 正则 `/^DeepFin\/0\.5\.3/`。
+- 「全自动连写」用例改名并更新语义：任务完成后轮询 `/consistency-queue` 至空闲（lastResult 存在）→ `state.consistencyCalls===2`、`state.bibleUpdateCalls===0`；不再断言自动写 bible/summary（summary.chapterSummaries 为 0、bible 无 auto_write history）；章节 consistencyOk 仍 true。
+- 关闭写后步骤用例：只关闭 `autoConsistency:false`（不再设 autoStoryBible），连写完成后等待 120ms，断言队列 lastResult=null、consistency/bible 调用未增、summary.chapterSummaries 为 0（无本地摘要兜底）、章节 consistencyOk 全 null；最后恢复 autoConsistency:true。
+- 新增覆盖位于 `tests/v053-upgrade.test.mjs`（见该文档）。
+

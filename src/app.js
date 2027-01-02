@@ -37,6 +37,7 @@ import { BibleService } from './creation/bibleService.js';
 import { OutlineService } from './creation/outlineService.js';
 import { ChapterService } from './creation/chapterService.js';
 import { ConsistencyService } from './creation/consistencyService.js';
+import { ConsistencyQueue } from './creation/consistencyQueue.js';
 import { ChatService } from './creation/chatService.js';
 import { CharacterService } from './creation/characterService.js';
 import { ProjectImageService } from './creation/projectImages.js';
@@ -162,15 +163,16 @@ export async function createApp(options = {}) {
   await projectStore.init();
   const imageLibrary = new ProjectImageService({ store: projectStore, settings, logger, now });
   const projectService = new ProjectService({ store: projectStore, globalTaste, bookStore, logger, imageLibrary, now });
-  const bibleService = new BibleService({ store: projectStore, llm, settings, lock, logger, now });
+  const bibleService = new BibleService({ store: projectStore, llm, settings, lock, tasks, logger, now });
   const outlineService = new OutlineService({ store: projectStore, llm, settings, globalTaste, bookStore, bibleService, tasks, lock, logger, now });
   const chapterService = new ChapterService({ store: projectStore, llm, settings, globalTaste, bookStore, exampleSearch, outlineService, lock, logger, imageLibrary, now });
   const consistencyService = new ConsistencyService({ store: projectStore, llm, globalTaste, bookStore, logger, now });
-  const chatService = new ChatService({ store: projectStore, llm, settings, globalTaste, bookStore, chapterService, personaService, outlineService, lock, logger, now });
+  const consistencyQueue = new ConsistencyQueue({ consistencyService, logger, now });
+  const chatService = new ChatService({ store: projectStore, llm, settings, globalTaste, bookStore, chapterService, personaService, outlineService, bibleService, lock, logger, now });
   const characterService = new CharacterService({ store: projectStore, llm, settings, image, lock, logger, imageLibrary, now });
   // 画图工坊（里程碑 5）：场景描述（LLM）+ 画图（ImageAdapter）+ 图片入库 + 人物形象图联动 + 插入章节
   const artService = new ArtService({ store: projectStore, llm, settings, image, logger, imageLibrary, chapterService, characterService, now });
-  const autoWriteService = new AutoWriteService({ store: projectStore, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, logger, now });
+  const autoWriteService = new AutoWriteService({ store: projectStore, tasks, chapterService, consistencyService, bibleService, outlineService, settings, llm, lock, consistencyQueue, logger, now });
 
   // ---------- 自动更新检查（只检查，不下载/覆盖；可用环境变量关闭启动检查或改写地址） ----------
   const updateChecker = new UpdateChecker({
@@ -188,7 +190,7 @@ export async function createApp(options = {}) {
     llm, embedding, image,
     examplesStore, exampleSearch, globalTaste, questionnaire, profileVersions, analyzer, demo,
     personaStore, personaService,
-    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, chatService, characterService, autoWriteService, imageLibrary, artService,
+    projectStore, projectService, bibleService, outlineService, chapterService, consistencyService, consistencyQueue, chatService, characterService, autoWriteService, imageLibrary, artService,
     updateChecker,
   };
 

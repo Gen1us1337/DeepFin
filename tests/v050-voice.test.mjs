@@ -65,9 +65,10 @@ test('v0.5.0 去 AI 味 P0/P1：buildChapterMessages / buildEditMessages 注入�
   for (const leak of ['要有雨夜反转', '口味档案文本', '最近原文锚点']) assert.ok(!sys.includes(leak), `固定 system 不应注入易变内容：${leak}`);
   for (const s of ['【避免套路词 / AI 腔】', '眼中闪过一丝', '【避免 AI 味句式', '不是……而是……', '这一刻…… / 终于明白……']) assert.ok(user.includes(s), `章节 user 缺少避免约束：${s}`);
   assert.ok(user.includes('人物口吻卡（写对话前先默读；遮住名字也要分得出是谁）') && user.includes('林晚｜口吻：短句、话少'));
-  assert.ok(user.includes('最近原文锚点（只学节奏、断句、用词与对话标签方式；不抄内容、不写金句；易变）') && user.includes('上一章结尾原文……'));
-  assert.ok(user.indexOf('出场人物卡') < user.indexOf('人物口吻卡') && user.indexOf('人物口吻卡') < user.indexOf('相关伏笔'));
-  assert.ok(user.indexOf('前情摘要') < user.indexOf('最近原文锚点') && user.indexOf('最近原文锚点') < user.indexOf('检索到的口味例句'));
+  assert.ok(user.includes('最近原文锚点（只学节奏、断句、用词与对话标签方式；不抄内容、不写金句；易变；仅在未使用上一章全文时提供）') && user.includes('上一章结尾原文……'));
+  // v0.5.3：口吻卡进入稳定前缀；动态区顺序为 出场人物卡→相关伏笔→例句→前情→最近原文锚点
+  assert.ok(user.indexOf('人物口吻卡') < user.indexOf('出场人物卡') && user.indexOf('出场人物卡') < user.indexOf('相关伏笔'));
+  assert.ok(user.indexOf('检索到的口味例句') < user.indexOf('前情摘要') && user.indexOf('前情摘要') < user.indexOf('最近原文锚点'));
   assert.ok(user.indexOf('用户当前要求（最高优先级，位于末尾）') > user.indexOf('最近原文锚点'));
 
   const ed = buildEditMessages({
@@ -80,13 +81,14 @@ test('v0.5.0 去 AI 味 P0/P1：buildChapterMessages / buildEditMessages 注入�
   assert.ok(esys.includes('先读【待处理正文】最后约 1200 字与【最近原文锚点】') && esys.includes('开头不要重新起一段总结、天气或心情'));
   for (const leak of ['继续写-易变要求', '故事圣经文本-易变标记', '前情-易变标记', '口味档案-易变标记', '待处理正文最后一段-易变标记']) assert.ok(!esys.includes(leak), `编辑 system 不应注入易变内容：${leak}`);
   assert.ok(euser.includes('【人物口吻卡】') && euser.includes('周叙白｜口吻：句子短、爱反问'));
-  assert.ok(euser.includes('最近原文锚点（只学节奏、断句、用词与对话标签方式；不抄内容、不写金句；易变）') && euser.includes('上一章原文……'));
+  assert.ok(euser.includes('最近原文锚点（只学节奏、断句、用词与对话标签方式；不抄内容、不写金句；仅在未使用上一章上下文时提供）') && euser.includes('上一章原文……'));
   assert.ok(euser.includes('待处理正文（续写时以最后约 1200 字为衔接重点）：'));
   assert.ok(euser.includes('【避免 AI 味句式') && euser.includes('淡淡'));
   // 缺省仍注入缺省占位与默认句式避免约束（旧调用不报错）
   const ch0 = buildChapterMessages({ userRequest: 'x', modeLabel: '原创参照', chapterBrief: 'b', targetWords: 1000 });
   assert.ok(ch0[1].content.includes('（暂无人物口吻卡；按出场人物卡与故事圣经把握各自口吻）'));
-  assert.ok(ch0[1].content.includes('（暂无已写正文；本章为第一章，按大纲与人物口吻卡发挥）'));
+  assert.ok(ch0[1].content.includes('（未提供最近原文锚点）'));
+  assert.ok(ch0[1].content.includes('（本章为第一章或前文尚无正文，无上一章上下文）'));
   assert.ok(ch0[1].content.includes('【避免 AI 味句式'));
 });
 

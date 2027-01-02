@@ -14,8 +14,9 @@ import {
   buildTasteProfileText, projectUsesSampleTaste, buildRecap, formatStoryBibleText, buildOnstageCharactersText,
   buildRelevantForeshadowingText, buildWorldRulesText, retrieveExamples, formatExamplesForPrompt,
   loadSourceBook, buildFanficChapterSourceRefs, chapterBriefText, buildPovStylesContext,
-  buildCharacterVoiceCards, buildRecentAnchor,
+  buildCharacterVoiceCards, buildRecentAnchor, formatOutlineComplete, buildStableVoiceCards, formatCurrentChapterPointer,
 } from './context.js';
+import { buildPrevChapterContext, splitChapterResponse } from './handoff.js';
 import { inferSceneTypeFromText } from '../taste/sceneTypes.js';
 import { scanClicheWords, avoidWordsForText } from '../taste/clicheWords.js';
 import { evaluateStyleFit } from '../taste/styleFit.js';
@@ -100,7 +101,7 @@ export class ChapterService {
         id: c.id, index: c.index, volumeTitle: c.volumeTitle || '', title: c.title,
         goal: c.goal || '', status: c.status, wordCount: c.wordCount || 0, targetWords: c.targetWords,
         hasContent: Boolean(c.content && c.content.trim()), currentVersionId: c.currentVersionId || null,
-        consistencyOk: c.consistency ? Boolean(c.consistency.ok) : null, updatedAt: c.updatedAt,
+        consistencyOk: c.consistency ? Boolean(c.consistency.ok) : null, consistencyVersionId: c.consistency?.versionId || null, updatedAt: c.updatedAt,
       })),
     };
   }
@@ -114,24 +115,26 @@ export class ChapterService {
   }
 
   /** 准备 05/08 所需上下文（口味档案、圣经、前情、例句、同人原书素材）。 */
-  async _buildContexts(project, chapter, chapters, bible, summary, userRequest, { forEdit = false } = {}) {
+  async _buildContexts(project, chapter, chapters, bible, summary, userRequest, { forEdit = false, outline = null } = {}) {
     // 发往 LLM 的正文一律为纯文本（去掉插图标记行；图注不计字数、不参与写作/检索提示词）
     const plainChapters = (chapters || []).map((c) => ({ ...c, content: extractPlainText(c.content || '') }));
     const plainChapter = { ...chapter, content: extractPlainText(chapter.content || '') };
     const taste = await buildTasteProfileText({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
-    const recap = buildRecap({ chapters: plainChapters, summary, currentIndex: plainChapter.index });
-    // v0.5.0 去 AI 味 P0：人物口吻卡 + 最近原文锚点（只放 user 尾部，不改固定 system 前缀）
-    const voiceCards = buildCharacterVoiceCards(bible, plainChapter, userRequest);
-    const recentAnchor = buildRecentAnchor({ chapters: plainChapters, currentIndex: plainChapter.index, maxChars: forEdit ? 1800 : 2400 });
+    const prevMode = this.settings.getEffective().creation?.prevChapterContext === 'handoff' ? 'handoff' : 'full';
+    const prevContext = buildPrevChapterContext({ chapters: plainChapters, currentIndex: plainChapter.index, mode: prevMode });
+    const recap = buildRecap({ chapters: plainChapters, summary, currentIndex: plainChapter.index, omitPreviousText: prevContext.used !== 'none' });
+    // v0.5.3：稳定口吻卡（只依赖故事圣经，可进入缓存前缀）；使用上一章上下文时去掉 recentAnchor 避免重复
+    const voiceCards = buildStableVoiceCards(bible);
+    const recentAnchor = prevContext.used === 'none' ? buildRecentAnchor({ chapters: plainChapters, currentIndex: plainChapter.index, maxChars: forEdit ? 1800 : 2400 }) : '';
     const bibleText = formatStoryBibleText(bible, { maxChars: 5600 });
+    const fullOutline = formatOutlineComplete(outline);
+    const currentChapterPointer = formatCurrentChapterPointer(plainChapter, plainChapter.targetWords || project.chapterLength || 2500);
     const query = `${chapter.title} ${chapter.goal || ''} ${chapter.keyEvent || ''} ${userRequest || ''}`.trim();
     const includeSample = await projectUsesSampleTaste({ project, globalTaste: this.globalTaste, bookStore: this.bookStore });
     const limit = clamp(Number(this.settings.getEffective().retrieval?.exampleLimit) || 4, 2, 4);
-    // S3：按当前章大纲/场景优先检索同场景例句（无匹配自动回退通用检索）
     const sceneType = inferSceneTypeFromText(`${chapter.title || ''} ${chapter.goal || ''} ${chapter.keyEvent || ''} ${userRequest || ''}`);
     const ex = await retrieveExamples({ exampleSearch: this.exampleSearch, query, limit, includeSample, sceneType });
     const examplesText = formatExamplesForPrompt(ex.items);
-    // S6：当前章/大纲/视角提到某视角或角色名时注入其口吻特征与例句
     const povText = await buildPovStylesContext({ project, chapter, userRequest, bookStore: this.bookStore }).catch(() => '');
     let sourceRefs = '';
     if (project.writingMode === 'fanfic' && project.fanficSourceBookId) {
@@ -139,7 +142,7 @@ export class ChapterService {
       if (sourceBook) sourceRefs = buildFanficChapterSourceRefs({ sourceBook, query, maxChars: forEdit ? 1200 : 1700 });
     }
     return {
-      tasteText: taste.text + (taste.warnings.length ? `\n（档案提示：${taste.warnings.join('；')}）` : '') + (povText ? `\n\n${povText}` : ''),
+      tasteText: taste.text + (taste.warnings.length ? `\n（档案提示：${taste.warnings.join('；')}）` : ''),
       povText, sceneType: sceneType || null,
       tasteWarnings: taste.warnings,
       recap, bibleText, examples: ex, examplesText, sourceRefs,
@@ -147,6 +150,7 @@ export class ChapterService {
       voiceCards, recentAnchor,
       foreshadowingText: buildRelevantForeshadowingText(bible, chapter),
       worldRules: buildWorldRulesText(bible),
+      fullOutline, prevContext, currentChapterPointer,
     };
   }
 
@@ -155,8 +159,8 @@ export class ChapterService {
   }
 
   /** 05：按大纲生成整章正文（内部方法，不落盘）。 */
-  async _generateText({ project, chapter, chapters, bible, summary, instructions, signal, override = null }) {
-    const ctx = await this._buildContexts(project, chapter, chapters, bible, summary, instructions, { forEdit: false });
+  async _generateText({ project, chapter, chapters, bible, summary, outline = null, instructions, signal, override = null }) {
+    const ctx = await this._buildContexts(project, chapter, chapters, bible, summary, instructions, { forEdit: false, outline });
     const targetWords = chapter.targetWords || project.chapterLength || 2500;
     const anCfg = this.settings.getEffective().analysis || {};
     const avoidWords = avoidWordsForText([chapter.goal || '', chapter.keyEvent || '', chapter.title || ''].join('\n'), anCfg.clicheWords, { max: 20 });
@@ -177,6 +181,7 @@ export class ChapterService {
       avoidWords,
       characterVoiceCards: ctx.voiceCards,
       recentAnchor: ctx.recentAnchor,
+      fullOutline: ctx.fullOutline, storyBible: ctx.bibleText, prevChapterContext: ctx.prevContext.text, currentChapterPointer: ctx.currentChapterPointer, povStyles: ctx.povText,
     });
     // deepseek-flash 为思考型模型：max_tokens 含 reasoning，按目标字数 ×3 + 2000 估算并保底 4096（实测 3200 只写出约一半字数）
     const res = await this._chatText(messages, {
@@ -187,20 +192,26 @@ export class ChapterService {
       taskId: 'chapter.write',
       override,
     });
-    const content = stripHeadingOnly(res.content, chapter.title);
+    const split = splitChapterResponse(res.content);
+    const content = stripHeadingOnly(split.body, chapter.title);
     if (!content) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回章节正文', { status: 502 });
+    const warnings = [];
+    if (ctx.prevContext?.warning) warnings.push(ctx.prevContext.warning);
+    if (split.warning) warnings.push(split.warning);
     return {
-      content, actualAction: 'generate', model: res.model,
+      content, actualAction: 'generate', model: res.model, handoff: split.handoff || null, warnings,
       meta: {
         examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings,
         sceneType: ctx.sceneType || null, examplesSceneTypeMatched: ctx.examples.sceneTypeMatched ?? 0, povStylesInjected: Boolean(ctx.povText),
         voiceCardsInjected: Boolean(ctx.voiceCards), recentAnchorChars: (ctx.recentAnchor || '').length,
+        outlineChars: (ctx.fullOutline || '').length, prevContextUsed: ctx.prevContext?.used || 'none', prevContextFallback: Boolean(ctx.prevContext?.fallback),
+        handoffValid: Boolean(split.handoff),
       },
     };
   }
 
   /** 08：续写 / 重写 / 扩写 / 润色（内部方法，不落盘）。 */
-  async _editText({ project, chapter, chapters, bible, summary, operation, instructions, signal, override = null }) {
+  async _editText({ project, chapter, chapters, bible, summary, outline = null, operation, instructions, signal, override = null }) {
     const operationLabel = OPERATION_LABELS[operation];
     const oldRaw = String(chapter.content || '').trim();
     // 发往模型的是纯文本（不含插图标记）；续写保留原正文（含图），其余操作完成后把原插图标记保留在结果末尾
@@ -208,7 +219,7 @@ export class ChapterService {
     if (!oldContent) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, `该章节还没有正文，无法「${operationLabel}」；请先生成章节`, { status: 400, details: { field: 'chapterId' } });
     }
-    const ctx = await this._buildContexts(project, chapter, chapters, bible, summary, instructions, { forEdit: true });
+    const ctx = await this._buildContexts(project, chapter, chapters, bible, summary, instructions, { forEdit: true, outline });
     const parsedLen = parseLengthHint(instructions);
     let targetText;
     let lengthHint;
@@ -245,20 +256,25 @@ export class ChapterService {
       avoidWords,
       characterVoiceCards: ctx.voiceCards,
       recentAnchor: ctx.recentAnchor,
+      fullOutline: ctx.fullOutline, prevChapterContext: ctx.prevContext.text, currentChapterPointer: ctx.currentChapterPointer, povStyles: ctx.povText, storyBible: ctx.bibleText,
     });
     const res = await this._chatText(messages, {
       maxTokens, temperature: operation === 'polish' ? 0.5 : 0.75, signal, label: `章节编辑（${operationLabel}）`,
       taskId: 'chapter.revise', override,
     });
     const warnings = [];
+    if (ctx.prevContext?.warning) warnings.push(ctx.prevContext.warning);
+    const split = splitChapterResponse(res.content);
+    if (split.warning) warnings.push(split.warning);
+    const handoff = split.handoff || null;
     let content;
     if (operation === 'continue') {
-      const part = stripHeadingOnly(res.content, '');
+      const part = stripHeadingOnly(split.body, '');
       if (!part) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回续写内容', { status: 502 });
       // 模型偶尔会重复整段前文：去掉与前文末尾完全重合的开头（简单防重）；旧正文（含插图标记）原样保留在前
       content = `${oldRaw}\n\n${extractPlainText(part)}`.trim();
     } else {
-      content = stripHeadingOnly(res.content, chapter.title);
+      content = stripHeadingOnly(split.body, chapter.title);
       if (!content) throw new AppError(ErrorCodes.MODEL_BAD_RESPONSE, '模型未返回编辑后的正文', { status: 502 });
       // 保留原章节的插图标记（重新附在结果末尾；可在章节编辑模式里移动位置/删除）
       content = preserveImagesAfterEdit(content, oldRaw);
@@ -272,11 +288,13 @@ export class ChapterService {
       }
     }
     return {
-      content, actualAction: operation, model: res.model, warnings,
+      content, actualAction: operation, model: res.model, warnings, handoff,
       meta: {
         examplesMode: ctx.examples.mode || null, examplesUsed: ctx.examples.items?.length || 0, tasteWarnings: ctx.tasteWarnings,
         sceneType: ctx.sceneType || null, examplesSceneTypeMatched: ctx.examples.sceneTypeMatched ?? 0, povStylesInjected: Boolean(ctx.povText),
         avoidWords: avoidWords.length, voiceCardsInjected: Boolean(ctx.voiceCards), recentAnchorChars: (ctx.recentAnchor || '').length,
+        outlineChars: (ctx.fullOutline || '').length, prevContextUsed: ctx.prevContext?.used || 'none', prevContextFallback: Boolean(ctx.prevContext?.fallback),
+        handoffValid: Boolean(handoff),
       },
     };
   }
@@ -284,7 +302,7 @@ export class ChapterService {
   /**
    * 写入章节 + 新版本（必须在章节锁内调用）。
    */
-  async _commit({ project, chapterId, content, action, instructions, model, versionMeta = {} }) {
+  async _commit({ project, chapterId, content, action, instructions, model, versionMeta = {}, handoff = null }) {
     const nowIso = this.now().toISOString();
     // 服务端统一清理插图标记：只保留属于本项目图片库的 img: 引用（失效的移除）
     const sanitized = await this._sanitizeContent(project.id, content);
@@ -305,6 +323,10 @@ export class ChapterService {
       parentVersionId: last?.versionId || null,
       ...versionMeta,
     };
+    if (handoff && handoff.valid !== false) {
+      version.handoff = { ...handoff, valid: true, versionId: version.versionId, createdAt: nowIso, stale: false };
+      delete version.handoff.warnings;
+    }
     let updatedChapter = null;
     await this.store.mutateChapters(project.id, (chapters) => {
       const ch = chapters.find((c) => c.id === chapterId);
@@ -315,6 +337,7 @@ export class ChapterService {
       ch.status = 'draft';
       ch.currentVersionId = version.versionId;
       ch.consistency = null;
+      ch.handoff = version.handoff || null; // v0.5.3：交接卡随版本绑定；无卡/解析失败时清空（下一章回退全文）
       ch.styleFit = null; // 正文已变化：旧贴合度评分失效（开启 S5 时生成后会重新评估）
       ch.updatedAt = nowIso;
       ch.generatedAt = ch.generatedAt || nowIso;
@@ -363,15 +386,15 @@ export class ChapterService {
       if (action === 'generate' || (action !== 'generate' && !hasContent && action === 'continue')) {
         // 生成整章（continue 且无正文时按整章生成处理）
         actualAction = 'generate';
-        result = await this._generateText({ project, chapter, chapters, bible, summary, instructions, signal, override });
+        result = await this._generateText({ project, chapter, chapters, bible, summary, outline, instructions, signal, override });
       } else if (!hasContent) {
         throw new AppError(ErrorCodes.VALIDATION_ERROR, `该章节还没有正文，无法「${OPERATION_LABELS[action]}」；请先生成章节`, { status: 400, details: { field: 'chapterId' } });
       } else {
-        result = await this._editText({ project, chapter, chapters, bible, summary, operation: action, instructions, signal, override });
+        result = await this._editText({ project, chapter, chapters, bible, summary, outline, operation: action, instructions, signal, override });
       }
       const committed = await this._commit({
         project, chapterId, content: result.content, action: actualAction, instructions, model: result.model,
-        versionMeta: { meta: result.meta },
+        handoff: result.handoff || null, versionMeta: { meta: result.meta },
       });
       // S5：开启 analysis.styleFit 时，每次章节生成/改写后自动评估文风贴合度（只写 chapter.styleFit，不改正文/版本）
       let styleFit = null; let styleFitError = null;
@@ -486,6 +509,7 @@ export class ChapterService {
           next.wordCount = wordCount;
           next.currentVersionId = version.versionId;
           next.consistency = null;
+          next.handoff = null; // v0.5.3：手动编辑正文后旧交接卡立即作废
           if (patch.status === undefined) next.status = 'draft';
         }
       }

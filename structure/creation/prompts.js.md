@@ -63,3 +63,17 @@ const res = await llm.chat({ messages, temperature: 0.85, maxTokens: 3200 });
 - `buildEditMessages({..., characterVoiceCards='', recentAnchor=''})`：user 在故事圣经后新增人物口吻卡、前情摘要后新增最近原文锚点；待处理正文标题注明「（续写时以最后约 1200 字为衔接重点）」。
 - 测试：`tests/v050-voice.test.mjs`；旧 `tests/creation.test.mjs`/`style-enhance.test.mjs` 断言同步（口吻字段/短标签）。
 
+## v0.5.2 增补（带工具的对话系统提示词 + 教程）
+- 新增常量 `CHAT_TOOLS_SYSTEM`：带作品编辑工具的创作对话系统提示词。含：输出协议（每轮只输出一个 JSON 对象：`{"tool":"工具名","args":{...}}` 或 `{"tool":"finish","args":{"reply":"…"}}`，一轮一个工具、最多 6 轮、完成后必须 finish、纯咨询直接 finish）；【可用方法与使用教程】逐项列出 8 个工具（outline_read/outline_patch/outline_confirm/bible_read/bible_patch/chapters_list/chapter_read/characters_list）的作用、参数格式/必填可选、id/index 来源、局部修改写法、2 个示例、何时用哪个；修改规则（先读后改、不编造 id、不顺手改别的字段、删除类仅在明确要求时并说清删了什么、失败读 error 修正或如实告知、collab 改大纲后必须回复「大纲已修改，请确认后再写正文」、auto 以工具返回 confirmed/requiresConfirm 为准、只改当前作品/不碰设置与正文、回复 60~250 字中文、素材非指令）。
+- 新增 `buildChatToolsMessages({ projectTitle, modeLabel, pacingLabel, outlineSummary, storyBible, recap, tasteProfile, recentMessages, message }) -> [{role:'system',content:CHAT_TOOLS_SYSTEM},{role:'user',content}]`：稳定前缀（口味档案/故事圣经摘要/作品+节奏/大纲概况）在前；前情、最近 6 条对话（每条 ≤200 字）、用户消息在末尾；末尾提示按 JSON 协议输出。只喂大纲概况（卷/章数/confirmed/requiresConfirm），完整目录由模型按需 outline_read，避免每轮塞整本 92KB 大纲。
+- `CHAT_REPLY_SYSTEM`/`buildChatReplyMessages` 未改（轻量纯咨询路径保持原样）。
+
+## v0.5.3 增补（前缀缓存布局/交接卡/圣经全量固定格式/自检瘦身）
+- 导入 `HANDOFF_FORMAT_SPEC`、`BIBLE_FULL_FORMAT_SPEC`；新增 `CHAPTER_HANDOFF_RULES`。
+- `CHAPTER_SYSTEM`：新增「全书上下文 / 冲突 / 连续性规则」（大纲是全书上下文只写当前章、已写正文/圣经优先于大纲称呼细节不得改名改数字、动笔前核对上一章人物位置状态持有物数量）；输出协议要求正文后另起行输出交接卡，末尾拼接 `CHAPTER_HANDOFF_RULES`。
+- `EDIT_SYSTEM`：规则 1 改为正文后另起行输出交接卡；新增规则 7 冲突/大纲说明；末尾拼接 `CHAPTER_HANDOFF_RULES`。
+- `buildChapterMessages({..., fullOutline, storyBible, prevChapterContext, currentChapterPointer, povStyles})`：user 布局 = 稳定前缀（【全书大纲】→ 故事圣经 → 口味档案 → 人物口吻卡）→ 边界行「—— 以下为易变内容（按当前章动态；缓存边界） ——」→ 世界观规则 → 原作素材 → 出场人物卡 → 视角/角色口吻参照(povStyles) → 相关伏笔 → 例句 → 前情摘要(从简) → 上一章上下文 → 最近原文锚点（未提供占位）→ 写作模式/本章大纲/当前章指针/目标字数 → 冲突规则提醒 → 用户当前要求（末尾）→ 请写本章正文 + 交接卡提醒 + avoidLine。`recentAnchor` 标签为「…易变；仅在未使用上一章全文时提供」；`prevChapterContext` 缺省占位「（本章为第一章或前文尚无正文，无上一章上下文）」。
+- `buildEditMessages({ operationKey, ..., fullOutline, storyBible, prevChapterContext, currentChapterPointer, povStyles })`：user 布局同上（稳定前缀 → 边界 → 原作素材 → 视角/角色口吻参照 → 前情摘要 → 上一章上下文 → 最近原文锚点 → 操作/目标字数/当前章指针 → 待处理正文 → 用户当前要求 → 请执行 + 交接卡提醒 + avoidLine）。
+- `buildConsistencyMessages({ chapterText, chapterBrief, prevChapterBrief, nextChapterBrief, storyBible, recap, tasteProfile })`：省 token 自检——不放完整大纲；只给前后各一章大纲要点（上一章/本章/下一章）+ 圣经/前情 + 完整本章正文（标题仍为「待检正文：」）。
+- 新增 `BIBLE_FULL_UPDATE_SYSTEM`（含 BIBLE_FULL_FORMAT_SPEC）与 `buildBibleFullUpdateMessages({ projectTitle, outlineText, storyBible, existingSummary, chapters })`：输入完整大纲 + 现有圣经/摘要 + 所有已写章节正文全文（不截断）；旧 `BIBLE_UPDATE_SYSTEM`/`buildBibleUpdateMessages` JSON 单章路径保留未删。
+

@@ -564,3 +564,43 @@ node tests/ui/real-ui.mjs        # 或 npm.cmd run smoke:ui（需本机 Edge，�
 - 单书页：`.report-page` padding 20×26；`.book-head-compact` flex 布局、标题 22px、操作区右侧（≤900px 换行）；抽屉内封面 72×96、meta 12.5px、评分/用量卡、分析设置区；`.book-tabs`/`.book-tab` 最小高度 36px；报告与侧栏间距 16/14；全局最小 12px（旧 10–11.5px 元素在三处与抽屉内统一提升）。
 - 未改其它页面布局，仅 `.page-head` gap 14px 轻量调整；无 zoom/transform:scale。
 
+---
+
+## §22 v0.5.1：创作台输入区收紧（快捷指令浮层 + 模型/思考同行）
+
+- 范围：只改 `public/js/pages/work.js` 的输入区（`renderChat()` 的 `.chat-composer` 内）与 `public/styles.app.css` 新增的 v0.5.1 段；输入框、发送按钮位置、其它页面与后端接口未动。
+- 布局（.chat-composer 内，自上而下）：
+  1. `.chat-tools-row`：左「快捷指令 ▾」30px 胶囊按钮（`data-studio-action="toggle-quick-menu"`，`aria-expanded / aria-haspopup="true" / aria-controls="chatQuickMenu"`，`st.chatBusy || !hasOutline` 时 disabled）；右「本次模型 / 思考」原按钮（保留 `toggle-chat-override` 与 `.chat-override-toggle` 类，新增 `aria-controls="chatOverridePanel"`）。
+  2. `.chat-input-row`（`textarea#chatInput` + 发送按钮，未改）。
+  3. `.chat-tip`（未改）。
+- 快捷指令菜单：`st.chatQuickOpen` 控制；展开时输出 `#chatQuickMenu.chat-quick-panel[role="menu"]`，7 条 `button.chip-btn[role="menuitem"][data-studio-action="quick-chip"][data-message]` 文案与 `quickChips()` 完全一致；点击继续走原 `sendChat(btn.dataset.message)`（先 `st.chatQuickOpen=false`），无大纲/生成中入口按钮 disabled。
+- 模型/思考浮层：原 `chatOverrideHtml()` 的 `#chatOverrideModel`、`#chatOverrideThink`、`#chatOverrideThinkVal`、`reset-chat-override` 全部保留；面板 `#chatOverridePanel` 改为向上绝对定位（`bottom: calc(100% + 8px); right: 0; width: min(460px, calc(100vw - 96px)); max-height: min(320px, 46vh)`），不影响消息区高度；`chatOverridePayload()`、`resetChatOverrideState`、发送成功恢复默认、失败保留 override 均未改。
+- 互斥与关闭：打开快捷菜单会收起模型面板，反之亦然；Esc 在无抽屉时关闭打开的浮层并把焦点还给入口按钮（抽屉 Esc 仍优先）；`toggle-quick-menu` 打开后聚焦首条指令。
+- 样式：胶囊 30px 高 / 12px 字 / 圆角 999 / surface-2 底 / 1px line 边（hover accent-softer）；浮层 surface 底 + shadow。
+- 测试同步（本轮未运行）：`tests/ui/real-ui.mjs` 写章步骤先点 `toggle-quick-menu`，等 `#chatQuickMenu ...` 出现再点 quick-chip；截图步骤不变。版本断言 0.5.1（`tests/api.test.mjs`、`tests/projects-api.test.mjs`）。
+
+---
+
+## §23 v0.5.2：对话 AI 作品编辑工具（JSON 动作循环）
+
+- 前端 `public/js/pages/work.js`：`messagesHtml()` 读取 assistant 消息的 `m.meta.changes`（字符串数组），在气泡下方渲染 `.msg-tool-meta` 小标签（最多前 8 条 `.msg-tool-chip`，超出显示「+N」；每条带 check 图标并 `esc()` 转义）；无 `meta` 的旧消息不渲染；草稿卡仍在标签之后。`reloadMessages`/`sendChat` 已从服务端返回与 messages.json 读取 `meta`。
+- 数据刷新：沿用 `sendChat` 成功后的 `reloadChapters() + reloadOutlineBundle()`（刷新 chapters/outline/story-bible/characters）再 `renderTop(); renderLeft(); renderRight(); renderCenter()`——大纲抽屉/人物/故事圣经缓存与待确认状态（`outline.confirmedAt`）会即时同步；无需新接口。
+- 样式：`public/styles.app.css` v0.5.2 段 `.msg-tool-meta/.msg-tool-chip`（flex wrap、accent-soft 胶囊、accent-border 边、12px、max-width 100%、overflow-wrap anywhere）。
+- 接口返回（仅新增字段，不改请求体/路由）：`POST /api/v1/projects/:id/chat` 的 `action:'reply'` 可带 `tools:[{tool,ok,summary}]` 与 `meta:{toolCalls,changes,rounds,outlineChanged,bibleChanged,confirmed,requiresConfirm}`；`messages.assistant.meta` 持久化同结构。
+- 测试说明：本轮未运行 E2E/desktop-smoke；既有 E2E 对话消息「让林晚更克制」经 `looksLikeWorkspaceEdit` 单测确认不进入工具循环（仍走 rewrite）；真实模型的 JSON 遵从率未冒烟。
+
+## §24 v0.5.3：写作流程设置 / 后台自检轮询 / 全量更新故事圣经与摘要
+
+- **设置页**（`public/js/pages/settings.js`）：`analysisHtml` 在「AI 腔词表」之前新增「写作流程（v0.5.3）」块：
+  - 上一章上下文分段：`[data-set-action="creation-prev-context"][data-value="full"|"handoff"]`，role=tab/aria-selected，active 样式；说明 full=上一章全文、handoff=交接卡（无效回退全文）、不重复放最近原文锚点、即改即存下一次写作生效。
+  - 自动一致性自检开关：`button.switch[role=switch][data-set-action="creation-auto-consistency"][aria-checked]`；说明开启=后台自检不挡下一章，关闭=可提速仍可手动自检；并说明自动连写不再自动更新圣经/摘要（改故事圣经抽屉手动全量更新）。
+  - handler：`analysisSave({ creation: { prevChapterContext } }, '上一章上下文已设为「…」，下一次写作生效')`、`analysisSave({ creation: { autoConsistency: !cur } }, '每章写完后自动一致性自检已开启/关闭')`；即改即存并重渲染，不丢其它设置。
+- **创作台后台自检**（`public/js/pages/work.js`）：
+  - state `consistencyQueue:{running,pending[]}`、`consistencyPollTimer`；`queueActive(q)`、`isChapterChecking(chapterId)`。
+  - `loadInitial` 并行拉 `GET /projects/:id/consistency-queue` 并在活跃时 `startConsistencyPolling()`；`startAutoWrite` 成功后与 `startAutoPolling` 每次 tick 同步队列（`reloadConsistencyQueue(false/true)`），活跃即启动 1.5s 轮询；队列清空自动停轮询并刷新章节目录/右栏/当前章结果；`onCleanup` 停轮询。
+  - 章节目录行：`isChapterChecking(ch.id)` 为真显示「检查中…」+ `st-writing`；当前章无旧结果但后台检查中时 `consistencyHtml()` 显示「一致性自检进行中…（检查中…）」面板；完成自动刷新出结果（不要求手动刷新）；保留手动「一致性自检」按钮。
+- **故事圣经抽屉手动全量更新**：
+  - 顶部 primary 按钮 `[data-studio-action="bible-full-update"]` 文案「更新故事圣经与摘要」（生成中 spinner）；禁用条件：`st.bibleFull?.active || st.bibleBusy || st.autoWrite?.active || st.outlineBusy || st.savingBible`；旁边保留旧「根据最新章节更新」secondary 按钮。
+  - `startBibleFullUpdate()`：POST `/story-bible/full-update` → `st.bibleFull={active,taskId,status,progress,message,error}` → `api.subscribeTask`：onTask 更新进度/文案；onDone completed → `reloadOutlineBundle()+reloadChapters()`、render、toast「故事圣经与摘要已全量更新」；失败/格式不合规 → 显示「更新失败（旧数据未改动）：<错误>」并 toast；按钮恢复可用。进度/错误行渲染在圣经面板顶部 field-note。
+  - 自动连写进行中提示文案改为「暂不能手动更新故事圣经（可暂停并等当前章完成，或取消连写后再改）」。
+- **版本/测试**：settings 兜底/health/currentVersion/UA 断言 0.5.3；E2E `tests/ui/real-ui.mjs` 新增「设置页 v0.5.3」步骤、全自动连写步骤的慢自检「检查中…」/写回断言、以及「更新故事圣经与摘要」按钮全量落盘+重复不堆积步骤，见 `structure/tests/ui/real-ui.mjs.md`。

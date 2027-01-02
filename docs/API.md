@@ -1936,3 +1936,34 @@ v0.2.1 **不新增端点、不新增错误码**；变更集中在既有端点的
 - 大纲人物卡与人物图鉴新增可选 `speechExamples: string[]`（最多 3 句，每句 ≤120 字；提示词取 2 句作口吻示范）与 `speechAvoid: string`（禁用腔调 ≤120 字）。`PUT /projects/:id/story-bible` 的 characters 可读写这两个字段；缺省/旧档案为空数组/空串，不报错。
 - 写作/编辑上下文：新增人物口吻卡（speechTics 优先，缺省用 traits/detailed 组合；每人 ≤300 字）与最近原文锚点（上一章结尾 1300 字 + 开头 300 字 + 上上章结尾 500 字，总长 ≤2400 字）；`buildRecap` 的上一章结尾由 800→1300 字并补开头 300 字；口味档案结论后附 2–4 条原文口吻锚点（每条 ≤80 字，跳过升华/金句型）；检索例句改为最多 3 条短锚点（`[叙述/对话/情节] “原文≤110字”`，不含书名/场景鉴赏格式）。上述均在 user 易变尾部，固定 system 前缀保持稳定（缓存友好）。
 
+## v0.5.2 增补（对话 AI 作品编辑工具）
+
+- `POST /api/v1/projects/:id/chat`：请求体不变（仅 `message/action/chapterId/override`）。当消息属于作品结构编辑（大纲/故事圣经/人物/世界观/伏笔/时间线/卷名章名等）时走带工具的对话循环，返回仍为 `action:'reply'`、`draft:null`；新增响应字段 `tools:[{tool,ok,summary}]`、`meta:{toolCalls,changes,rounds,outlineChanged,bibleChanged,confirmed,requiresConfirm}`，且 `messages.assistant.meta` 持久化同一结构（`GET /messages` 可见）。
+- 工具不新增 HTTP 端点（仅服务端对话内部白名单）：`outline_read/outline_patch/outline_confirm/bible_read/bible_patch/chapters_list/chapter_read/characters_list`；写操作仍最终调用 `PUT outline` 同款的 `OutlineService.updateOutline` 与 `PUT story-bible` 同款的 `BibleService.updateManual`（校验/历史一致）。
+- 确认规则不变：`assertCanWrite` 只拦章节正文写/改（待确认大纲时 `写下一章/续写/重写/扩写/润色` 仍 409 `OUTLINE_NOT_CONFIRMED`）；大纲/故事圣经修改不受此门槛；collab 改大纲后 `confirmedAt=null`、auto 自动确认；`outline_confirm` 仅在用户原话含确认/定稿/通过/就这样时放行。
+- 错误处理：未知工具、非法 args、不存在的章节/人物 id、未明确要求确认、自动连写进行中的修改 → 作为工具结果 `{ok:false,error}` 回灌模型，整次对话仍 200（不 500）；工具错误与重试记录在 assistant `meta.toolCalls`。
+
+## v0.5.3 增补（上下文/交接卡/后台自检/全量圣经更新）
+
+### 设置（PUT /api/v1/settings）
+- `creation.prevChapterContext`：`'full' | 'handoff'`，默认 `'full'`；其它值 → 400 VALIDATION_ERROR（details.field=`creation.prevChapterContext`）。
+- `creation.autoConsistency`：布尔，默认 true；开启时自动连写每章保存后把自检排入后台队列（不阻塞下一章）；关闭则不排队（手动 check 仍可用）。
+- `creation.autoStoryBible`：仍接受布尔（默认改为 false），但自动连写不再自动更新故事圣经/摘要（旧 true 不生效）。
+
+### GET /api/v1/projects/:id/consistency-queue
+- 200：`{ running: { chapterId, reason, startedAt } | null, pending: [chapterId…], lastResult: { chapterId, ok, applied, stale, versionId, at } | null, lastError: { chapterId, message, at } | null, updatedAt }`；项目不存在 404。队列内存态，进程重启丢失。
+- 关联：自动连写入队 reason=`auto_write`；`POST /chapters/:cid/check` 为同步手动自检（响应新增 `applied`/`stale` 字段：写回时若 currentVersionId 已变 → `applied:false, stale:true` 且不覆盖 chapter.consistency，HTTP 仍 200）。
+
+### POST /api/v1/projects/:id/story-bible/full-update
+- 请求体：`{}` 或 `{ override? }`（其它键 400）；项目不存在 404；有活跃任务（auto_write/outline/bible 等）→ 409 PROJECT_BUSY / AUTO_WRITE_IN_PROGRESS。
+- 202：`{ taskId, status, task }`，任务 type=`bible_full_update`，`broadcastProgress:false`；完成后 task.result = `{ projectId, chapterCount, chapterNumbers, changes, warnings, summary, storyBible, model, usage }`。
+- 输入：全部有正文的章节按 index 升序全文（不截断）+ 完整大纲 + 现有故事圣经（≤12000 字） + 现有摘要（≤8000 字）。`taskId:'bible.update'` 经统一任务模型调用 `llm.chat`（temperature 0.2, maxTokens 8192, timeoutMs 300000, retries 1）。
+- 固定纯文本协议：标记 `<<<BIBLE_FULL_UPDATE>>>`…`<<<END_BIBLE_FULL_UPDATE>>>`；段 `[章节摘要]`（每行 `章号|章节摘要|章末状态`）、`[人物更新]`（6 列 姓名|当前状态|出场章节|剧情作用|详述|关系）、`[新人物]`（9 列 姓名|定位|身份|当前状态|出场章节|剧情作用|详述|外貌|关系）、`[时间线]`（3 列 时间|事件|章号）、`[伏笔]`（4 列 内容|埋设章|回收章|状态 planned/planted/advanced/resolved）、`[世界观]`（2 列 标题|内容）、`[全书摘要]`（可选一段）。
+- 解析失败（缺起始标记/缺[章节摘要]/任一已写章缺摘要或章末为空）→ 任务 failed，error.code=`MODEL_BAD_RESPONSE`，message「故事圣经与摘要更新失败（格式不合规，未写入任何数据）：…」，details.errors/warnings；摘要与圣经均保持原样。
+- 成功：summary 覆盖全部已写章节摘要+章末状态（保留未写章节旧条目），bookSummary 取 [全书摘要] 或最近 6 章拼接；bible 经 mergeBibleUpdate（chapter:null, source:'full_update'）保留 id/图片/history 并本地去重（人物按姓名、时间线按事件+章号、伏笔按内容、世界观按标题）。重复调用不堆积。
+- 旧 `POST /api/v1/projects/:id/story-bible/update`（单章 JSON 增量）仍保留可用。
+
+### 章节 API 变化
+- `POST /chapters/:cid/generate` / `PATCH /chapters/:cid`（chapter-edit）等既有响应：`warnings` 可能包含交接卡缺失/格式无效/上一章上下文回退全文提示；`meta` 新增 `outlineChars, prevContextUsed ('full'|'handoff'|'none'), prevContextFallback, handoffValid`。
+- `GET /chapters/:id`：章节对象新增 `handoff`（有效卡含 fields+versionId+createdAt+valid+stale）；`GET /chapters` 列表项新增 `consistencyVersionId`。版本对象 `GET /chapters/:cid/versions` 中生成/编辑产生的版本可能含 `handoff`。
+- 上下文体量：写章/编辑 user prompt 稳定前缀包含完整大纲无损文本（230 章约 3.7 万~6.3 万字符）+ 故事圣经 + 口味档案 + 口吻卡；动态区包含上一章全文（full 模式，不截断）或交接卡（handoff）。自检 prompt 不含完整大纲。

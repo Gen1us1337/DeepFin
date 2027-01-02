@@ -79,3 +79,12 @@ await chapterService.generate({ projectId, chapterId, action:'rewrite', instruct
 - `_generateText`：buildChapterMessages 传 `characterVoiceCards: ctx.voiceCards, recentAnchor: ctx.recentAnchor`（avoidLine 默认带句式列表）；meta 新增 `voiceCardsInjected/recentAnchorChars`。
 - `_editText`：buildEditMessages 传同样两个字段；meta 同步 voiceCardsInjected/recentAnchorChars；续写仍取原正文最后 2000 字、润色/重写/扩写 8000 字上限与版本/字数保护不变。
 
+## v0.5.3 增补（完整大纲/上一章上下文/交接卡/后台自检）
+- 依赖新增：context 的 `formatOutlineComplete/buildStableVoiceCards/formatCurrentChapterPointer`，handoff 的 `buildPrevChapterContext/splitChapterResponse`。
+- `_buildContexts(project, chapter, chapters, bible, summary, userRequest, { forEdit=false, outline=null })`：读 `settings.getEffective().creation.prevChapterContext`（'handoff' 否则 'full'）；构建 fullOutline/prevContext/voiceCards/currentChapterPointer；使用上一章上下文（used !== 'none'）时 `recentAnchor=''` 且 `buildRecap({..., omitPreviousText:true})`；tasteText 不再拼 povText（`povText` 单独返回，经 `povStyles` 参数进入动态区）；返回新增 `fullOutline, prevContext, currentChapterPointer`。
+- `_generateText({..., outline})` / `_editText({..., outline})`：把 fullOutline/storyBible/prevChapterContext/currentChapterPointer/povStyles 传给 builders；模型回复用 `splitChapterResponse` 切正文/卡；返回 `{ content, actualAction, model, handoff, warnings, meta }`；warnings 汇总 prevContext.warning 与 split.warning；meta 新增 `outlineChars, prevContextUsed, prevContextFallback, handoffValid`。
+- `_commit({..., handoff=null})`：版本创建后若有有效 handoff → `version.handoff = {...handoff, valid:true, versionId:version.versionId, createdAt, stale:false}`；章节 `ch.handoff = version.handoff || null`（无卡/解析失败清空）。
+- `generate()` 把 `result.handoff` 与 warnings 传入/返回。
+- `saveManual()`：正文变化生成新版本时 `next.handoff = null`（旧卡立即作废）；`restoreVersion()` 走无 handoff 的 `_commit` 清空卡。
+- `listChapters()` 每项新增 `consistencyVersionId: c.consistency?.versionId || null`（前端/自检完成判断用）。
+

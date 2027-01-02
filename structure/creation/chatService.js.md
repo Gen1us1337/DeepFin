@@ -45,3 +45,16 @@ const r = await chatService.chat(pid, { message:'扩写到 800 字', chapterId: 
   - 写/改章节分支：`ensureConfigured(finalAction==='write_chapter'?'chapter.write':'chapter.revise', override)`；`chapterService.generate({..., override})`；确认回复的口吻包装透传 override。
 - file 仍用确定性 detectIntent（不调用 LLM）；消息持久化/返回结构不变。意图识别任务 `chat.reply` 目前用于纯回复分支（无独立 LLM 意图识别调用）。
 
+## v0.5.2 增补（作品编辑工具循环 + 意图路由）
+- 新增导出 `looksLikeWorkspaceEdit(message) -> boolean`：结构关键词（大纲/故事圣经/伏笔/时间线/世界观/卷名章名/标题/人设/人物卡等）+ 编辑动词，或人物/角色+人物类编辑动词，或「加/删…章」句式（排除「这一章/这段/正文」等正文编辑语境）→ true。
+- `detectIntent(message)` 新增返回 `'tools'`：在问候判断后先调用 `looksLikeWorkspaceEdit`；改大纲/设定/人物/世界观不再落入 edit_custom → 写章节。既有 write_chapter/continue/rewrite/expand/polish/reply/edit_custom 判定顺序与结果不变。
+- 新增导出 `parseToolResponse(content) -> {kind:'tool',tool,args}|{kind:'finish',reply}|{kind:'invalid',error}`：支持纯 JSON、```json 围栏、{tool:'finish',args:{reply}} / {reply}/{content} 简化形式；纯文本按 finish 兜底；疑似 JSON 但坏格式 → invalid（回灌格式纠正）。
+- `ChatService` 构造函数新增依赖 `bibleService`（传给工具运行器；可空则 bible 工具报服务不可用）。
+- `chat()`：auto 路由到 tools 时直接进入 `_chatWithTools({projectId, project, message, requestedAction, override, chapters, targetChapter})`；不调用 ChapterService / assertCanWrite。内部：
+  - `llm.ensureConfigured('chat.reply', override)`；上下文用 `buildChatToolsMessages`（口味档案、故事圣经摘要 ≤1600 字、大纲概况 N 卷/M 章/confirmed/requiresConfirm、前情、最近 6 条对话、用户消息；不塞整本大纲）。
+  - 循环最多 6 轮 / 180s 预算（单次 `llm.chat` taskId chat.reply、temperature 0.3、maxTokens 4096、timeout ≤120s、retries 1、label「创作对话（作品编辑工具）」）；每轮解析 JSON 动作，经 `createChatToolRunner(...).run(projectId, tool, args, {message})` 执行；工具结果（截断 ≤16000 字符）作为 user 消息回灌，invalid 输出回灌格式纠正提示；模型可先 read 再改再 finish。
+  - 跟踪 `executed[{tool,ok,summary}]`、`changes[]`、`outlineChanged/bibleChanged`；已完成工具后若模型调用失败/超预算/未 finish → 不 500，用已执行 changes 合成确定性回复；工具失败信息保留在 meta.toolCalls（ok:false, summary=error）。
+  - 最终回复经 `personaService.wrap({switchKey:'chat'})`（工具已成功但口吻包装失败时回退原文）；若 `outlineChanged && requiresConfirm && 回复不含「确认」`，追加「大纲已修改，请确认后再写正文。」；auto 模式不追加。
+  - assistant 消息新增 `meta = {toolCalls, changes, rounds, outlineChanged, bibleChanged, confirmed, requiresConfirm}`（随 messages.json 持久化）；返回 `{action:'reply', draft:null, tools:executed, meta, messages, persona, ...}`。
+  - 写/改章节分支与纯回复分支未改（纯咨询仍走轻量 `buildChatReplyMessages`，不进工具循环）。
+- 测试：`tests/chat-tools.test.mjs`（5 用例）；既有 creation/projects-api/token-saving 回归通过。

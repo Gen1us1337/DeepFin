@@ -39,3 +39,9 @@ if (!r.ok) console.log(r.issues.filter(i => i.severity !== '建议'));
 ### 增补（v0.2.0）
 - `checkChapter(projectId, chapterId, {signal, override=null}) -> 原结果结构`：`ensureConfigured('consistency', override)`；`chatJson({messages, taskId:'consistency', override, temperature:0.1,maxTokens:8192,timeoutMs:180000,retries:1,signal})`（移除硬编码 thinking:false；默认由任务分配决定）。
 
+## v0.5.3 增补（自检瘦身 + 后台结果版本守卫）
+- `checkChapter` 记录 `versionAtStart = chapter.currentVersionId || null`。
+- 从 `store.getOutline` 拍平章节，按 `chapter.index ± 1` 取前后章大纲要点（`chapterBriefText`），传给 `buildConsistencyMessages({ chapterText: chapterPlain 全文, chapterBrief, prevChapterBrief, nextChapterBrief, storyBible, recap, tasteProfile })`——不再放完整大纲、不再 slice(0,12000) 截断本章正文。
+- 写回时在 `mutateChapters` 内比对 `(ch.currentVersionId||null) === versionAtStart`；不等（重写/手动编辑/回滚/删除）→ 不覆盖 `ch.consistency`，返回 `{...result, applied:false, stale:true}` 并 log warn；否则写回 `consistency=result` 返回 `{...result, applied:true, stale:false}`。
+- 供 `ConsistencyQueue` 串行调用（background:true 仅透传，不改变行为）。
+

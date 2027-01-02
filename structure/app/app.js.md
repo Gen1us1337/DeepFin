@@ -71,3 +71,10 @@ console.log(await res.json());
 ## v0.4.0 增补（服务装配）
 - 新增 `QuestionnaireService`（`data/taste/questionnaire.json`，await init）与 `ProfileVersionStore({booksDir: dirs.books, now, logger})`；`GlobalTasteService` 构造新增注入 `questionnaire`；`BookAnalyzer` 构造新增注入 `profileVersions`；`services` 暴露 `questionnaire`、`profileVersions`。其余启动/安全/监听逻辑不变。
 
+## v0.5.2 增补
+- `ChatService` 构造参数新增 `bibleService`（与 outlineService 等并列传入），供对话作品编辑工具 `bible_read/bible_patch` 走 `BibleService.updateManual`；其它装配/路由/生命周期不变。
+
+## v0.5.3 增补
+- 新增导入 `ConsistencyQueue`；`BibleService` 构造注入 `tasks`（用于手动全量更新任务 `bible_full_update`）。
+- 创建 `const consistencyQueue = new ConsistencyQueue({ consistencyService, logger, now })`；`AutoWriteService` 注入 `consistencyQueue`；`services` 暴露 `consistencyQueue` 供 `GET /projects/:id/consistency-queue` 使用。
+

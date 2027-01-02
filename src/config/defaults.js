@@ -62,8 +62,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   },
   // 创作引擎：章节写完后是否自动跑一致性自检 / 更新故事圣经与滚动摘要
   creation: {
-    autoStoryBible: true,
+    autoStoryBible: false, // v0.5.3：自动写后更新圣经已取消（旧设置 true 也不再自动跑）；改为故事圣经抽屉手动全量更新
     autoConsistency: true,
+    prevChapterContext: 'full', // v0.5.3：'full' = 上一章全文（默认）；'handoff' = 续写交接卡（省 token，无效回退全文）
   },
   security: {
     maxImportBytes: 50 * 1024 * 1024,

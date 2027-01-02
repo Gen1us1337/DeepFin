@@ -33,3 +33,7 @@ registerCreationRoutes(router, services);
 - `POST /projects/:id/characters/:cid/image/generate` 允许 `override` → `characterService.generateImage(...,{override})`。
 - 其余人设/更新检查端点不变。
 
+## v0.5.3 增补
+- 新增 `POST /api/v1/projects/:id/story-bible/full-update`：校验项目存在；body 仅允许 `override`；`assertNoActiveTask`；调用 `services.bibleService.startFullUpdate(id, { override })`；成功返回 202 `sendOk(res, { taskId, status, task }, 202)`。错误：活跃任务 409（PROJECT_BUSY/AUTO_WRITE_IN_PROGRESS）、无已写章节 400（任务内抛）、格式不合规任务 failed（502 MODEL_BAD_RESPONSE，旧数据不动）。
+- 旧 `POST /story-bible/update`（JSON 单章）保留。
+

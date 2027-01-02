@@ -1641,3 +1641,35 @@ body.desktop-shell .app-drawer { top: 38px; }
 
 :is(.studio-page, .art-page, .app-drawer) :is(.ev-src, .note-meta, .note-state, .fb-btn, .kw-label, .kw-weight, .kw-row-no, .kw-all-done-hint, .callout .sub, .pref-ex-title, .persona-ex, .tone-sub, .an-steps, .chapter-more, .chapter-toggle .ch-chars, .chapter-toggle .ch-tag, .chapter-toggle .ch-title, .pref-quote .src, .source-row .sr-meta, .q-opt-hint) { font-size: 12px; line-height: 1.55; }
 
+/* ==========================================================================
+ * v0.5.1：创作台输入区收紧（只动 .chat-composer）
+ * - 原 .chat-chips（7 个常驻换行 chip）收进「快捷指令」按钮的向上浮层菜单；
+ * - 「本次模型 / 思考」保留原按钮，与快捷指令入口合并为输入框上方同一行；
+ * - 展开面板改为向上绝对定位浮层，不占消息区高度、不推开输入框；
+ * - 输入框、发送按钮位置与其它页面不变。
+ * ========================================================================== */
+.chat-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.chat-quick { position: relative; flex: none; min-width: 0; }
+.chat-override { position: relative; margin: 0; min-width: 0; display: flex; justify-content: flex-end; }
+.studio-page .chat-composer .chat-quick-toggle,
+.studio-page .chat-composer .chat-override-toggle { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--ink-2); font-size: 12px; font-weight: 600; gap: 5px; box-shadow: none; white-space: nowrap; }
+.studio-page .chat-composer .chat-quick-toggle:hover:not(:disabled),
+.studio-page .chat-composer .chat-override-toggle:hover { border-color: var(--accent-border); background: var(--accent-softer); color: var(--accent-text); }
+.studio-page .chat-composer .chat-quick-toggle:disabled { opacity: .5; cursor: not-allowed; }
+.studio-page .chat-composer .chat-quick-toggle .ic,
+.studio-page .chat-composer .chat-override-toggle .ic { width: 14px; height: 14px; }
+.chat-quick-caret { font-size: 12px; line-height: 1; opacity: .75; margin-left: 1px; }
+.chat-quick-panel,
+.chat-override-panel { position: absolute; bottom: calc(100% + 8px); z-index: 20; width: min(460px, calc(100vw - 96px)); max-height: min(320px, 46vh); overflow-y: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
+.chat-quick-panel { left: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-quick-panel .chip-btn { flex: 0 1 auto; min-height: 30px; padding: 5px 10px; font-size: 12px; line-height: 1.4; border-radius: 999px; white-space: normal; text-align: left; }
+.chat-quick-panel .chip-btn:hover:not(:disabled) { border-color: var(--accent-border); color: var(--accent-text); background: var(--accent-softer); }
+.chat-override-panel { right: 0; margin-top: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-color: var(--accent-border); }
+.chat-override-panel .tiny { font-size: 12px; line-height: 1.5; }
+
+/* ==========================================================================
+ * v0.5.2：对话 AI 工具调用回执标签（assistant 消息 meta.changes）
+ * ========================================================================== */
+.msg-tool-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.msg-tool-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--accent-text); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.msg-tool-chip .ic { width: 12px; height: 12px; flex: none; }

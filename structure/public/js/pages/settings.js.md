@@ -104,3 +104,14 @@ api.setToken(token);
 ## v0.5.0 增补
 - 关于页版本兜底 '0.5.0'（health/version 或 appMeta.version 优先）；其余逻辑不变。
 
+## v0.5.1 增补
+- 关于页版本兜底由 `0.5.0` 改为 `0.5.1`（health.version / appMeta.version 优先）；其余逻辑不变。
+
+## v0.5.2 增补
+- 关于页版本兜底由 `0.5.1` 改为 `0.5.2`（health.version / appMeta.version 优先）；其余逻辑不变。
+
+## v0.5.3 增补
+- 版本兜底字符串 `'0.5.3'`。
+- `analysisHtml` 新增「写作流程（v0.5.3）」区块（位于词表编辑之前）：`creation.prevChapterContext` 分段按钮（`data-set-action="creation-prev-context"`，data-value full/handoff，aria-selected/active），默认 full；`creation.autoConsistency` 开关（`data-set-action="creation-auto-consistency"`，role=switch aria-checked），默认开；说明全文 vs 交接卡与自检关闭可提速/可手动触发，并说明自动连写不再自动更新圣经/摘要。
+- 点击 handlers：调用既有 `analysisSave({ creation: {... } }, msg)` 即改即存并重渲染；文案「上一章上下文已设为「…」，下一次写作生效」「每章写完后自动一致性自检已开启/关闭」。
+

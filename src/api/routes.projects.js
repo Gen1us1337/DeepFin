@@ -302,6 +302,12 @@ export function registerProjectRoutes(router, services) {
     sendOk(res, result);
   });
 
+  router.get('/api/v1/projects/:id/consistency-queue', async ({ res, params }) => {
+    await services.projectStore.getProject(params.id);
+    const status = services.consistencyQueue ? services.consistencyQueue.getStatus(params.id) : { running: null, pending: [], lastResult: null, lastError: null };
+    sendOk(res, status);
+  });
+
   router.get('/api/v1/projects/:id/chapters/:cid/versions', async ({ res, params }) => {
     const result = await services.chapterService.listVersions(params.id, params.cid);
     sendOk(res, result);

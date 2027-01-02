@@ -604,3 +604,59 @@ SHA256 命令：`Get-FileHash -Algorithm SHA256 -LiteralPath <文件>`（值转�
 - 刷新桌面截图 9 张（desktop-exe-{library,book-keywords,book-info,settings,studio,art,art-drawer,save-fallback,close-dialog}.png）；docs/screenshots 共 121 张（105 浏览器/工作流 + 7 开发窗口 + 9 最终 exe）。失败截图 `_fail.png/_desktop-fail.png` 已清理。
 - 已知限制：desktop-smoke 无真实模型 Key（mock/无 Key）；NSIS 未自动化安装卸载；三个 exe 未签名。
 
+---
+
+## §21 v0.5.1：输入区收紧 + 清理旧打包 + 重新打包（2027-01-02）
+
+- 功能改动只有创作台输入区（见 `docs/FRONTEND.md` §22）；桌面壳、启动器逻辑、后端接口均未变。
+- 版本：`package.json` / `package-lock.json` 0.5.1；启动器 `scripts/launcher/DeepFinLauncher.cs` AssemblyVersion/FileVersion 0.5.1.0；设置页兜底 0.5.1。桌面壳主程序由新构建自带（`win-unpacked/知鱼 DeepFin.exe`，FileVersion 0.5.1 / ProductVersion 0.5.1.0）。
+- 产物（均已复制到 `dist/`，SHA256 与构建目录源文件一致）：
+  - `DeepFin-0.5.1-portable.exe` 80,583,134 B SHA256 `5619abd8df48e2ba5966802fb14a992736e23d746fbfed70c06c9e42c21c390a`（File/Product 0.5.1）
+  - `DeepFin-Setup-0.5.1.exe` 87,975,462 B SHA256 `2aaecae0df3e979e5acd69e68ca9e673f4f614717a9dd957b8a3b2e88268bb0f`（File/Product 0.5.1）
+  - `知鱼 DeepFin.exe` 14,336 B SHA256 `35f9d170d7491a1732f45d0091d51d715bb82677d79d62b26e7fa260b76aff37`（FileVersion/ProductVersion 0.5.1.0）
+  - 另：`DeepFin-Setup-0.5.1.exe.blockmap` 92,150 B、`latest.yml` 342 B、`builder-debug.yml` 6,258 B、`win-unpacked/`（214 个条目）。
+- 清理：`dist` 旧 0.4.2/0.4.3/0.5.0 的 portable 与 Setup、旧 `win-unpacked`、旧 `latest.yml`、旧 `builder-debug.yml` 已删除；`dist/knowledge` 不存在；`dist/data`（1546 个条目）与 `dist/.deepfin-runtime`（105 个条目）保留未动。`tests/.tmp` 旧构建/副本目录 `build-v042`、`build-v043`、`build-v050`、`desktop-exe-v021` 已删除。
+- 验证：按用户要求本轮只做 `node --check` 语法检查与 electron-builder/csc 出包（均成功），未运行 desktop-smoke、未启动 exe、未截图、未跑真实模型冒烟。
+- 已知限制：新版输入区浮层未做真实桌面窗口目检；启动器/安装包/便携版未签名（沿用既有状态）。
+
+---
+
+## §22 v0.5.2：对话 AI 作品编辑工具 + 只构建 win-unpacked（2027-01-02）
+
+- 功能：对话 AI 作品编辑工具（修复改大纲误报先确认），详见 `docs/FRONTEND.md` §23、`docs/API.md` v0.5.2 增补；桌面壳/主进程后端接口未变。
+- 版本：`package.json` / `package-lock.json` 0.5.2；启动器 `scripts/launcher/DeepFinLauncher.cs` AssemblyVersion/FileVersion 0.5.2.0；设置页兜底 0.5.2。
+- 启动器逻辑：`FindTarget` 在原 `DeepFin-*-portable.exe` 优先后，遍历 `win-unpacked*` 目录并按主程序 FileVersion 选最高版本（解决旧 win-unpacked 被占用时新目录 `win-unpacked-0.5.2` 仍可被根启动器拉起）。
+- 打包（**新约定，仅 `--dir`，不生成 portable/Setup**）：`electron-builder --win --x64 --dir` → `tests/.tmp/build-v052/dist/win-unpacked`；csc 编译启动器到暂存根；未运行 nsis/portable。
+- 产物：
+  - `dist/win-unpacked-0.5.2/`：主程序 `知鱼 DeepFin.exe` 188,784,640 B，FileVersion **0.5.2** / ProductVersion **0.5.2.0**，SHA256 `1e59f4d6957eef35b4019ccb2e028fe1d365bf21cf497ab1e67d77d4c522ff97`；`resources/app.asar` 79,143 B SHA256 `201b68650a38f4d71adf92c1ec4c3936588c9cce4652ea0360ebffd51f9f8354`；`resources/app.asar.unpacked/src/creation/chatTools.js` 已确认存在。
+  - `dist/知鱼 DeepFin.exe`（启动器）14,848 B，SHA256 `37816c3a0debed2eee4b4a248ee9f5e1ac9895ffa953e411b44e34f2dcbef24e`，FileVersion/ProductVersion 0.5.2.0。
+- 清理：`dist/DeepFin-0.5.1-portable.exe`、`dist/DeepFin-Setup-0.5.1.exe`、`dist/DeepFin-Setup-0.5.1.exe.blockmap`、`dist/latest.yml`、`dist/builder-debug.yml` 已删除；`dist/data`、`dist/.deepfin-runtime` 未动。
+- 锁定遗留：旧 `dist/win-unpacked`（0.5.1）的 `resources/app.asar` 被未知进程占用，删除/改名/覆盖失败（无可见 DeepFin/知鱼/electron 进程，未强杀）；旧目录保留为 0.5.1 残留，新 0.5.2 放 `dist/win-unpacked-0.5.2`，根启动器自动选最高 FileVersion（0.5.2）。锁释放后可删除旧目录并将 `win-unpacked-0.5.2` 改名为 `win-unpacked`。
+- 验证：`npm test` 181/181 通过（81.4s）；未运行 desktop-smoke、未启动 exe、未截图、未跑真实模型冒烟。
+
+---
+
+## §23 v0.5.2 启动器修复：补齐 PORTABLE_EXECUTABLE_DIR（win-unpacked 启动失败，2027-01-02）
+
+- 根因：只交付 win-unpacked 时没有 portable 外壳；旧启动器只处理旧内核沙箱参数，未设 `PORTABLE_EXECUTABLE_DIR`，本机（Windows Server 2019 build 17763）主程序缺该变量静默退出；手动加 `--no-sandbox` 但不设该变量也会秒退。
+- 修复：`scripts/launcher/DeepFinLauncher.cs` 在 `Process.Start` 前，若外部未设 `PORTABLE_EXECUTABLE_DIR`，用 `Environment.SetEnvironmentVariable("PORTABLE_EXECUTABLE_DIR", <启动器目录>, Process)` 注入（旧 .NET 上 `psi.EnvironmentVariables` 索引赋值未传递）；保留 `ELECTRON_DISABLE_SANDBOX=1`+`--no-sandbox`（build<19041 且未设 DEEPFIN_FORCE_SANDBOX=1）、`FindTarget` 选择 `win-unpacked*` 中 FileVersion 最高主程序、`WorkingDirectory=dir`、参数透传；版本 0.5.2.0。
+- 新启动器：`dist\知鱼 DeepFin.exe` 14,848 B SHA256 `ff20759c2f626b998bc3803913e1dd5638da750d9b167b2db374e5a8d496e470`。
+- 真机验证（2027-01-02，清空 `ELECTRON_RUN_AS_NODE` 后 `Start-Process 'G:\idea project\dsh\DeepFin\dist\知鱼 DeepFin.exe'`）：约 2.6s `http://127.0.0.1:8787/api/v1/health` 200（version 0.5.2）；进程为启动器 0.5.2.0 + `dist\win-unpacked-0.5.2\知鱼 DeepFin.exe`（0.5.2 / Product 0.5.2.0）及 3 个子进程；启动日志新增 `sandbox policy: disableSandbox=true legacyWindows=true winBuild=17763`、`userData=G:\idea project\dsh\DeepFin\dist\.deepfin-runtime`、`dataDir=G:\idea project\dsh\DeepFin\dist\data portable=true`；`%APPDATA%\DeepFin\data` 未产生、无文件被修改；验证后已停止本次实例（dist 进程 0、8787 释放、health 不再响应）。
+- 启动方式：**用户从 `dist\知鱼 DeepFin.exe` 启动**；不要直接双击 `dist\win-unpacked-0.5.2\知鱼 DeepFin.exe`（缺环境变量会静默退出）。`tests/ui/desktop-smoke.mjs` 默认优先启动器，透传 `--remote-debugging-port` 与 `PORT`；新行为下以启动器为 exe 时 `portableMode=true`、`dataDir=<exeDir>/data`、`userData=<exeDir>/.deepfin-runtime`，与其便携断言一致（本轮未运行）。
+
+## §23 v0.5.3：两阶段打包（先可运行 win-unpacked，再 portable/Setup）+ 启动器 0.5.3.0
+
+- 桌面壳/启动器逻辑不变：`dist/知鱼 DeepFin.exe`（启动器）设置 `PORTABLE_EXECUTABLE_DIR=启动器所在目录`（外部已设则尊重）、旧内核（build<19041 且未设 DEEPFIN_FORCE_SANDBOX=1）设 `ELECTRON_DISABLE_SANDBOX=1` 并加 `--no-sandbox`、`FindTarget` 在 `win-unpacked*` 中按主程序 FileVersion 选最高版本、WorkingDirectory=启动器目录、参数透传；版本号 0.5.3.0。用户双击 `dist/知鱼 DeepFin.exe` 启动，数据目录 `dist/data`、userData `dist/.deepfin-runtime`。
+- 阶段一（先更新可运行 exe）：`node scripts/make-icon.mjs`；用本地 electronDist 执行 `node node_modules/electron-builder/cli.js --win --x64 --dir --config.electronDist=node_modules/electron/dist --config.directories.output=tests/.tmp/build-v053/dist`（环境：清 ELECTRON_RUN_AS_NODE/代理、`CSC_IDENTITY_AUTO_DISCOVERY=false`、镜像变量）；将 `tests/.tmp/build-v053/dist/win-unpacked` 复制为 `dist/win-unpacked-0.5.3`；`node scripts/build-launcher.mjs` 覆盖 `dist/知鱼 DeepFin.exe`；确认启动器 FindTarget 选中 `dist/win-unpacked-0.5.3/知鱼 DeepFin.exe` 并真实启动一次（health 200、日志 portable=true/dataDir=dist\\data、不产生 %APPDATA%\\DeepFin\\data，验证后只停本次测试实例）。
+- 阶段二：`node node_modules/electron-builder/cli.js --win nsis portable --x64 --config.electronDist=node_modules/electron/dist --config.directories.output=tests/.tmp/build-v053-ship/dist` 产出 `DeepFin-0.5.3-portable.exe` 与 `DeepFin-Setup-0.5.3.exe`（及 blockmap/latest.yml/builder-debug.yml 若生成）复制到 `dist/`；保留 `dist/知鱼 DeepFin.exe`（0.5.3.0）。旧 0.5.2 产物/旧目录能删则删，锁住则跳过；绝不触碰 `dist/data`、`dist/.deepfin-runtime`。
+- 隔离桌面自测：复制 `dist/知鱼 DeepFin.exe` + `dist/win-unpacked-0.5.3` 到 `tests/.tmp/desktop-exe-v053/`（不直接对 dist 运行 desktop-smoke，避免触碰用户 data），再运行 `node tests/ui/desktop-smoke.mjs "<副本路径>\\知鱼 DeepFin.exe"`，结束后清理副本并确认无遗留测试进程。
+- 产物（完成后回填）：win-unpacked-0.5.3 主程序版本/大小/SHA256；三个 exe 大小/SHA256；dist 清理结果；桌面自测步数/结果/耗时见 `docs/RELEASE_NOTES_v0.5.3.md`。
+
+### v0.5.3 最终产物（2027-01-02）
+- `dist/win-unpacked-0.5.3/知鱼 DeepFin.exe`：188,784,640 B，FileVersion 0.5.3 / ProductVersion 0.5.3.0，SHA256 `c7b8a405c4281b253eabe7309b5d85fb03593a8b1caa01d7ef17dc1a40ca5397`。
+- `dist/知鱼 DeepFin.exe`（启动器）：14,848 B，FileVersion/ProductVersion 0.5.3.0，SHA256 `cc4721857d81669f9db24f7930f6e39e51fb0e31050917269fd46c00d2a2edd3`。
+- `dist/DeepFin-0.5.3-portable.exe`：80,622,860 B，FileVersion/ProductVersion 0.5.3，SHA256 `71f06266a15ffee83d555396864c0def17773aacf141ebe68b2f03896ab24230`。
+- `dist/DeepFin-Setup-0.5.3.exe`：88,004,991 B，FileVersion/ProductVersion 0.5.3，SHA256 `c3beb91de034f848b8f73ceffe04e19ef83a1a246fb118ab5bbaed268c82bf2e`。
+- `dist/DeepFin-Setup-0.5.3.exe.blockmap` 92,231 B `d4318883c7d1a4fca84e3eb103dfdf0ad7053486618c93a81d16d6af7945364f`；`dist/latest.yml` 342 B `d2265fb6b5b5986590bb35166a87fa3104fef471a784449a42d9a51f8dfffe45`；`dist/builder-debug.yml` 6,263 B `fc608691a76c63b43c3a2b65c260b3b9f1c1524fd216e251e61d60dfb65626da`。
+- dist 清理：`DeepFin-0.5.1-*` 旧包已不在；`win-unpacked-0.5.2` 与旧 `win-unpacked` 尝试删除时因 `app.asar` 被其它进程占用，各残留约 20 个文件（未强杀；无 DeepFin 进程运行）；`dist/data` 与 `dist/.deepfin-runtime` 保留未主动修改。
+- 验证：浏览器 E2E 48/48（299.5s，108 截图）；桌面自测 10/10（隔离副本，32.2s，portableMode=true，数据目录为副本 data）；真实冒烟 7/7（8 次调用，约 ¥0.3926，192.4s）；详见 `docs/RELEASE_NOTES_v0.5.3.md`。

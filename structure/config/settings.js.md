@@ -80,3 +80,7 @@ await settings.update({ channels: [{ id:'ch_a', name:'DeepSeek', provider:'deeps
 - _composeEffective：默认值 ← env ← saved 合并；若 saved 存在旧 analysis.shortMerge 且无 batch，推导 batch={enabled:旧 enabled, maxChapters:4, maxChars: clamp(旧 maxBatchChars,3000,20000)}；删除 eff.analysis.shortMerge。若 saved.migrations.v030 !== true 且已有 saved.taskModels，则强制 taste.map.thinking='off'（其它任务不动）。
 - update(patch)：旧 shortMerge patch 自动转成 batch patch（保留 enabled 与 maxChars，maxChars 夹取）；batch 支持嵌套部分更新（只改 maxChapters 不丢自定义 maxChars）；首次保存写 migrations.v030=true，并把旧 saved taste.map 设 off；若本次 patch 显式提供 taste.map.thinking 则以用户为准。之后不再强制覆盖 taste.map。
 - _crossValidate 移除旧短章阈值与 maxBatchChars 检查；批次范围由 sanitize 校验。tests/settings.test.mjs 沿用，新增断言在 tests/token-saving.test.mjs、tests/ui/real-ui.mjs、tests/chapter-analysis-v2.test.mjs。
+
+## v0.5.3 增补
+- settings 校验的 `creation` 分支新增 `prevChapterContext`：只接受 `'full'` 或 `'handoff'`，其余 400（invalid 字段 `creation.prevChapterContext`）；仍接受 `autoStoryBible`、`autoConsistency` 布尔。PUT /settings 部分更新与 getEffective 合并沿用既有逻辑。
+

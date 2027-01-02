@@ -1061,7 +1061,7 @@ test('人设 CRUD 与口吻开关：chat 包装 reply 不改正文；report 只�
 // F. 自动连写
 // ---------------------------------------------------------------------------
 
-test('全自动连写：逐章生成+自检+圣经/摘要、幂等跳过已写、再次发起 nothingToDo', async () => {
+test('全自动连写：逐章生成+后台自检不阻塞+不再自动更新圣经/摘要、幂等跳过已写、再次发起 nothingToDo', async () => {
   const env = await setup();
   const { api, state } = env;
   try {
@@ -1085,8 +1085,18 @@ test('全自动连写：逐章生成+自检+圣经/摘要、幂等跳过已写�
     assert.equal(task.result.totalPending, 2);
     assert.deepEqual(task.result.warnings, []);
     assert.equal(state.chapterCalls, callsBefore + 2);
+    // v0.5.3：自检排入后台队列（不 await）；到期后队列清空、每章各 1 次自检
+    let qStatus = null;
+    for (let qi = 0; qi < 150; qi++) {
+      r = await api(`/api/v1/projects/${pid}/consistency-queue`);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      qStatus = r.body.data;
+      if (!qStatus.running && (!qStatus.pending || qStatus.pending.length === 0) && qStatus.lastResult) break;
+      await sleep(40);
+    }
+    assert.equal(qStatus.running, null);
     assert.equal(state.consistencyCalls, 2);
-    assert.equal(state.bibleUpdateCalls, 2);
+    assert.equal(state.bibleUpdateCalls, 0, 'v0.5.3：自动连写不再自动更新故事圣经');
     assert.equal(state.chatReplyCalls, 0);
     assert.equal(state.personaCalls, 0);
 
@@ -1101,12 +1111,9 @@ test('全自动连写：逐章生成+自检+圣经/摘要、幂等跳过已写�
     assert.ok(r.body.data.chapter.content.includes('第 3 章') || r.body.data.chapter.content.includes('灯下回信'));
     r = await api(`/api/v1/projects/${pid}/story-bible`);
     let bible = r.body.data.storyBible;
-    assert.ok(bible.characters.find((c) => c.name === '林晚').currentState.includes('第 3 章后'));
-    assert.equal(bible.timeline.length, 2);
-    assert.ok(bible.history.some((h) => h.source === 'auto_write'));
+    assert.ok(!bible.history.some((h) => h.source === 'auto_write'), 'v0.5.3：自动连写不再写圣经 history');
     r = await api(`/api/v1/projects/${pid}/summary`);
-    assert.equal(r.body.data.summary.chapterSummaries.length, 2);
-    assert.ok(r.body.data.summary.bookSummary.includes('第 3 章'));
+    assert.equal(r.body.data.summary.chapterSummaries.length, 0, 'v0.5.3：自动连写不再自动写摘要（含本地兜底）');
     r = await api(`/api/v1/projects/${pid}/auto-write`);
     assert.equal(r.body.data.active, false); assert.equal(r.body.data.task.status, 'completed');
     assert.deepEqual(r.body.data.pendingChapterIds, []);
@@ -1132,23 +1139,27 @@ test('全自动连写：逐章生成+自检+圣经/摘要、幂等跳过已写�
     r = await api(`/api/v1/projects/${pid}/auto-write`, { method: 'POST', body: { fromChapterId: 'c_missing' } });
     assert.equal(r.status, 404); assert.equal(r.body.error.code, 'CHAPTER_NOT_FOUND');
 
-    // 关闭写后步骤：creation.autoStoryBible=false, autoConsistency=false → 仅生成正文 + 本地摘要兜底
+    // 关闭自动自检：creation.autoConsistency=false → 仅生成正文，不进自检队列，也不自动更新圣经/摘要
     const p2 = await newProject(api, { title: '关闭写后步骤', plannedChapters: 2, pacing: 'auto' });
     const pid2 = p2.body.data.project.id;
     await makeOutline(api, pid2);
-    r = await api('/api/v1/settings', { method: 'PUT', body: { creation: { autoStoryBible: false, autoConsistency: false } } });
+    r = await api('/api/v1/settings', { method: 'PUT', body: { creation: { autoConsistency: false } } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const bibleBefore = state.bibleUpdateCalls; const consBefore = state.consistencyCalls;
     r = await api(`/api/v1/projects/${pid2}/auto-write`, { method: 'POST', body: {} });
     task = await waitForTask(api, r.body.data.taskId);
     assert.equal(task.status, 'completed'); assert.equal(task.result.writtenChapterIds.length, 2);
+    await sleep(120);
+    r = await api(`/api/v1/projects/${pid2}/consistency-queue`);
+    assert.equal(r.body.data.running, null);
+    assert.equal(r.body.data.lastResult, null, '关闭自动自检后不应有后台自检');
     assert.equal(state.bibleUpdateCalls, bibleBefore);
     assert.equal(state.consistencyCalls, consBefore);
     r = await api(`/api/v1/projects/${pid2}/summary`);
-    assert.equal(r.body.data.summary.chapterSummaries.length, 2); // 本地摘要兜底
+    assert.equal(r.body.data.summary.chapterSummaries.length, 0, '不再自动写摘要');
     r = await api(`/api/v1/projects/${pid2}/chapters`);
     assert.ok(r.body.data.items.every((c) => c.consistencyOk === null)); // 没跑自检
-    await api('/api/v1/settings', { method: 'PUT', body: { creation: { autoStoryBible: true, autoConsistency: true } } });
+    await api('/api/v1/settings', { method: 'PUT', body: { creation: { autoConsistency: true } } });
   } finally {
     await env.closeAll();
   }
@@ -1365,13 +1376,13 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
   try {
     // 启动后非阻塞自动检查一次
     await waitUntil(() => ghCalls.length >= 1, { timeoutMs: 4000, label: 'startup update check' });
-    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.5\.0/);
+    assert.match(ghCalls[0].headers['User-Agent'], /^DeepFin\/0\.5\.3/);
     assert.equal(ghCalls[0].headers.Accept, 'application/vnd.github+json');
     let r = await api('/api/v1/update/check?force=0');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.ok, true);
     let d = r.body.data;
-    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.5.0'); assert.equal(d.latestVersion, '0.6.0'); assert.equal(d.hasUpdate, true);
+    assert.equal(d.status, 'ok'); assert.equal(d.currentVersion, '0.5.3'); assert.equal(d.latestVersion, '0.6.0'); assert.equal(d.hasUpdate, true);
     assert.equal(d.releaseName, '知鱼 DeepFin 0.6.0'); assert.ok(d.releaseNotes.includes('创作引擎'));
     assert.equal(d.releaseUrl, 'https://github.com/Gen1us1337/DeepFin/releases/tag/v0.6.0'); assert.equal(d.publishedAt, '2026-12-20T08:00:00Z');
     assert.ok(d.checkedAt);
@@ -1393,7 +1404,7 @@ test('更新检查 API：启动自动检查、缓存、force、404/离线/错误
     assert.equal(r.status, 200); assert.equal(r.body.ok, true);
     d = r.body.data;
     assert.equal(d.status, 'no_release'); assert.equal(d.hasUpdate, false); assert.equal(d.latestVersion, null);
-    assert.equal(d.currentVersion, '0.5.0'); assert.ok(d.error);
+    assert.equal(d.currentVersion, '0.5.3'); assert.ok(d.error);
     // 离线 → offline
     mode = 'offline';
     r = await api('/api/v1/update/check?force=1');
@@ -1709,4 +1720,3 @@ test('v0.5.0 全自动连写：after=cancel 达到 limit 优雅结束；跳过�
     assert.equal(s.active, false); assert.equal(s.stopReason, 'user-cancel'); assert.equal(s.cancelling, false);
   } finally { await env.closeAll(); }
 });
-

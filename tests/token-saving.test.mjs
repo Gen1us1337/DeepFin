@@ -449,17 +449,21 @@ test('v0.3.0 写作端上下文：稳定前缀（口味档案/圣经/世界观/�
   const m = buildChapterMessages({ userRequest: req, modeLabel: '原创参照', tasteProfile: profile, chapterBrief: brief, onstageCharacters: chars, relevantForeshadowing: fore, worldRules: world, recap, retrievedExamples: examples, targetWords: 2000, sourceRefs: source, avoidWords: ['瞳孔骤缩'] });
   const user = m[1].content;
   const idx = (s) => { const i = user.indexOf(s); assert.ok(i >= 0, `缺少 ${s}`); return i; };
+  // v0.5.3 缓存前缀布局：稳定前缀（全文大纲/故事圣经/口味/口吻卡）在前；动态区（世界观/原作/人物/伏笔/例句/前情/上一章/当前章/用户要求）在后
+  assert.ok(idx('【全书大纲') < idx(profile));
   assert.ok(idx(profile) < idx(world)); assert.ok(idx(world) < idx(source)); assert.ok(idx(source) < idx(chars));
-  assert.ok(idx(chars) < idx(fore)); assert.ok(idx(fore) < idx(recap)); assert.ok(idx(recap) < idx(examples));
-  assert.ok(idx(examples) < idx(brief)); assert.ok(idx(brief) < idx(req));
+  assert.ok(idx(chars) < idx(fore)); assert.ok(idx(fore) < idx(examples)); assert.ok(idx(examples) < idx(recap));
+  assert.ok(idx(recap) < idx(brief)); assert.ok(idx(brief) < idx(req));
+  assert.ok(user.includes('—— 以下为易变内容'), '应有缓存边界标记');
   assert.ok(idx(req) > idx(brief) && user.slice(idx(req)).includes('请写本章正文'), '用户当前要求应位于最后一段附近（优先级 + recency）');
   // system 不拼接档案/圣经等易变素材（保持固定模板）
   assert.ok(!m[0].content.includes('PROFILE_MARKER') && !m[0].content.includes('BIBLE_MARKER') && !m[0].content.includes('REQUEST_MARKER'));
   const o = buildOutlineMessages({ userIdea: 'IDEA_MARKER 写一个港口故事', modeLabel: '原创参照', tasteProfile: profile, sourceRefs: source, lengthHint: '5 章' });
   assert.ok(o[1].content.indexOf('PROFILE_MARKER') < o[1].content.indexOf('IDEA_MARKER'));
   const e = buildEditMessages({ operationKey: 'polish', userRequest: req, targetText: 'TARGET_MARKER 正文', storyBible: bible, recap, tasteProfile: profile, lengthHint: '保持', sourceRefs: source });
-  assert.ok(e[1].content.indexOf('PROFILE_MARKER') < e[1].content.indexOf('BIBLE_MARKER'));
-  assert.ok(e[1].content.indexOf('BIBLE_MARKER') < e[1].content.indexOf('RECAP_MARKER'));
+  assert.ok(e[1].content.indexOf('全书大纲') < e[1].content.indexOf('BIBLE_MARKER'));
+  assert.ok(e[1].content.indexOf('BIBLE_MARKER') < e[1].content.indexOf('PROFILE_MARKER'));
+  assert.ok(e[1].content.indexOf('PROFILE_MARKER') < e[1].content.indexOf('RECAP_MARKER'));
   assert.ok(e[1].content.indexOf('TARGET_MARKER') < e[1].content.indexOf('REQUEST_MARKER'));
   const c = buildChatReplyMessages({ projectTitle: '雾港', modeLabel: '原创参照', chapterTitle: '第 3 章', chapterBrief: brief, storyBible: bible, recap, tasteProfile: profile, recentMessages: [{ role: 'user', content: 'RECENT_MARKER 最近消息' }], message: 'MESSAGE_MARKER 用户消息' });
   assert.ok(c[1].content.indexOf('PROFILE_MARKER') < c[1].content.indexOf('BIBLE_MARKER'));

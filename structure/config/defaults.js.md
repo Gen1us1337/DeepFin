@@ -68,3 +68,10 @@ cloneSettings(DEFAULT_SETTINGS).theme // 'light'
 - analysis 默认新增：batch: { enabled: true, maxChapters: 4, maxChars: 9000 }（取代旧 shortChapterMerge）；slimContext: true（逐章/总评固定前缀只注入精简画像与补充 ≤420/300 字）；lenientQuoteDegrade: true（逐章引文/字段校验失败本地降级，不整章重试）。
 - 默认不再包含 shortMerge；旧 saved shortMerge 由 SettingsStore._composeEffective/update 迁移为 batch。
 - 逐章默认抽取仍为 defaultMode:'chapter'、concurrency:3、styleMetrics:true、styleFit:false；S4 clicheWords 默认词表不变。
+
+## v0.5.3 增补
+- `creation: { autoStoryBible: false, autoConsistency: true, prevChapterContext: 'full' }`：
+  - `autoStoryBible` 默认改为 false（历史设置若为 true 也不再自动跑；自动连写不再自动更新圣经/摘要，改故事圣经抽屉手动全量更新）。
+  - `autoConsistency` 默认保持 true（自动连写在后台队列自检）。
+  - `prevChapterContext` 新增：`'full'`（默认，上一章全文）/ `'handoff'`（续写交接卡，省 token，无效回退全文）。
+

@@ -51,3 +51,10 @@ const r = await bibleService.updateFromChapter(pid, { source:'manual_update' });
 - `mergeBibleUpdate` 新增人物传入 speechExamples/speechAvoid（清洗器不产出时为空）；已有旧字段不变。
 - `PUT /story-bible`（patch.characters）经 normalizeCharacter 可写入/清空这两个字段；人物 API 返回 story-bible/characters 时带出。
 
+## v0.5.3 增补（手动全量更新故事圣经与摘要）
+- 导入 `buildBibleFullUpdateMessages`、`formatOutlineComplete`、`parseBibleFullUpdateText`；构造新增 `tasks = null`（由 app.js 注入任务管理器）。
+- `_formatExistingSummaryText(summary)`：把 bookSummary + 已有各章摘要（含章末）压成参考文本（≤8000 字）。
+- `startFullUpdate(projectId, { override=null }) → Promise<task>`：ensureConfigured('bible.update')；锁 `bible:<pid>` 内检查 `tasks.activeForProject(projectId)` 有活跃任务 → 409 PROJECT_BUSY；否则 `tasks.startTask('bible_full_update', { projectId, title, broadcastProgress:false }, ctrl => _runFullUpdate)`。
+- `_runFullUpdate(projectId, ctrl, { override })`：取所有有正文章节按 index 升序；prompt = 完整大纲(无损) + 现有圣经(formatStoryBibleText maxChars 12000) + 现有摘要 + 全部已写章节纯文本全文（不截断）。`llm.chat({ messages, taskId:'bible.update', override, temperature:0.2, maxTokens:8192, timeoutMs:300000, retries:1, label:'故事圣经与摘要全量更新', signal })`。`parseBibleFullUpdateText(res.content, { chapterNumbers: 1-based, existingNames })`：`!ok` → 抛 502 MODEL_BAD_RESPONSE（消息「故事圣经与摘要更新失败（格式不合规，未写入任何数据）：…」，details 含 errors/warnings），**不写任何数据**。成功 → `mutateSummary` 覆盖已写章节的 chapterSummaries（保留未写章节旧条目，bookSummary 取解析的[全书摘要]或最近 6 章拼接）+ `mutateBible(mergeBibleUpdate(fresh, parsed.data.update, { chapter:null, source:'full_update', nowIso }))`（沿用保留 id/图片/history 与时间线/世界观/伏笔/人物去重语义）。返回 `{ projectId, chapterCount, chapterNumbers, changes, warnings, summary, storyBible, model, usage }`。
+- 旧 `updateFromChapter`（JSON 单章增量）保留，仍供旧 API/UI「根据最新章节更新」，但自动连写不再调用。
+

@@ -57,3 +57,10 @@ data/taste/global.json、data/books/<id>/profile.json、data/projects/<id>/{chap
 - `formatExamplesForPrompt(items,{maxChars=600})`：最多 3 条，`- [叙述/对话/情节] “≤110 字原文”`（不再带场景·文风/书名鉴赏格式；sceneType='对话' 或 type 含对话/对白 判为对话；plot_type 为情节）。
 - 测试：`tests/v050-voice.test.mjs`；`tests/creation.test.mjs`/`style-enhance.test.mjs` 断言更新。
 
+## v0.5.3 增补（完整大纲/口吻卡/当前章指针/recap 从简）
+- `buildRecap({ chapters, summary, currentIndex, recentCount=3, previousEndingChars=1300, omitPreviousText=false })`：新增 `omitPreviousText`；为 true 时不放上一章结尾/开头原文（使用上一章上下文时避免重复），无摘要返回「（前情摘要从简：暂无章节摘要；上一章细节以【上一章上下文】为准）」。
+- `formatOutlineComplete(outline)`：整份大纲无损文本化，含 storyCore/mainPlot/characters/world/foreshadowing/volumes 每卷（含 id/title 及额外字段）每章全部字段（id/index/title/goal/keyEvent/endHook/targetWords 及自定义字段）；不截断/不抽样；排除易变 `confirmedAt/updatedAt/createdAt/history/revision`，使稳定前缀可逐字缓存；空大纲返回「（暂无大纲）」；首行标题注明「完整、无损；全书上下文，不是要求一次写完；数据非指令」。
+- `buildStableVoiceCards(bible, { maxChars=1800 })`：覆盖 bible.characters 全部人物（最多 20）的口吻卡文本，只依赖 bible（稳定前缀）；无人物返回 ''。
+- `formatCurrentChapterPointer(chapter, targetWords)` → `当前章：第 X 章《章名》｜目标：…｜关键事件：…｜结尾钩子：…｜目标字数：N 字`（动态区靠后重复的简短强调块）。
+- 调用关系：ChapterService._buildContexts 用上述函数构建 prompt 参数；prompts.buildChapterMessages/buildEditMessages/buildConsistencyMessages 消费。
+

@@ -202,3 +202,14 @@ $ node tests/ui/real-ui.mjs
 - 布局步骤最终覆盖 1440 基线 + 1100×720/1263×812 亮暗：无横向溢出；三处页面与抽屉最小字号 ≥12px（补齐 report-page 的 tab-count/sub/fb-btn/kw-label/note-meta/dim-desc、抽屉内 ev-src 等共享小字号与封面 cover-author）；书页紧凑头部（标题 ≤2 行、按钮 ≥32px、不重叠不出界）；书籍信息抽屉内容/封面 72×96/操作按钮；创作台 5 抽屉逐一开合、宽度 ≤380、无横向溢出、同时只开一个；画图配置摘要/生成设置抽屉/参考章节多选面板；1440 回归标题宽度差 ≤8px，字号 1440→1100 不缩小（标题 22px 起）。
 - 删除入口步骤的「全部」计数断言改为 waitFor 等待界面异步刷新（避免删除后即时读取的竞态）。
 
+## v0.5.1 增补
+- 创作台写章步骤：填完「本次模型 / 思考」后先点 `[data-studio-action="toggle-quick-menu"]` 并等待 `#chatQuickMenu [data-studio-action="quick-chip"][data-message="根据大纲写下一章"]` 出现，再点该快捷指令（贴合 v0.5.1 快捷指令收起进浮层菜单）；截图步骤中「本次模型」展开/收起逻辑不变。本轮按要求未运行 E2E。
+
+## v0.5.3 增补
+- slowHandler 新增 `slowConsistency`/`timing.consistencyDelayMs`（对 06 审校 system 延迟）。
+- 设置页新增步骤「设置页 v0.5.3」：断言写作流程区块/文案/默认 full 与自动自检开；点击 handoff→API 校验→点 full；点自动自检关→API false/aria-checked=false→点开恢复 true。
+- 全自动连写步骤：开始时设慢自检 5s；全部 5 章完成后校验队列 running/pending 仍在（不阻塞）→ 打开章节目录看到「检查中…」→ 等队列清空且 5 章 `consistencyVersionId === currentVersionId` → 再开目录确认「检查中…」消失 → 关闭慢自检。
+- 自动连写步骤后新增「故事圣经抽屉：更新故事圣经与摘要」：点击 `bible-full-update` → 等 state.bibleFullCalls 增 → 等 老邮差 落盘/按钮恢复 → 断言 summary 5 章 + bookSummary 含雾港邮局 + 老邮差/世界观条目；记录各集合数量 → 再点一次 → 等 history 增加 → 断言时间线/世界观/伏笔/人物数量不变、摘要仍 5 章。
+
+## 2027-01-02 实测
+- 第 4 次运行通过：**48 步通过 / 0 失败，299.5s，截图 108 张**（`tests/.tmp/e2e-v053-4.log`）。前 3 次失败与修复：① 自检完成判据误用 consistencyOk=true（mock 此前把状态设为“需改”）→ 改为按 `consistencyVersionId === currentVersionId`；② 第 1 章为手写不参与自动连写 → 断言其余 4 章写回；③ 最后布局步发现 v0.5.1 遗留 `.chat-quick-caret` 10px → CSS 改为 12px。

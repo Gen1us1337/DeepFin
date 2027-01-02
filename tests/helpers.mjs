@@ -648,6 +648,10 @@ const MOCK_PNG_B64 = fs.existsSync(path.join(ROOT, 'build', 'icon.png'))
   ? fs.readFileSync(path.join(ROOT, 'build', 'icon.png')).toString('base64')
   : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=';
 
+function mockHandoffCard(extra = '') {
+  return '\n\n<<<HANDOFF_CARD>>>\n[章末时间地点] 傍晚 · 雾港邮局柜台（' + extra + '）\n[人物状态]\n林晚|邮局柜台后|轻微疲惫|半枚船票×1、退信一叠\n周叙白|邮局门外|平静|另外半枚船票×1\n[欠账承诺]\n周叙白承诺三天内把迟到的信亲手交给林晚\n[未结悬念]\n旧钟为何停在七点一刻\n[下一章承接点] 从门外脚步声靠近、林晚抬头写起\n[注意事项] 林晚称呼周叙白为「周先生」；半枚船票共 2 枚\n<<<END_HANDOFF_CARD>>>';
+}
+
 function mockExtract(out) {
   const all = [...String(out || '').matchAll(/用户当前要求[^：\n]*：([^\n]*)/g)];
   return all.length ? all[all.length - 1][1].trim() : '';
@@ -665,6 +669,7 @@ export function createCreativeMockHandler({ state = {} } = {}) {
     outlineCalls: 0, chapterCalls: 0, editCalls: 0, editOps: [], consistencyCalls: 0,
     personaCalls: 0, characterExtractCalls: 0, bibleUpdateCalls: 0, chatReplyCalls: 0,
     imageCalls: 0, imageSizes: [], imageRejectSizes: state.imageRejectSizes || [], imageFail: false,
+    chatToolRounds: 0, lastChatToolMessages: [], chatToolScript: state.chatToolScript || [],
   });
   state.consistencyMode = state.consistencyMode || 'ok';
   const taste = createTasteMockHandler({ state: {} });
@@ -765,7 +770,7 @@ export function createCreativeMockHandler({ state = {} } = {}) {
 “信都还在吗？”他问。林晚低头整理信封，说：“退信都在，别的我忘了。”她没有接话，却把最上面那封推过去，指尖在信封边缘停了很久。
 
 柜台外，渡船拉响汽笛，惊起一群灰白的海鸟。旧钟的指针轻轻动了一下，又停住。第 ${n} 章的夜雾里，像有什么迟到了三年的东西，终于开始往回走。`;
-      return { status: 200, body: chatBody(text, { model }) };
+      return { status: 200, body: chatBody(text + mockHandoffCard(), { model }) };
     }
 
     // 08 编辑
@@ -784,8 +789,9 @@ export function createCreativeMockHandler({ state = {} } = {}) {
       const endIdx = reqIdx > idx ? reqIdx : execIdx;
       const original = idx >= 0 ? user.slice(idx + 2, endIdx > idx ? endIdx : undefined).trim() : '';
       const reqNote = req ? `（按要求：${req.replace(/\s+/g, ' ').slice(0, 48)}）` : '';
+      const card = mockHandoffCard();
       if (op === '续写') {
-        return { status: 200, body: chatBody(`\n\n【续写】${reqNote}她把旧钟重新拨快一刻，沿着台阶走进雾里；渡口的灯还亮着，像在等一个终于肯开口的人。`, { model }) };
+        return { status: 200, body: chatBody(`\n\n【续写】${reqNote}她把旧钟重新拨快一刻，沿着台阶走进雾里；渡口的灯还亮着，像在等一个终于肯开口的人。` + card, { model }) };
       }
       if (op === '扩写') {
         const target = Number(/(\d{2,5})\s*字/.exec(lenLine)?.[1]) || Math.max(300, Math.round(original.replace(/\s+/g, '').length * 1.5));
@@ -795,15 +801,15 @@ export function createCreativeMockHandler({ state = {} } = {}) {
           out += '\n\n雨声落在窗棂上，她把旧钟又拨快了一刻，雾里的灯塔一闪一灭，像有人在远处反复划亮火柴。';
           guard++;
         }
-        return { status: 200, body: chatBody(out, { model }) };
+        return { status: 200, body: chatBody(out + card, { model }) };
       }
       if (op === '润色') {
         const polished = original.replace(/。\n/g, '。\n\n').replace(/，像/g, '，仿佛');
-        return { status: 200, body: chatBody(`${polished.trim()}\n\n${reqNote}`.trim(), { model }) };
+        return { status: 200, body: chatBody(`${polished.trim()}\n\n${reqNote}`.trim() + card, { model }) };
       }
       // 重写
       const rewritten = `【重写】${reqNote}${original.split('\n').slice(0, 6).join('\n')}\n\n柜台上的旧钟响了一声，林晚把半枚船票推到灯下，终于抬起头。`;
-      return { status: 200, body: chatBody(rewritten, { model }) };
+      return { status: 200, body: chatBody(rewritten + card, { model }) };
     }
 
     // 06 一致性自检
@@ -853,6 +859,31 @@ export function createCreativeMockHandler({ state = {} } = {}) {
       return { status: 200, body: chatBody(`【${tag}·${name}】${content}`, { model }) };
     }
 
+    // v0.5.3：全量「更新故事圣经与摘要」固定文本格式 mock
+    if (sys.includes('<<<BIBLE_FULL_UPDATE>>>')) {
+      state.bibleFullCalls = (state.bibleFullCalls || 0) + 1;
+      state.lastBibleFullPrompt = { sys, user };
+      const nums = [...user.matchAll(/第\s*(\d+)\s*章《/g)].map((m) => Number(m[1]));
+      const uniq = [...new Set(nums)].filter((n) => n > 0).sort((a, b) => a - b);
+      if (state.bibleFullBadFormat) return { status: 200, body: chatBody('这不是约定的格式，只是一段随意的 JSON：{"chapterSummary":"坏"}', { model }) };
+      const lines = ['<<<BIBLE_FULL_UPDATE>>>', '[章节摘要]'];
+      for (const n of uniq) lines.push(n + '|第 ' + n + ' 章：林晚在雾港邮局整理退信，旧钟重新走动，周叙白带着半枚船票归来。|章末：林晚把半枚船票收进围裙口袋，门外脚步声渐近。');
+      lines.push('[人物更新]');
+      lines.push('林晚|把半枚船票收进围裙口袋|第 1 章、第 ' + Math.max(2, uniq.length) + ' 章|推动回信线索|克制念旧，开始主动追查|周叙白：旧识');
+      lines.push('[新人物]');
+      lines.push('老邮差|核心配角|退休邮差|守着旧钟的秘密|第 1 章|提供线索|知道旧钟为何停摆|花白胡茬、旧制服|林晚：前辈');
+      lines.push('[时间线]');
+      lines.push('傍晚|旧钟重新走动，周叙白回到邮局|' + (uniq[0] || 1));
+      lines.push('[伏笔]');
+      lines.push('停摆在七点一刻的旧钟指针|第 1 章|第 ' + Math.max(3, uniq.length + 1) + ' 章|advanced');
+      lines.push('[世界观]');
+      lines.push('雾港邮局|港口边替人存信的旧邮局，柜台上有只停摆多年的旧钟。');
+      lines.push('[全书摘要]');
+      lines.push('林晚在雾港邮局等一封迟到三年的信，周叙白归来，旧钟与半枚船票牵出旧事。');
+      lines.push('<<<END_BIBLE_FULL_UPDATE>>>');
+      return { status: 200, body: chatBody(lines.join('\n'), { model }) };
+    }
+
     // 故事圣经增量更新 + 章节摘要
     if (sys.includes('故事圣经') && sys.includes('维护员')) {
       state.bibleUpdateCalls++;
@@ -869,6 +900,17 @@ export function createCreativeMockHandler({ state = {} } = {}) {
         worldEntries: [{ title: '雾港邮局', content: '港口边替人存信的旧邮局，柜台上有一只停摆多年的旧钟。' }],
       };
       return respondJson(data);
+    }
+
+    // v0.5.2：带作品编辑工具的对话——按 state.chatToolScript 队列返回 JSON 动作；队列空时 finish
+    if (sys.includes('【可用方法与使用教程')) {
+      state.chatToolRounds = (state.chatToolRounds || 0) + 1;
+      state.lastChatToolMessages = state.lastChatToolMessages || [];
+      state.lastChatToolMessages.push(messages.map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 6000) })));
+      const queue = Array.isArray(state.chatToolScript) ? state.chatToolScript : [];
+      const act = queue.length ? queue.shift() : { tool: 'finish', args: { reply: state.chatToolFinishReply || '已按你的要求处理完成。' } };
+      if (typeof act === 'string') return { status: 200, body: chatBody(act, { model }) };
+      return { status: 200, body: chatBody(JSON.stringify(act), { model }) };
     }
 
     // 对话式创作：咨询回复

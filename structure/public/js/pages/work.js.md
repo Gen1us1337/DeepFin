@@ -99,3 +99,26 @@ await api.post(`/projects/${pid}/chat`, { message, action:'auto', ...(override?{
 - 故事圣经：人物卡新增 口癖（speechTics）、口吻对话示范（speechExamples，每行一句、≤3 句）、禁用腔调（speechAvoid）→ `bfield` 单列；`onInput` 对 speechExamples 按行切数组；`saveBible()` 原样提交；人物详情弹窗显示「口吻设定」；大纲摘要 `.outline-fields` 单列；时间线卡保留 `bible-row-3` 类（布局单列）。
 - 样式：.studio-drawer 为工作区内 absolute 浮层（宽 380/最大 calc(100%-48px)）；`.studio-page` 100% 高（浏览器 100vh）；见 styles.app.css v0.5.0 段。
 
+## v0.5.1 增补（输入区收紧：快捷指令浮层菜单 + 模型/思考同行）
+- 状态新增 `st.chatQuickOpen: false`（与 `st.chatOverride` 并列；不落盘；切页/发送/打开模型浮层时收起）。
+- 新增 `quickMenuHtml(chips, hasOutline) -> string`：`.chat-quick` 内为「快捷指令 ▾」按钮（`data-studio-action="toggle-quick-menu"`，`aria-expanded / aria-haspopup="true" / aria-controls="chatQuickMenu"`，`st.chatBusy || !hasOutline` 时 disabled）+ 展开时的 `#chatQuickMenu.chat-quick-panel[role="menu"]`，内含原 7 个 `.chip-btn[role="menuitem"][data-studio-action="quick-chip"][data-message]`（点击仍直接 `sendChat(message)`；菜单项不再单独写 disabled，因为禁用时入口按钮不可展开）。
+- `chatOverrideHtml()` 保留原按钮、`#chatOverrideModel`、`#chatOverrideThink`、`#chatOverrideThinkVal` 与 `reset-chat-override`；按钮新增 `aria-controls="chatOverridePanel"`，面板新增 `id="chatOverridePanel"`；展开面板改为向上绝对定位浮层（见 styles.app.css v0.5.1 段）。
+- `renderChat()` 输入区 DOM：移除原 `.chat-chips` 常驻行；改为 `.chat-tools-row` 一行 = `quickMenuHtml(...)`（左）+ `chatOverrideHtml()`（右），其下 `.chat-input-row`（textarea + 发送按钮）与 `.chat-tip` 位置不变；外层 `.chat-composer` 类名不变。
+- 事件（`onClick`）：新增 `toggle-quick-menu`（busy/无大纲直接 return；切换 `st.chatQuickOpen`，打开时关 `st.chatOverride.open`；renderCenter 后聚焦菜单首项或回到入口按钮）；`toggle-chat-override` 打开时同步关 `st.chatQuickOpen`；`quick-chip` 先将 `st.chatQuickOpen=false` 再 `sendChat`。`onKeydown`：Esc 在无抽屉时关闭已展开的快捷指令/模型浮层并把焦点还给对应按钮（原抽屉 Esc 优先）。
+- 行为不变：7 条快捷指令仍直接发送、无大纲/生成中禁用、`chatOverridePayload()`、`resetChatOverrideState`、发送成功后恢复默认、失败保留 override 等均未改。
+- 对应 E2E（tests/ui/real-ui.mjs）：写章步骤先点 `toggle-quick-menu` 等 `#chatQuickMenu` 出现再点 quick-chip（本轮未运行测试，仅静态更新）。
+
+## v0.5.2 增补（对话工具回执标签）
+- `messagesHtml()`：assistant 消息若带 `meta.changes`（非空字符串数组），在气泡下方渲染 `.msg-tool-meta`（`aria-label="已执行的作品修改"`）小标签列表：最多显示前 8 条 `.msg-tool-chip`（check 图标 + `esc(change)`），超出显示「+N」；老消息无 meta 不渲染；`esc` 转义。草稿卡仍在其后。
+- 刷新：沿用 `sendChat` 成功后 `reloadChapters() + reloadOutlineBundle()` 再 `renderTop/renderLeft/renderRight/renderCenter`——大纲（含 confirmedAt）、人物、故事圣经缓存与待确认状态会即时同步（大纲抽屉/顶部标签随 re-render 更新）；无需新接口。
+- 样式见 styles.app.css v0.5.2 段（`.msg-tool-meta/.msg-tool-chip`）。
+
+## v0.5.3 增补（后台自检轮询 + 全量更新故事圣经与摘要）
+- state 新增 `consistencyQueue:{running:null,pending:[]}`、`consistencyPollTimer:null`、`bibleFull:null`。
+- 新函数：`queueActive(q)`、`isChapterChecking(id)`、`stopConsistencyPolling()`、`reloadConsistencyQueue(render=true)`（GET /projects/:id/consistency-queue；队列归属变化时刷新列表/右栏/当前章）、`startConsistencyPolling()`（1.5s 轮询；队列清空后停轮询并刷新列表/当前章结果）。
+- `chapterRowHtml`：`isChapterChecking(ch.id)` 为真时状态显示「检查中…」+ `st-writing` 样式。
+- `loadInitial` 并行拉取 consistency-queue，初始化队列并在活跃时启动轮询；`startAutoPolling` 两分支同步队列并在活跃时启动轮询；`startAutoWrite` 成功后拉队列；`onCleanup` 停止轮询。
+- `consistencyHtml`：当前章在后台检查且尚无结果时显示「一致性自检进行中… / 检查中…」面板。
+- 新函数 `startBibleFullUpdate()`：POST `/story-bible/full-update` → 记录 `st.bibleFull = {active,taskId,status,progress,message,error}` → `api.subscribeTask`（onTask 更新进度/错误；onDone completed 时刷新 outline/chapters、render、toast「故事圣经与摘要已全量更新」；失败显示「更新失败（旧数据未改动）：…」）；`biblePanelHtml` 顶部新增 primary 按钮 `data-studio-action="bible-full-update"`（文案「更新故事圣经与摘要」，进度/错误行；禁用条件 autoWrite/outlineBusy/bibleBusy/savingBible/bibleFull.active）；旧 `update-bible` 保留；自动连写提示改为不再自动维护圣经。
+- 事件代理 `data-studio-action` 新增 `bible-full-update`。
+
